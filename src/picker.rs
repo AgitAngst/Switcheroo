@@ -181,7 +181,8 @@ impl Shots {
         }
         let size = match scene {
             Scene::Empty => [WIDTH, 260.0],
-            Scene::List | Scene::Error => [WIDTH, window_height(3)],
+            Scene::List => [WIDTH, window_height(3)],
+            Scene::Error => [WIDTH, window_height(3) + 132.0],
         };
         let persist_base = if single_file {
             out.parent()
@@ -252,7 +253,12 @@ impl PickerApp {
         self.selected = idx;
         match launch(&browser, &self.url, &current_env()) {
             Ok(_child) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Err(e) => self.error = Some((browser.name.clone(), e.to_string())),
+            Err(e) => {
+                self.error = Some((browser.name.clone(), e.to_string()));
+                // Окно растёт под блок ошибки, а не сжимает список.
+                let h = (window_height(self.browsers.len()) + 132.0).min(720.0);
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(WIDTH, h)));
+            }
         }
     }
 
@@ -448,6 +454,8 @@ impl eframe::App for PickerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let p = Palette::of_ctx(&ctx);
+        ui.painter()
+            .rect_filled(ui.max_rect(), CornerRadius::ZERO, p.bg);
         let lang = self.lang;
         let mut action: Option<UiAction> = None;
         egui::Frame::new()
@@ -474,7 +482,8 @@ impl eframe::App for PickerApp {
                         text(lang, "Установите браузер и запустите Switcheroo снова."),
                     );
                 } else {
-                    let show_height = (ui.available_height() - 36.0).max(60.0);
+                    let reserve = if self.error.is_some() { 140.0 } else { 36.0 };
+                    let show_height = (ui.available_height() - reserve).max(60.0);
                     egui::ScrollArea::vertical()
                         .max_height(show_height)
                         .auto_shrink([false, false])
@@ -490,34 +499,57 @@ impl eframe::App for PickerApp {
 
                 if let Some((name, message)) = &self.error.clone() {
                     ui.add_space(6.0);
-                    widgets::banner(
-                        ui,
-                        Tone::Danger,
-                        text(lang, "Не удалось открыть ссылку"),
-                        &format!("{name}: {message}"),
-                        |ui| {
-                            if widgets::button(
-                                ui,
-                                widgets::Kind::Primary,
-                                None,
-                                text(lang, "Повторить"),
-                            )
-                            .clicked()
-                            {
-                                action = Some(UiAction::Retry);
-                            }
-                            if widgets::button(
-                                ui,
-                                widgets::Kind::Secondary,
-                                None,
-                                text(lang, "Выбрать другой"),
-                            )
-                            .clicked()
-                            {
-                                action = Some(UiAction::ChooseOther);
-                            }
-                        },
-                    );
+                    egui::Frame::new()
+                        .fill(p.soft(p.danger))
+                        .corner_radius(anvil_ui::theme::radius::CARD)
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (icon_rect, _) =
+                                    ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                anvil_ui::icons::paint(
+                                    ui.painter(),
+                                    icon_rect,
+                                    Icon::Warning,
+                                    p.danger,
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(text(lang, "Не удалось открыть ссылку"))
+                                        .font(anvil_ui::semibold(14.0))
+                                        .color(p.text),
+                                );
+                            });
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!("{name}: {message}"))
+                                    .font(FontId::new(12.5, FontFamily::Monospace))
+                                    .color(p.weak),
+                            );
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if widgets::button(
+                                    ui,
+                                    widgets::Kind::Primary,
+                                    None,
+                                    text(lang, "Повторить"),
+                                )
+                                .clicked()
+                                {
+                                    action = Some(UiAction::Retry);
+                                }
+                                if widgets::button(
+                                    ui,
+                                    widgets::Kind::Secondary,
+                                    None,
+                                    text(lang, "Выбрать другой"),
+                                )
+                                .clicked()
+                                {
+                                    action = Some(UiAction::ChooseOther);
+                                }
+                            });
+                        });
                 } else if !self.browsers.is_empty() {
                     ui.add_space(8.0);
                     ui.label(
@@ -531,7 +563,13 @@ impl eframe::App for PickerApp {
         match action {
             Some(UiAction::Confirm(idx)) => self.confirm(&ctx, idx),
             Some(UiAction::Retry) => self.confirm(&ctx, self.selected),
-            Some(UiAction::ChooseOther) => self.error = None,
+            Some(UiAction::ChooseOther) => {
+                self.error = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+                    WIDTH,
+                    window_height(self.browsers.len()),
+                )));
+            }
             None => {}
         }
     }
@@ -548,7 +586,7 @@ pub fn run_picker(url: String, browsers: Vec<Browser>) -> ExitCode {
             .with_title("Switcheroo")
             .with_inner_size([WIDTH, window_height(browsers.len())])
             .with_min_inner_size([360.0, 180.0])
-            .with_max_inner_size([WIDTH, MAX_WINDOW_H])
+            .with_max_inner_size([WIDTH, 720.0])
             .with_resizable(false),
         centered: true,
         persist_window: false,
