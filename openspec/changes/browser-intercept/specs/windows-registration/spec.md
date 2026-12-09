@@ -27,8 +27,11 @@ exe, а не плодить записи.
 
 ### Requirement: Снятие регистрации
 Команда `--unregister` SHALL удалить только собственные ключи
-(`Software\Classes\SwitcherooURL`, `Software\Switcheroo`) и собственное
-значение в `RegisteredApplications`, ничего больше не трогая.
+(`Software\Classes\SwitcherooURL`, `Software\Switcheroo`,
+`Software\Clients\StartMenuInternet\Switcheroo`) и собственное
+значение `Switcheroo` в `Software\RegisteredApplications`, ничего больше не
+трогая. Ошибка удаления значения SHALL возвращаться как ошибка команды,
+а не молча проглатываться.
 
 #### Scenario: Отмена регистрации
 - **WHEN** пользователь запускает `switcheroo --unregister`

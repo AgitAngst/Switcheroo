@@ -240,21 +240,77 @@ mod imp {
         delete_tree(&parent, leaf)
     }
 
+    /// Удалить значение, если оно есть: чтение упало (значения нет) — успех,
+    /// ошибка удаления — наверх. Чтение/удаление замыканиями, чтобы правило
+    /// покрыл юнит-тест без живого реестра.
+    fn remove_value_if_present<T>(
+        read: impl FnOnce() -> Result<T, ()>,
+        delete: impl FnOnce(T) -> Result<(), String>,
+    ) -> Result<(), String> {
+        match read() {
+            Ok(value) => delete(value),
+            Err(()) => Ok(()),
+        }
+    }
+
     pub(super) fn unregister() -> Result<(), String> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         remove_tree(&hkcu, &format!("Software\\Classes\\{PROG_ID}"))?;
         remove_tree(&hkcu, "Software\\Switcheroo")?;
         remove_tree(&hkcu, "Software\\Clients\\StartMenuInternet\\Switcheroo")?;
+        // KEY_READ обязателен: без него guard-чтение значения на KEY_WRITE-хэндле
+        // падает, и удаление молча пропускалось (находка судьи M1).
         if let Ok(registered) =
-            hkcu.open_subkey_with_flags("Software\\RegisteredApplications", KEY_WRITE)
-            && registered.get_value::<String, _>(APP_NAME).is_ok()
+            hkcu.open_subkey_with_flags("Software\\RegisteredApplications", KEY_READ | KEY_WRITE)
         {
-            // Нет записи — идемпотентно; есть запись и удаление упало — ошибка наверх.
-            registered
-                .delete_value(APP_NAME)
-                .map_err(|e| e.to_string())?;
+            remove_value_if_present(
+                || registered.get_value::<String, _>(APP_NAME).map_err(|_| ()),
+                |_| registered.delete_value(APP_NAME).map_err(|e| e.to_string()),
+            )?;
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::remove_value_if_present;
+        use std::cell::Cell;
+
+        #[test]
+        fn present_value_is_deleted() {
+            let deleted = Cell::new(false);
+            let result = remove_value_if_present(
+                || Ok::<_, ()>("Software\\Switcheroo\\Capabilities"),
+                |value| {
+                    assert_eq!(value, "Software\\Switcheroo\\Capabilities");
+                    deleted.set(true);
+                    Ok(())
+                },
+            );
+            assert!(result.is_ok());
+            assert!(deleted.get());
+        }
+
+        #[test]
+        fn absent_value_is_ok_and_delete_not_called() {
+            let deleted = Cell::new(false);
+            let result = remove_value_if_present(
+                || Err::<String, _>(()),
+                |_| {
+                    deleted.set(true);
+                    Ok(())
+                },
+            );
+            assert!(result.is_ok());
+            assert!(!deleted.get());
+        }
+
+        #[test]
+        fn delete_error_propagates() {
+            let result =
+                remove_value_if_present(|| Ok::<_, ()>("x"), |_| Err("access denied".to_string()));
+            assert_eq!(result, Err("access denied".to_string()));
+        }
     }
 }
 
