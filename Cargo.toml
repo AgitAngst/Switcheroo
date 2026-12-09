@@ -5,5 +5,17 @@ edition = "2024"
 description = "Browser chooser for Windows: pick which browser opens a link"
 publish = false
 
+[dependencies]
+# Окно выбора: тот же набор, что у других программ владельца (eframe 0.36.2
+# из воркспейса Anvil), и сам набор anvil-ui — темы, акцент BLUE, шрифты.
+eframe = "0.36.2"
+anvil-ui = { git = "https://github.com/AgitAngst/Anvil", tag = "kit-v1.0.0" }
+# Только PNG для сцен `--screenshot` (как `image` у Morok).
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+# Чтение реестра браузеров и регистрация обработчика http/https (HKCU).
+winreg = "0.52"
+
 [profile.dev]
 debug = "line-tables-only"

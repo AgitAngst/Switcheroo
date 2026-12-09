@@ -1,9 +1,22 @@
-//! Switcheroo — заготовка 0.1.0.
+//! Switcheroo — выбор браузера для Windows.
 //!
-//! Сейчас это только заглушка первого работающего кода: программа принимает
-//! ссылку первым позиционным аргументом и честно печатает, что выбора
-//! браузера ещё нет. Обнаружение браузеров, окно выбора и регистрация
-//! обработчика ссылок в Windows — следующие этапы (см. SPEC.md).
+//! По ссылке первым позиционным аргументом показывает окно выбора браузера;
+//! `--version`/`-V` печатают версию, без ссылки — `Usage` и код 2 (как в
+//! заглушке 0.1.0). Регистрация обработчиком http/https — `--register` /
+//! `--unregister` (только HKCU), список найденных браузеров без окна —
+//! `--list-browsers`, снимки окна для проверки вида — `--screenshot`.
+
+// В релизе не поднимаем окно консоли: программу зовёт Windows как обработчик
+// ссылок, и окно консоли при этом лишнее. Отладочная сборка консоль держит —
+// ей нужны `--version` и `--list-browsers` из терминала.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Под Linux собираются только ядро, окно и заглушки реестра; обнаружения
+// браузеров и регистрации там нет, поэтому часть кода остаётся без вызовов.
+#![cfg_attr(not(windows), allow(dead_code))]
+
+mod browsers;
+mod picker;
+mod registry;
 
 use std::env;
 use std::process::ExitCode;
@@ -14,6 +27,32 @@ fn pick_url(args: &[String]) -> Option<String> {
     args.iter().skip(1).find(|a| !a.starts_with('-')).cloned()
 }
 
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().skip(1).any(|a| a == flag)
+}
+
+fn list_browsers() -> ExitCode {
+    for browser in registry::discover() {
+        let mut markers: Vec<&str> = Vec::new();
+        if browser.is_default {
+            markers.push("default");
+        }
+        if browser.exists {
+            markers.push("available");
+        } else {
+            markers.push("missing");
+        }
+        println!(
+            "{}\t{}\t{}\t{}",
+            browser.name,
+            browser.exe,
+            browser.arg_template.join(" "),
+            markers.join(",")
+        );
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
 
@@ -22,14 +61,50 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if let Some(shots) = picker::Shots::from_args(&args) {
+        return picker::run_screenshots(shots);
+    }
+
+    if has_flag(&args, "--register") {
+        return match env::current_exe() {
+            Ok(exe) => match registry::register(&exe) {
+                Ok(()) => {
+                    println!(
+                        "Registered Switcheroo as the http/https handler for this user (HKCU)."
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("switcheroo: registration failed: {err}");
+                    ExitCode::from(1)
+                }
+            },
+            Err(err) => {
+                eprintln!("switcheroo: registration failed: {err}");
+                ExitCode::from(1)
+            }
+        };
+    }
+
+    if has_flag(&args, "--unregister") {
+        return match registry::unregister() {
+            Ok(()) => {
+                println!("Removed the Switcheroo http/https handler registration (HKCU).");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("switcheroo: unregister failed: {err}");
+                ExitCode::from(1)
+            }
+        };
+    }
+
+    if has_flag(&args, "--list-browsers") {
+        return list_browsers();
+    }
+
     match pick_url(&args) {
-        Some(url) => {
-            println!(
-                "Switcheroo {}: {url} (the browser picker is not implemented yet)",
-                env!("CARGO_PKG_VERSION")
-            );
-            ExitCode::SUCCESS
-        }
+        Some(url) => picker::run_picker(url, registry::discover()),
         None => {
             eprintln!("Usage: switcheroo <url>");
             ExitCode::from(2)
@@ -60,5 +135,17 @@ mod tests {
             "https://example.com/".to_string(),
         ];
         assert_eq!(pick_url(&args).as_deref(), Some("https://example.com/"));
+    }
+
+    #[test]
+    fn launcher_flags_alone_are_not_a_url() {
+        assert_eq!(
+            pick_url(&["switcheroo".to_string(), "--register".to_string()]),
+            None
+        );
+        assert_eq!(
+            pick_url(&["switcheroo".to_string(), "--list-browsers".to_string()]),
+            None
+        );
     }
 }
