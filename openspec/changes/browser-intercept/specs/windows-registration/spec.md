@@ -7,9 +7,14 @@
 ProgId `SwitcherooURL` (`URL Protocol`, `FriendlyTypeName` «Switcheroo»,
 `shell\open\command` = `"<текущий exe>" "%1"`, `DefaultIcon` = `<exe>,0`),
 `Software\Switcheroo\Capabilities` (`ApplicationName` «Switcheroo»,
-`ApplicationDescription`, `URLAssociations\http` и `\https` = `SwitcherooURL`)
-и значение `Switcheroo` в `Software\RegisteredApplications`. Повторный запуск
-SHALL обновлять путь к exe, а не плодить записи.
+`ApplicationDescription`, `ApplicationIcon` = `<exe>,0`,
+`StartMenu\StartMenuInternet` = «Switcheroo»,
+`URLAssociations\http` и `\https` = `SwitcherooURL`), запись
+`Software\Clients\StartMenuInternet\Switcheroo` ((Default) «Switcheroo»,
+`DefaultIcon`, `InstallInfo\IconsVisible` = 1, `shell\open\command` =
+`"<текущий exe>"`) и значение `Switcheroo` в
+`Software\RegisteredApplications`. Повторный запуск SHALL обновлять путь к
+exe, а не плодить записи.
 
 #### Scenario: Регистрация на машине без Switcheroo
 - **WHEN** пользователь запускает `switcheroo --register`

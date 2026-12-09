@@ -13,9 +13,15 @@ use crate::browsers::{Browser, RawEntry};
 use std::collections::HashSet;
 use std::path::Path;
 
+// Константы регистрации живые только в Windows-части ниже; под Linux их
+// используют заглушки-пустышки, поэтому allow — точечно здесь, не на весь крейт.
+#[allow(dead_code)]
 pub const PROG_ID: &str = "SwitcherooURL";
+#[allow(dead_code)]
 const APP_NAME: &str = "Switcheroo";
+#[allow(dead_code)]
 const APP_DESCRIPTION: &str = "Browser chooser: pick which browser opens every link";
+#[allow(dead_code)]
 const CAPABILITIES_PATH: &str = "Software\\Switcheroo\\Capabilities";
 
 /// Найти установленные браузеры: сырые записи реестра в чистую сборку списка.
@@ -43,7 +49,7 @@ pub fn discover() -> Vec<Browser> {
 #[cfg(windows)]
 mod imp {
     use super::{APP_DESCRIPTION, APP_NAME, CAPABILITIES_PATH, PROG_ID};
-    use crate::browsers::{RawEntry, normalize_exe, parse_command};
+    use crate::browsers::{RawEntry, current_env, expand_env, normalize_exe, parse_command};
     use std::collections::HashSet;
     use std::path::Path;
     use winreg::RegKey;
@@ -62,11 +68,21 @@ mod imp {
     }
 
     fn progid_command(progid: &str) -> Option<String> {
+        // HKCR видит слитые HKCU+HKLM 64-битного вида; ProgId только
+        // 32-битного браузера пробуем ещё явным путём WOW6432Node\Classes.
         let classes = RegKey::predef(HKEY_CLASSES_ROOT);
-        let key = classes
-            .open_subkey(format!("{progid}\\shell\\open\\command"))
-            .ok()?;
-        default_value(&key)
+        if let Ok(key) = classes.open_subkey(format!("{progid}\\shell\\open\\command")) {
+            return default_value(&key);
+        }
+        for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            let root = RegKey::predef(hive);
+            if let Ok(key) = root.open_subkey(format!(
+                "Software\\WOW6432Node\\Classes\\{progid}\\shell\\open\\command"
+            )) {
+                return default_value(&key);
+            }
+        }
+        None
     }
 
     pub(super) fn read_raw_entries() -> Vec<RawEntry> {
@@ -141,7 +157,10 @@ mod imp {
             if let Some(command) = progid_command(&progid)
                 && let Some(parsed) = parse_command(&command)
             {
-                out.insert(normalize_exe(&parsed.exe));
+                // Сравниваем с уже раскрытым exe списка: %VAR% в команде
+                // ProgId иначе не совпадёт с развёрнутым путём браузера.
+                let exe = expand_env(&parsed.exe, &current_env());
+                out.insert(normalize_exe(&exe));
             }
         }
         out
@@ -174,37 +193,41 @@ mod imp {
         let capabilities = create(&hkcu, CAPABILITIES_PATH)?;
         set(&capabilities, "ApplicationName", APP_NAME)?;
         set(&capabilities, "ApplicationDescription", APP_DESCRIPTION)?;
+        set(&capabilities, "ApplicationIcon", &format!("{exe_str},0"))?;
+        let start_menu = create(&capabilities, "StartMenu")?;
+        set(&start_menu, "StartMenuInternet", APP_NAME)?;
         let associations = create(&capabilities, "URLAssociations")?;
         set(&associations, "http", PROG_ID)?;
         set(&associations, "https", PROG_ID)?;
+
+        // Запись StartMenuInternet — как у BrowserPicker/BrowserChooser на этой
+        // машине: без неё запись может не попасть в список выбора Параметров.
+        // В собственном списке Switcheroo не появляется (исключение по exe).
+        let smi = create(&hkcu, "Software\\Clients\\StartMenuInternet\\Switcheroo")?;
+        set(&smi, "", APP_NAME)?;
+        let smi_icon = create(&smi, "DefaultIcon")?;
+        set(&smi_icon, "", &format!("{exe_str},0"))?;
+        let install_info = create(&smi, "InstallInfo")?;
+        install_info
+            .set_value("IconsVisible", &1u32)
+            .map_err(|e| e.to_string())?;
+        let smi_shell = create(&smi, "shell")?;
+        set(&smi_shell, "", "open")?;
+        let smi_command = create(&smi_shell, "open\\command")?;
+        set(&smi_command, "", &format!("\"{exe_str}\""))?;
 
         let registered = create(&hkcu, "Software\\RegisteredApplications")?;
         set(&registered, APP_NAME, CAPABILITIES_PATH)
     }
 
-    /// Рекурсивно удалить подключ `name` у открытого родителя (пишутся только
-    /// свои ключи; чужие не трогаем — путь задаёт вызывающий).
+    /// Удалить дерево подключей `name` у открытого с записью родителя
+    /// (пишутся только свои ключи; чужие не трогаем — путь задаёт вызывающий).
+    /// Нет ключа — успех (снятие идемпотентно).
     fn delete_tree(parent: &RegKey, name: &str) -> Result<(), String> {
-        let children: Vec<String> = match parent.open_subkey_with_flags(name, KEY_READ) {
-            Ok(child) => child.enum_keys().flatten().collect(),
-            Err(_) => return Ok(()),
-        };
-        let mut first_err: Option<String> = None;
-        for child_name in &children {
-            let child_parent = parent
-                .open_subkey_with_flags(name, KEY_READ)
-                .map_err(|e| e.to_string())?;
-            if let Err(e) = delete_tree(&child_parent, child_name)
-                && first_err.is_none()
-            {
-                first_err = Some(e);
-            }
+        if parent.open_subkey(name).is_err() {
+            return Ok(());
         }
-        match parent.delete_subkey(name) {
-            Ok(()) => first_err.map_or(Ok(()), Err),
-            Err(e) if first_err.is_some() => Err(first_err.unwrap_or_else(|| e.to_string())),
-            Err(e) => Err(e.to_string()),
-        }
+        parent.delete_subkey_all(name).map_err(|e| e.to_string())
     }
 
     fn remove_tree(hkcu: &RegKey, path: &str) -> Result<(), String> {
@@ -221,11 +244,15 @@ mod imp {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         remove_tree(&hkcu, &format!("Software\\Classes\\{PROG_ID}"))?;
         remove_tree(&hkcu, "Software\\Switcheroo")?;
+        remove_tree(&hkcu, "Software\\Clients\\StartMenuInternet\\Switcheroo")?;
         if let Ok(registered) =
             hkcu.open_subkey_with_flags("Software\\RegisteredApplications", KEY_WRITE)
+            && registered.get_value::<String, _>(APP_NAME).is_ok()
         {
-            // Нет записи — ничего страшного, снятие идемпотентно.
-            let _ = registered.delete_value(APP_NAME);
+            // Нет записи — идемпотентно; есть запись и удаление упало — ошибка наверх.
+            registered
+                .delete_value(APP_NAME)
+                .map_err(|e| e.to_string())?;
         }
         Ok(())
     }

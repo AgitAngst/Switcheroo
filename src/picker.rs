@@ -12,7 +12,7 @@ use eframe::egui::{
     RichText, Sense, Vec2,
 };
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 const WIDTH: f32 = 440.0;
@@ -61,9 +61,22 @@ fn truncate(s: &str, max: usize) -> String {
 /// Высота окна по числу строк списка: шапка и подвал фиксированы, список
 /// выше потолка уходит в прокрутку.
 fn window_height(rows: usize) -> f32 {
+    if rows == 0 {
+        // Пустое состояние выше формулы списка: заголовок + empty-state набора.
+        return 224.0;
+    }
     let visible = rows.min(8) as f32;
     let list = visible * ROW_H + (visible - 1.0).max(0.0) * 4.0;
     (64.0 + list + 42.0).clamp(200.0, MAX_WINDOW_H)
+}
+
+/// Высота блока ошибки запуска по длине текста: моноширинная строка в окне
+/// 440 держит около 48 символов — длинный текст занимает несколько строк,
+/// и окно должно вырасти ровно под него, не фиксированно на 132.
+fn error_block_height(name: &str, message: &str) -> f32 {
+    let chars = name.chars().count() + 2 + message.chars().count();
+    let lines = (chars as f32 / 48.0).ceil().max(1.0);
+    (96.0 + (lines - 1.0) * 16.0).max(132.0)
 }
 
 /// Выдуманные браузеры для сцен снимков: никаких настоящих имён и путей.
@@ -133,6 +146,8 @@ pub struct Shots {
     queue: VecDeque<ShotItem>,
     frame: u32,
     asked: bool,
+    /// Хоть один снимок не записался — код выхода снимков будет 1.
+    failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Shots {
@@ -144,11 +159,15 @@ impl Shots {
             args.iter()
                 .position(|a| a == name)
                 .and_then(|i| args.get(i + 1))
+                // `--screenshot --theme dark`: следующее слово — флаг, а не путь.
+                .filter(|v| !v.starts_with("--"))
                 .cloned()
         };
         let out = PathBuf::from(value("--screenshot")?);
         let scene = Scene::parse(value("--scene").as_deref().unwrap_or("list"));
-        let single_file = out.extension().is_some();
+        let single_file = out
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("png"));
         let themes: Vec<bool> = match value("--theme").as_deref() {
             Some("light") => vec![false],
             Some("dark") => vec![true],
@@ -180,23 +199,17 @@ impl Shots {
             }
         }
         let size = match scene {
-            Scene::Empty => [WIDTH, 260.0],
+            Scene::Empty => [WIDTH, window_height(0)],
             Scene::List => [WIDTH, window_height(3)],
             Scene::Error => [WIDTH, window_height(3) + 132.0],
         };
-        let persist_base = if single_file {
-            out.parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .map_or_else(std::env::temp_dir, Path::to_path_buf)
-        } else {
-            out.clone()
-        };
         Some(Shots {
             size,
-            persist_path: persist_base.join("switcheroo-screenshots.ron"),
+            persist_path: std::env::temp_dir().join("switcheroo-screenshots.ron"),
             queue,
             frame: 0,
             asked: false,
+            failed: Default::default(),
         })
     }
 }
@@ -208,6 +221,8 @@ struct PickerApp {
     lang: Lang,
     /// Ошибка запуска: имя браузера и текст ошибки из ОС.
     error: Option<(String, String)>,
+    /// Выбор двигали клавишами: выбранную строку нужно прокрутить в экран.
+    pending_scroll: bool,
     shots: Option<Shots>,
 }
 
@@ -228,6 +243,7 @@ impl PickerApp {
             selected: 0,
             lang,
             error: None,
+            pending_scroll: false,
             shots: None,
         }
     }
@@ -242,6 +258,7 @@ impl PickerApp {
             selected: 0,
             lang: Lang::Ru,
             error: None,
+            pending_scroll: false,
             shots: Some(shots),
         }
     }
@@ -254,9 +271,12 @@ impl PickerApp {
         match launch(&browser, &self.url, &current_env()) {
             Ok(_child) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => {
-                self.error = Some((browser.name.clone(), e.to_string()));
+                let message = e.to_string();
                 // Окно растёт под блок ошибки, а не сжимает список.
-                let h = (window_height(self.browsers.len()) + 132.0).min(720.0);
+                let h = (window_height(self.browsers.len())
+                    + error_block_height(&browser.name, &message))
+                .min(720.0);
+                self.error = Some((browser.name.clone(), message));
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(WIDTH, h)));
             }
         }
@@ -291,6 +311,9 @@ impl PickerApp {
                 image::ExtendedColorType::Rgba8,
             ) {
                 eprintln!("{}: {err}", item.path.display());
+                shots
+                    .failed
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
             }
             shots.frame = 0;
             shots.asked = false;
@@ -336,13 +359,17 @@ impl PickerApp {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        let (escape, down, up, enter) = ctx.input(|i| {
-            let shift_tab = i.key_pressed(Key::Tab) && i.modifiers.shift;
+        // consume_key: клавиши не доходят до фокуса egui — Tab не уводит фокус
+        // на кнопки мимо нашего выбора, а Enter не срабатывает и у нас, и на
+        // сфокусированной кнопке «Повторить»/«Выбрать другой» (двойной запуск).
+        let (escape, down, up, enter) = ctx.input_mut(|i| {
             (
-                i.key_pressed(Key::Escape),
-                i.key_pressed(Key::ArrowDown) || (i.key_pressed(Key::Tab) && !i.modifiers.shift),
-                i.key_pressed(Key::ArrowUp) || shift_tab,
-                i.key_pressed(Key::Enter),
+                i.consume_key(egui::Modifiers::NONE, Key::Escape),
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)
+                    || i.consume_key(egui::Modifiers::NONE, Key::Tab),
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)
+                    || i.consume_key(egui::Modifiers::SHIFT, Key::Tab),
+                i.consume_key(egui::Modifiers::NONE, Key::Enter),
             )
         });
         if escape {
@@ -354,9 +381,11 @@ impl PickerApp {
         }
         if down {
             self.selected = (self.selected + 1).min(self.browsers.len() - 1);
+            self.pending_scroll = true;
         }
         if up {
             self.selected = self.selected.saturating_sub(1);
+            self.pending_scroll = true;
         }
         if enter {
             self.confirm(ctx, self.selected);
@@ -364,10 +393,17 @@ impl PickerApp {
     }
 
     fn status(browser: &Browser, lang: Lang) -> (&'static str, Tone) {
-        if !browser.exists {
+        if browser.is_default {
+            // Метка по умолчанию сохраняется и для отсутствующего файла;
+            // тревогу тогда несёт тон предупреждения.
+            let tone = if browser.exists {
+                Tone::Accent
+            } else {
+                Tone::Warning
+            };
+            (text(lang, "По умолчанию"), tone)
+        } else if !browser.exists {
             (text(lang, "Путь не найден"), Tone::Warning)
-        } else if browser.is_default {
-            (text(lang, "По умолчанию"), Tone::Accent)
         } else {
             (text(lang, "Доступен"), Tone::Success)
         }
@@ -379,9 +415,13 @@ impl PickerApp {
         browser: &Browser,
         selected: bool,
         lang: Lang,
+        scroll_into_view: bool,
     ) -> bool {
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
+        if selected && scroll_into_view {
+            response.scroll_to_me(Some(Align::Center));
+        }
         let hovered = response.hovered();
         let painter = ui.painter();
         let fill = if selected {
@@ -482,14 +522,23 @@ impl eframe::App for PickerApp {
                         text(lang, "Установите браузер и запустите Switcheroo снова."),
                     );
                 } else {
-                    let reserve = if self.error.is_some() { 140.0 } else { 36.0 };
+                    let reserve = self.error.as_ref().map_or(36.0, |(name, message)| {
+                        error_block_height(name, message) + 16.0
+                    });
                     let show_height = (ui.available_height() - reserve).max(60.0);
                     egui::ScrollArea::vertical()
                         .max_height(show_height)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             for (idx, browser) in self.browsers.iter().enumerate() {
-                                if Self::browser_row(ui, &p, browser, idx == self.selected, lang) {
+                                if Self::browser_row(
+                                    ui,
+                                    &p,
+                                    browser,
+                                    idx == self.selected,
+                                    lang,
+                                    self.pending_scroll,
+                                ) {
                                     action = Some(UiAction::Confirm(idx));
                                 }
                                 ui.add_space(4.0);
@@ -560,6 +609,7 @@ impl eframe::App for PickerApp {
                 }
             });
 
+        self.pending_scroll = false;
         match action {
             Some(UiAction::Confirm(idx)) => self.confirm(&ctx, idx),
             Some(UiAction::Retry) => self.confirm(&ctx, self.selected),
@@ -618,11 +668,16 @@ pub fn run_screenshots(shots: Shots) -> ExitCode {
         persistence_path: Some(shots.persist_path.clone()),
         ..Default::default()
     };
+    let failed = shots.failed.clone();
     match eframe::run_native(
         "Switcheroo screenshots",
         options,
         Box::new(move |cc| Ok(Box::new(PickerApp::shots(cc, shots)))),
     ) {
+        Ok(()) if failed.load(std::sync::atomic::Ordering::Relaxed) => {
+            eprintln!("switcheroo: a screenshot could not be written");
+            ExitCode::from(1)
+        }
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("switcheroo: {err}");
@@ -648,6 +703,51 @@ mod tests {
     #[test]
     fn unknown_string_falls_back_to_key() {
         assert_eq!(text(Lang::En, "нет такой строки"), "нет такой строки");
+    }
+
+    /// Каждый литеральный ключ `text(lang, "…")` в продуктовом коде есть в
+    /// таблице: новый ключ без английского перевода тест ловит, а не молчаливый фолбэк.
+    #[test]
+    fn every_used_string_key_is_translated() {
+        let source = include_str!("picker.rs");
+        let head = source.split("\n#[cfg(test)]").next().unwrap_or(source);
+        let mut used: Vec<&str> = Vec::new();
+        for (start, _) in head.match_indices("text(") {
+            let rest = &head[start + "text(".len()..];
+            let Some(quote) = rest.find('"') else {
+                continue;
+            };
+            let prefix = rest[..quote].trim();
+            if prefix != "lang," && prefix != "self.lang," {
+                continue;
+            }
+            let literal = &rest[quote + 1..];
+            let Some(end) = literal.find('"') else {
+                continue;
+            };
+            used.push(&literal[..end]);
+        }
+        assert!(
+            !used.is_empty(),
+            "сканер ключей ничего не нашёл — он сломан"
+        );
+        for key in used {
+            assert!(
+                STRINGS.iter().any(|(ru, _)| *ru == key),
+                "нет перевода для «{key}»"
+            );
+        }
+    }
+
+    #[test]
+    fn long_error_message_grows_the_block() {
+        let short = error_block_height(
+            "Example Browser",
+            "The system cannot find the file specified. (os error 2)",
+        );
+        assert_eq!(short, 132.0);
+        let long = error_block_height("Example Browser", &"ошибка ".repeat(30));
+        assert!(long > short, "длинная ошибка: {long} > {short}");
     }
 
     #[test]

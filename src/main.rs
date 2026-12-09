@@ -11,8 +11,8 @@
 // ей нужны `--version` и `--list-browsers` из терминала.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 // Под Linux собираются только ядро, окно и заглушки реестра; обнаружения
-// браузеров и регистрации там нет, поэтому часть кода остаётся без вызовов.
-#![cfg_attr(not(windows), allow(dead_code))]
+// браузеров и регистрации там нет — мёртвое там помечено точечно у констант
+// регистрации в registry.rs, blanket-allow на весь крейт не держим.
 
 mod browsers;
 mod picker;
@@ -61,10 +61,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    if let Some(shots) = picker::Shots::from_args(&args) {
-        return picker::run_screenshots(shots);
-    }
-
+    // Регистрация и диагностика раньше снимков: `--register --screenshot` не
+    // молчит снимком вместо регистрации; у снимков свой `--screenshot <путь>`.
     if has_flag(&args, "--register") {
         return match env::current_exe() {
             Ok(exe) => match registry::register(&exe) {
@@ -101,6 +99,10 @@ fn main() -> ExitCode {
 
     if has_flag(&args, "--list-browsers") {
         return list_browsers();
+    }
+
+    if let Some(shots) = picker::Shots::from_args(&args) {
+        return picker::run_screenshots(shots);
     }
 
     match pick_url(&args) {

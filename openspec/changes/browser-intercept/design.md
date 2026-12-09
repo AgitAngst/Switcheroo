@@ -22,8 +22,9 @@ git-зависимость с тегом `kit-v1.0.0`.
 язык — системный (`anvil_ui::lang::system_language`). Свой набор на голом
 egui пришлось бы повторять числа STYLE.md вручную.
 
-Окно: ширина 440, высота по содержимому (шапка с ссылкой, строки по ~56 px,
-подвал с подсказкой), потолок 560 с прокруткой списка. Строка: значок →
+Окно: ширина 440, высота по содержимому (шапка с ссылкой, строки по 54 px,
+подвал с подсказкой), видимых строк не больше 8, дальше прокрутка; потолок
+окна 600, с блоком ошибки до 720. Строка: значок →
 имя → под именем путь к exe моноширинным → справа состояние словом
 («Доступен» / «Путь не найден» / «По умолчанию»). Главное действие — щелчок
 по строке, Enter; Esc и закрытие окна — отмена без открытия. Ошибка запуска
@@ -64,11 +65,13 @@ exe; метка — только сортировка и слово в стро�
 
 ### Регистрация: ProgId SwitcherooURL + Capabilities + RegisteredApplications, только HKCU
 
-Образец на этой же машине — Browser Chooser (HKLM): `RegisteredApplications`
-→ Capabilities с `URLAssociations`, ProgId с `URL Protocol` и
-`shell\open\command`. Switcheroo повторяет его per-user, без
-`Clients\StartMenuInternet` (иначе Switcheroo появился бы в собственном
-списке браузеров) и без админа:
+Образец на этой же машине — Browser Chooser и BrowserPicker (HKLM):
+`RegisteredApplications` → Capabilities с `URLAssociations`, ProgId с
+`URL Protocol` и `shell\open\command`, плюс запись `StartMenuInternet` с
+`ApplicationIcon` в Capabilities и связкой `StartMenu\StartMenuInternet`.
+Switcheroo повторяет этот набор per-user и без админа (в собственном списке
+браузеров Switcheroo не появляется: исключение по exe в ядре; другие
+программы выбора по StartMenuInternet его увидят — как и BrowserPicker):
 
 - `HKCU\Software\Classes\SwitcherooURL`: (Default) и `FriendlyTypeName` —
   «Switcheroo»; `URL Protocol` (пустой REG_SZ); `DefaultIcon` — `<exe>,0`;
@@ -76,7 +79,13 @@ exe; метка — только сортировка и слово в стро�
 - `HKCU\Software\Switcheroo\Capabilities`: `ApplicationName` —
   «Switcheroo», `ApplicationDescription` — английская строка про выбор
   браузера для каждой ссылки (строка реестра не локализуется без ресурсов
-  exe); подключ `URLAssociations`: `http` и `https` = `SwitcherooURL`.
+  exe), `ApplicationIcon` — `<exe>,0`; подключ `StartMenu`:
+  `StartMenuInternet` = «Switcheroo»; подключ `URLAssociations`:
+  `http` и `https` = `SwitcherooURL`.
+- `HKCU\Software\Clients\StartMenuInternet\Switcheroo`: (Default) —
+  «Switcheroo», `DefaultIcon` — `<exe>,0`, `InstallInfo\IconsVisible` = 1,
+  `shell` (Default) = «open», `shell\open\command` — `"<exe>"` (как у
+  BrowserPicker; команду с `%1` несёт ProgId выше).
 - `HKCU\Software\RegisteredApplications`: `Switcheroo` =
   `Software\Switcheroo\Capabilities`.
 

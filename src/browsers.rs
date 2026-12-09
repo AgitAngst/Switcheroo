@@ -124,8 +124,24 @@ pub fn parse_command(command: &str) -> Option<ParsedCommand> {
         });
     }
     let lower = trimmed.to_lowercase();
-    if let Some(pos) = lower.find(".exe") {
-        let exe_end = pos + ".exe".len();
+    // Первое `.exe`, за которым конец строки, пробел или кавычка: иначе
+    // каталог вида `C:\foo.exe.old\real.exe` обрежется посреди пути.
+    let mut exe_end_at: Option<usize> = None;
+    let mut search_from = 0;
+    while let Some(rel) = lower[search_from..].find(".exe") {
+        let after = search_from + rel + ".exe".len();
+        let boundary_ok = trimmed[after..]
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || c == '"');
+        if boundary_ok {
+            exe_end_at = Some(after);
+            break;
+        }
+        search_from = after;
+    }
+    let exe_end_at = exe_end_at.or_else(|| lower.find(".exe").map(|pos| pos + ".exe".len()));
+    if let Some(exe_end) = exe_end_at {
         let exe = &trimmed[..exe_end];
         let args = tokenize(&trimmed[exe_end..]);
         return Some(ParsedCommand {
@@ -152,6 +168,12 @@ pub fn expand_env(text: &str, env: &BTreeMap<String, String>) -> String {
     let mut i = 0;
     while i < chars.len() {
         if chars[i] == '%' {
+            // Пустая пара `%%` — не переменная: сохраняем как есть целиком.
+            if chars.get(i + 1) == Some(&'%') {
+                out.push_str("%%");
+                i += 2;
+                continue;
+            }
             if let Some(rel) = chars[i + 1..].iter().position(|&c| c == '%') {
                 let name: String = chars[i + 1..=i + rel].iter().collect();
                 let value = env
@@ -180,22 +202,16 @@ pub fn current_env() -> BTreeMap<String, String> {
     std::env::vars().collect()
 }
 
-/// Подставить ссылку в шаблон аргументов: в первый аргумент с `%1` (или `%s`)
-/// вместо плейсхолдера, иначе ссылка последним аргументом.
+/// Подставить ссылку в шаблон аргументов: вместо каждого `%1`/`%s` во всех
+/// аргументах, иначе (плейсхолдера нет) ссылка последним аргументом.
 pub fn launch_args(template: &[String], url: &str) -> Vec<String> {
-    let mut out = Vec::with_capacity(template.len() + 1);
-    let mut replaced = false;
-    for arg in template {
-        if !replaced && arg.contains("%1") {
-            out.push(arg.replace("%1", url));
-            replaced = true;
-        } else if !replaced && arg.contains("%s") {
-            out.push(arg.replace("%s", url));
-            replaced = true;
-        } else {
-            out.push(arg.clone());
-        }
-    }
+    let replaced = template
+        .iter()
+        .any(|a| a.contains("%1") || a.contains("%s"));
+    let mut out: Vec<String> = template
+        .iter()
+        .map(|a| a.replace("%1", url).replace("%s", url))
+        .collect();
     if !replaced {
         out.push(url.to_owned());
     }
@@ -221,14 +237,24 @@ pub fn build_browsers(
     let mut index_by_exe: HashMap<String, usize> = HashMap::new();
 
     for entry in raw {
-        let (parsed, progid_template) =
-            match entry.progid_command.as_deref().and_then(parse_command) {
-                Some(parsed) => (parsed, true),
-                None => match entry.smi_command.as_deref().and_then(parse_command) {
-                    Some(parsed) => (parsed, false),
-                    None => continue,
-                },
-            };
+        let progid_parsed = entry.progid_command.as_deref().and_then(parse_command);
+        let smi_parsed = entry.smi_command.as_deref().and_then(parse_command);
+        // ProgId-шаблон выигрывает, только если его exe — тот же файл, что у
+        // StartMenuInternet, или существует на диске: устаревший ProgId на
+        // чужой путь не должен прятать рабочий exe записи.
+        let (parsed, progid_template) = match (progid_parsed, smi_parsed) {
+            (Some(p), Some(s)) => {
+                let p_exe = expand_env(&p.exe, env);
+                if normalize_exe(&p_exe) == normalize_exe(&s.exe) || exists(&p_exe) {
+                    (p, true)
+                } else {
+                    (s, false)
+                }
+            }
+            (Some(p), None) => (p, true),
+            (None, Some(s)) => (s, false),
+            (None, None) => continue,
+        };
         let exe = expand_env(&parsed.exe, env);
         let norm = normalize_exe(&exe);
         if norm.is_empty() || CHOOSER_STEMS.contains(&exe_stem(&exe).as_str()) {
@@ -371,12 +397,44 @@ mod tests {
     }
 
     #[test]
-    fn only_first_placeholder_argument_is_replaced() {
+    fn every_placeholder_argument_is_replaced() {
         let args = launch_args(
-            &["%s".to_string(), "%s".to_string()],
+            &["%s".to_string(), "--url=%1".to_string()],
             "https://example.com/",
         );
-        assert_eq!(args, ["https://example.com/", "%s"]);
+        assert_eq!(args, ["https://example.com/", "--url=https://example.com/"]);
+    }
+
+    #[test]
+    fn double_percent_stays_literal() {
+        let env = env(&[("VAR", "значение")]);
+        assert_eq!(expand_env("%%VAR%%", &env), "%%VAR%%");
+        assert_eq!(expand_env("%VAR%", &env), "значение");
+    }
+
+    #[test]
+    fn exe_in_directory_with_exe_in_name_is_not_cut_short() {
+        let parsed = parse_command(r"C:\foo.exe.old\real.exe --flag").unwrap();
+        assert_eq!(parsed.exe, r"C:\foo.exe.old\real.exe");
+        assert_eq!(parsed.args, ["--flag"]);
+    }
+
+    #[test]
+    fn stale_progid_on_missing_exe_falls_back_to_smi() {
+        let browsers = build_browsers(
+            vec![raw(
+                "Example",
+                Some(r#""C:\Here\here.exe" --smi %1"#),
+                Some(r#""C:\Gone\gone.exe" --progid %1"#),
+            )],
+            &HashSet::new(),
+            None,
+            &BTreeMap::new(),
+            &|exe| exe.contains("here"),
+        );
+        assert_eq!(browsers.len(), 1);
+        assert_eq!(browsers[0].exe, r"C:\Here\here.exe");
+        assert_eq!(browsers[0].arg_template, ["--smi", "%1"]);
     }
 
     #[test]
