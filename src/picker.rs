@@ -177,7 +177,7 @@ pub(crate) struct ShotItem {
     pub(crate) path: PathBuf,
     /// Начальная вкладка сцены настроек: 0 — браузеры, 1 — правила, 2 — настройки.
     pub(crate) tab: usize,
-    /// Открытый диалог сцены настроек: 0 — нет, 1 — редактор браузера, 2 — редактор правила.
+    /// Открытый диалог сцены настроек: 0 — нет, 1 — редактор браузера, 2 — редактор правила, 3 — «О программе».
     pub(crate) dialog: u8,
 }
 
@@ -201,7 +201,7 @@ impl Shots {
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark] [--lang ru|en]
     /// [--scene list|empty|error|settings] [--tab browsers|rules|program]
-    /// [--dialog editor|rule]`.
+    /// [--dialog editor|rule|about]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
     /// четыре сочетания. `--tab` задаёт начальную вкладку сцены настроек,
     /// `--dialog` открывает поверх неё редактор браузера или правила (пустой).
@@ -224,6 +224,7 @@ impl Shots {
         let dialog = match value("--dialog").as_deref() {
             Some("editor") => 1,
             Some("rule") => 2,
+            Some("about") => 3,
             _ => 0,
         };
         let single_file = out
