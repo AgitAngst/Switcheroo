@@ -89,7 +89,17 @@ fn run_url(url: String) -> ExitCode {
                 .find(|b| browsers::normalize_exe(&b.exe) == target_norm)
             {
                 if browser.exists {
-                    let disc = profiles::discover(browser);
+                    // Свои записи профилей не имеют (P5): правило на свою запись
+                    // с профилем уходит в picker (профиль не найден).
+                    let disc = if config
+                        .custom
+                        .iter()
+                        .any(|c| browsers::normalize_exe(&c.command) == target_norm)
+                    {
+                        profiles::Discovered::default()
+                    } else {
+                        profiles::discover(browser)
+                    };
                     let prefs = config.profiles_for(target_norm).cloned();
                     let (status, resolved) =
                         profiles::resolve_rule(hit.rule, &disc, prefs.as_ref());

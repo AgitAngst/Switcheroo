@@ -1150,13 +1150,22 @@ pub fn run_picker(
     selected: usize,
 ) -> ExitCode {
     let remember_row = remember_visible(&url, browsers.len());
+    let custom_norms: std::collections::HashSet<String> = config
+        .custom
+        .iter()
+        .map(|c| crate::browsers::normalize_exe(&c.command))
+        .collect();
     let discovered: std::collections::HashMap<String, crate::profiles::Discovered> = browsers
         .iter()
         .map(|b| {
-            (
-                crate::browsers::normalize_exe(&b.exe),
-                crate::profiles::discover(b),
-            )
+            let norm = crate::browsers::normalize_exe(&b.exe);
+            // Свои записи профилей не имеют (P5), даже с известным именем exe.
+            let disc = if custom_norms.contains(&norm) {
+                crate::profiles::Discovered::default()
+            } else {
+                crate::profiles::discover(b)
+            };
+            (norm, disc)
         })
         .collect();
     let initial_choices = crate::profiles::build_choices(&browsers, &discovered, &config);

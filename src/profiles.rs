@@ -367,9 +367,24 @@ fn parse_containers_json(text: &str) -> Vec<DiscoveredContainer> {
             .to_string();
         if name.is_empty()
             && let Some(l10n) = identity.get("l10nId").and_then(|v| v.as_str())
-            && let Some(rest) = l10n.strip_prefix("user-context-")
         {
-            name = rest.to_string();
+            // Как mortenn (FirefoxProfileDiscovery.ResolveL10NName): текущий формат
+            // «user-context-shopping» → «Shopping» (первая буква в верхний регистр),
+            // legacy «userContextBanking.label» → середина как есть.
+            if let Some(rest) = l10n.strip_prefix("user-context-")
+                && !rest.is_empty()
+            {
+                let mut chars = rest.chars();
+                if let Some(first) = chars.next() {
+                    name = first.to_uppercase().collect::<String>() + chars.as_str();
+                }
+            } else if let Some(mid) = l10n
+                .strip_prefix("userContext")
+                .and_then(|s| s.strip_suffix(".label"))
+                && !mid.is_empty()
+            {
+                name = mid.to_string();
+            }
         }
         if name.trim().is_empty() {
             continue;
@@ -589,10 +604,20 @@ pub fn build_choices(
     settings: &Settings,
 ) -> Vec<Choice> {
     let empty = Discovered::default();
+    let custom_norms: HashSet<String> = settings
+        .custom
+        .iter()
+        .map(|c| normalize_exe(&c.command))
+        .collect();
     let mut choices = Vec::new();
     for (idx, browser) in browsers.iter().enumerate() {
         let norm = normalize_exe(&browser.exe);
-        let disc = discovered.get(&norm).unwrap_or(&empty);
+        // Свои записи профилей не имеют (P5): даже при известном имени exe.
+        let disc = if custom_norms.contains(&norm) {
+            &empty
+        } else {
+            discovered.get(&norm).unwrap_or(&empty)
+        };
         let prefs = settings.profiles_for(&norm);
         let eff_profile = effective_default_profile(disc, prefs);
         let eff_profile_id = eff_profile.map(|p| p.id.clone()).or_else(|| {
@@ -852,13 +877,19 @@ mod tests {
             {"userContextId":1,"name":"Finance","public":true},
             {"userContextId":2,"name":"Secret","public":false},
             {"userContextId":1,"name":"Finance again","public":true},
-            {"l10nId":"user-context-shopping","public":true}
+            {"l10nId":"user-context-shopping","public":true},
+            {"userContextId":3,"l10nId":"userContextBanking.label","public":true}
         ]}"#;
         let out = parse_containers_json(text);
-        assert_eq!(out.len(), 2);
+        assert_eq!(out.len(), 3);
         assert_eq!(out[0].id, "1");
         assert_eq!(out[0].name, "Finance");
-        assert_eq!(out[1].name, "shopping");
+        // mortenn ResolveL10NName: первая буква в верхний регистр.
+        assert_eq!(out[1].name, "Shopping");
+        assert_eq!(out[1].id, "Shopping");
+        // Legacy-формат userContext<X>.label обнаруживается, середина — как есть.
+        assert_eq!(out[2].id, "3");
+        assert_eq!(out[2].name, "Banking");
     }
 
     #[test]
@@ -955,6 +986,38 @@ mod tests {
         let (status, resolved) = resolve_rule(&ok, &disc, Some(&prefs));
         assert_eq!(status, RuleResolve::Launch);
         assert_eq!(resolved.args, vec!["--profile-directory=Profile 1"]);
+    }
+
+    #[test]
+    fn custom_entry_with_known_stem_gets_no_profiles() {
+        let browsers = vec![Browser {
+            name: "Chrome".into(),
+            exe: r"C:\X\chrome.exe".into(),
+            arg_template: vec![],
+            is_default: false,
+            exists: true,
+        }];
+        let mut map = HashMap::new();
+        map.insert(normalize_exe(&browsers[0].exe), disc_chromium());
+        // Тот же exe как найденный — профили есть.
+        let settings = Settings::default();
+        let found_choices = build_choices(&browsers, &map, &settings);
+        assert_eq!(found_choices.len(), 1); // свёрнуто в этом тесте
+        let mut with_custom = Settings {
+            custom: vec![crate::config::CustomEntry {
+                name: "My Chrome".into(),
+                command: r"C:\X\chrome.exe".into(),
+                args: vec![],
+            }],
+            ..Settings::default()
+        };
+        with_custom
+            .profiles_for_mut(&normalize_exe(&browsers[0].exe))
+            .expanded = true;
+        let custom_choices = build_choices(&browsers, &map, &with_custom);
+        assert_eq!(custom_choices.len(), 1);
+        assert_eq!(custom_choices[0].kind, ChoiceKind::Browser);
+        assert_eq!(custom_choices[0].profile, None);
     }
 
     #[test]
