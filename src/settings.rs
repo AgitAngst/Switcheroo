@@ -217,6 +217,7 @@ pub struct SettingsApp {
     close_after_test: bool,
     /// Последняя виденная высота окна (для сохранения в on_exit).
     last_height: f32,
+    icons: crate::exe_icons::IconCache,
 }
 
 impl SettingsApp {
@@ -246,6 +247,7 @@ impl SettingsApp {
             outcome,
             close_after_test: false,
             last_height,
+            icons: crate::exe_icons::IconCache::default(),
         }
     }
 
@@ -272,6 +274,7 @@ impl SettingsApp {
             outcome: std::sync::Arc::new(std::sync::Mutex::new(None)),
             close_after_test: false,
             last_height: HEIGHT,
+            icons: crate::exe_icons::IconCache::default(),
         }
     }
 
@@ -1182,7 +1185,16 @@ impl SettingsApp {
             ),
         );
         ui.add_space(8.0);
-        for (idx, row) in self.rows.iter().enumerate() {
+        let ctx = ui.ctx().clone();
+        let row_icons: Vec<Option<egui::TextureHandle>> = self
+            .rows
+            .iter()
+            .map(|r| r.browser.exe.clone())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|exe| self.icons.texture_for(&ctx, &exe))
+            .collect();
+        for ((idx, row), icon) in self.rows.iter().enumerate().zip(row_icons.iter()) {
             let browser = &row.browser;
             let norm = normalize_exe(&browser.exe);
             let hidden = self.config.is_hidden(&norm);
@@ -1222,7 +1234,16 @@ impl SettingsApp {
                     right_w += gap * 6.0;
                     let mid_w = (ui.available_width() - 28.0 - 8.0 - right_w).max(48.0);
                     ui.horizontal(|ui| {
-                        widgets::item_mark(ui, None, Icon::Window, 28.0);
+                        match icon {
+                            Some(handle) => {
+                                ui.add(
+                                    egui::Image::new(handle).fit_to_exact_size(Vec2::splat(28.0)),
+                                );
+                            }
+                            None => {
+                                widgets::item_mark(ui, None, Icon::Window, 28.0);
+                            }
+                        }
                         ui.add_space(8.0);
                         ui.allocate_ui_with_layout(
                             Vec2::new(mid_w, 40.0),

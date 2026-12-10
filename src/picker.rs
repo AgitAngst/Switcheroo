@@ -252,6 +252,13 @@ struct PickerApp {
     /// Выбор двигали клавишами: выбранную строку нужно прокрутить в экран.
     pending_scroll: bool,
     shots: Option<Shots>,
+    icons: crate::exe_icons::IconCache,
+}
+
+/// Одна строка списка выбора: браузер и его извлечённый значок (если есть).
+struct PickerRow<'a> {
+    browser: &'a Browser,
+    icon: Option<&'a egui::TextureHandle>,
 }
 
 enum UiAction {
@@ -284,6 +291,7 @@ impl PickerApp {
             error: None,
             pending_scroll: false,
             shots: None,
+            icons: crate::exe_icons::IconCache::default(),
         }
     }
 
@@ -292,6 +300,7 @@ impl PickerApp {
         anvil_ui::install(&cc.egui_ctx, Accent::BLUE, ThemeChoice::Dark);
         anvil_ui::motion::set_reduced(&cc.egui_ctx, true);
         PickerApp {
+            icons: crate::exe_icons::IconCache::default(),
             url: "https://example.com/some/long/path?query=1".to_string(),
             browsers: demo_browsers(),
             selected: 0,
@@ -456,12 +465,14 @@ impl PickerApp {
     fn browser_row(
         ui: &mut egui::Ui,
         p: &Palette,
-        browser: &Browser,
+        row: PickerRow<'_>,
         idx: usize,
         selected: bool,
         lang: Lang,
         scroll_into_view: bool,
     ) -> bool {
+        let browser = row.browser;
+        let icon = row.icon;
         // Фон строки — widgets::list_row набора: выбранная — raised с полоской акцента
         // 3x28 у левого края, под курсором — hover. Колонки рисуем в response.rect ниже.
         let response = widgets::list_row(
@@ -478,9 +489,15 @@ impl PickerApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(response.rect), |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
-                // Знак строки — нейтральный item_mark: квадрат raised с кромкой, глиф Window.
-                // Цвет глифа от выбора не зависит: item_mark не принимает такой параметр.
-                widgets::item_mark(ui, None, Icon::Window, 28.0);
+                // Знак строки — настоящий значок exe (тот же слот 28); не извлёкся — нейтральный item_mark.
+                match icon {
+                    Some(handle) => {
+                        ui.add(egui::Image::new(handle).fit_to_exact_size(Vec2::splat(28.0)));
+                    }
+                    None => {
+                        widgets::item_mark(ui, None, Icon::Window, 28.0);
+                    }
+                }
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
                     ui.add_space(4.0);
@@ -551,15 +568,28 @@ impl eframe::App for PickerApp {
                         error_block_height(name, message) + 16.0
                     });
                     let show_height = (ui.available_height() - reserve).max(60.0);
+                    let row_icons: Vec<Option<egui::TextureHandle>> = self
+                        .browsers
+                        .iter()
+                        .map(|b| b.exe.clone())
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .map(|exe| self.icons.texture_for(&ctx, &exe))
+                        .collect();
                     egui::ScrollArea::vertical()
                         .max_height(show_height)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            for (idx, browser) in self.browsers.iter().enumerate() {
+                            for ((idx, browser), icon) in
+                                self.browsers.iter().enumerate().zip(row_icons.iter())
+                            {
                                 if Self::browser_row(
                                     ui,
                                     &p,
-                                    browser,
+                                    PickerRow {
+                                        browser,
+                                        icon: icon.as_ref(),
+                                    },
                                     idx,
                                     idx == self.selected,
                                     lang,
