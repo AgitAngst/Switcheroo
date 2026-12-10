@@ -1047,7 +1047,7 @@ impl SettingsApp {
                             ui.label(name.color(name_color))
                                 .on_hover_text(browser.name.clone());
                             let path_color = if hidden { Some(p.faint) } else { None };
-                            widgets::mono(ui, &truncate(&browser.exe, 36), path_color)
+                            widgets::mono(ui, &truncate(&browser.exe, 26), path_color)
                                 .on_hover_text(browser.exe.clone());
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
