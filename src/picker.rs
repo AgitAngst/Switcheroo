@@ -16,6 +16,9 @@ use std::process::ExitCode;
 
 const WIDTH: f32 = 440.0;
 const ROW_H: f32 = 54.0;
+/// Полоса скроллбара списка: правый край подстрок не доходит до неё — моноширинная
+/// идентичность режется ellipsis по доступной ширине, а не уезжает под скроллбар.
+const SCROLLBAR_RESERVE: f32 = 14.0;
 const MAX_WINDOW_H: f32 = 600.0;
 
 /// Строки окна: ключ — русская строка, значение — английская.
@@ -376,15 +379,22 @@ fn normalize_path_for_demo(path: &str) -> String {
         .to_lowercase()
 }
 
-/// Демо-выборы окна выбора для размеров снимков (всё свёрнуто, как при обычном показе).
+/// Демо-выборы окна выбора для размеров снимков: первый браузер развёрнут,
+/// чтобы снимок показывал подстроки профилей (размер окна — по тем же выборам).
 pub(crate) fn demo_choices() -> Vec<crate::profiles::Choice> {
     crate::profiles::build_choices(
         &demo_browsers(),
         &demo_discovered(),
         &demo_picker_config(),
-        &std::collections::HashSet::new(),
+        &demo_expanded_browsers(),
         &std::collections::HashSet::new(),
     )
+}
+
+pub(crate) fn demo_expanded_browsers() -> std::collections::HashSet<String> {
+    [crate::browsers::normalize_exe(&demo_browsers()[0].exe)]
+        .into_iter()
+        .collect()
 }
 
 pub(crate) fn demo_picker_config() -> crate::config::Settings {
@@ -786,7 +796,7 @@ impl PickerApp {
             &demo_list,
             &discovered,
             &config,
-            &std::collections::HashSet::new(),
+            &demo_expanded_browsers(),
             &std::collections::HashSet::new(),
         );
         // Снимки детерминированы: живой снимок процессов там не нужен.
@@ -795,7 +805,7 @@ impl PickerApp {
             config,
             remember: false,
             remember_visible_flag,
-            expanded_browsers: std::collections::HashSet::new(),
+            expanded_browsers: demo_expanded_browsers(),
             expanded_profiles: std::collections::HashSet::new(),
             icons: crate::exe_icons::IconCache::default(),
             avatars: crate::profile_icons::AvatarCache::default(),
@@ -1240,29 +1250,33 @@ impl PickerApp {
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
                 // Знак строки — настоящий значок exe (тот же слот 28); не извлёкся — нейтральный item_mark.
-                match icon {
+                // Правый щелчок по значку — папка браузера (строку не запускает).
+                let icon_resp = match icon {
                     Some(handle) => {
-                        ui.add(egui::Image::new(handle).fit_to_exact_size(Vec2::splat(28.0)));
+                        ui.add(egui::Image::new(handle).fit_to_exact_size(Vec2::splat(28.0)))
                     }
-                    None => {
-                        widgets::item_mark(ui, None, Icon::Window, 28.0);
-                    }
+                    None => widgets::item_mark(ui, None, Icon::Window, 28.0),
+                };
+                let icon_resp = ui.interact(
+                    icon_resp.rect,
+                    ui.make_persistent_id(("picker-browser-icon", idx)),
+                    Sense::click(),
+                );
+                if icon_resp.secondary_clicked() {
+                    crate::browsers::open_browser_folder(&browser.exe, browser.exists);
                 }
                 ui.add_space(8.0);
-                ui.vertical(|ui| {
-                    ui.add_space(4.0);
-                    // Полужирное имя — выбранная строка и запущенный браузер (невыбранный
-                    // запущенный тоже): running пришёл из одного снимка на показ.
-                    let name_label = if selected || running {
-                        RichText::new(truncate(&browser.name, 24)).font(anvil_ui::semibold(14.0))
-                    } else {
-                        RichText::new(truncate(&browser.name, 24)).size(14.0)
-                    };
-                    ui.label(name_label.color(p.text))
-                        .on_hover_text(browser.name.clone());
-                    widgets::mono(ui, &truncate(&browser.exe, 36), None)
-                        .on_hover_text(browser.exe.clone());
-                });
+                // Путь к exe в picker не показывается (только в настройках): имя
+                // одно, горизонтальная вёрстка центрирует его по высоте строки 54.
+                // Полужирное имя — выбранная строка и запущенный браузер (невыбранный
+                // запущенный тоже): running пришёл из одного снимка на показ.
+                let name_label = if selected || running {
+                    RichText::new(truncate(&browser.name, 24)).font(anvil_ui::semibold(14.0))
+                } else {
+                    RichText::new(truncate(&browser.name, 24)).size(14.0)
+                };
+                ui.label(name_label.color(p.text))
+                    .on_hover_text(browser.name.clone());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if has_expand {
                         let chevron = if expanded {
@@ -1318,7 +1332,6 @@ impl PickerApp {
         }
         let response = response.on_hover_cursor(CursorIcon::PointingHand);
         ui.scope_builder(egui::UiBuilder::new().max_rect(response.rect), |ui| {
-            ui.add_space(8.0);
             ui.horizontal(|ui| {
                 // Слот 24px перед именем: картинка аватара профиля или точка
                 // контейнера; без них слот пуст — позиция имени та же, что была
@@ -1326,13 +1339,11 @@ impl PickerApp {
                 // ребёнком строки браузера напрямую выше.
                 ui.add_space(12.0 + indent);
                 if let Some(tex) = avatar {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
-                    ui.painter().image(
-                        tex.id(),
-                        rect,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        egui::Color32::WHITE,
+                    // Скругление 6, как у знака-подстроки макета, вместо острой фотографии.
+                    ui.add(
+                        egui::Image::new(tex)
+                            .fit_to_exact_size(Vec2::splat(24.0))
+                            .corner_radius(6.0),
                     );
                 } else if let Some(color) = dot {
                     let (rect, _) =
@@ -1352,7 +1363,17 @@ impl PickerApp {
                 if default_badge {
                     widgets::badge(ui, text(lang, "Основной"), Tone::Accent);
                 }
+                // Моноширинная идентичность справа обрезается по фактически
+                // доступной ширине (с запасом под скроллбар списка), а не по
+                // числу символов: иначе длинный путь уезжает под край окна.
+                let mono_max = if mono_right.is_empty() {
+                    0.0
+                } else {
+                    let reserve = SCROLLBAR_RESERVE + if has_expand { 30.0 } else { 0.0 };
+                    (ui.available_width() - reserve - 10.0).max(0.0)
+                };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(SCROLLBAR_RESERVE);
                     if has_expand {
                         let chevron = if expanded {
                             Icon::ChevronUp
@@ -1365,9 +1386,14 @@ impl PickerApp {
                         }
                         ui.add_space(2.0);
                     }
-                    if !mono_right.is_empty() {
-                        widgets::mono(ui, &truncate(mono_right, 24), None)
-                            .on_hover_text(mono_right.to_string());
+                    if mono_max >= 20.0 {
+                        let fitted = crate::settings::fit_to_width(
+                            ui,
+                            mono_right,
+                            egui::FontId::monospace(12.5),
+                            mono_max,
+                        );
+                        widgets::mono(ui, &fitted, None).on_hover_text(mono_right.to_string());
                         ui.add_space(10.0);
                     }
                 });
