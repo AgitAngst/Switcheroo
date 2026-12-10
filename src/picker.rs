@@ -6,7 +6,7 @@
 //! сценами на выдуманных браузерах (см. `Shots::from_args`).
 
 use crate::browsers::{Browser, current_env, launch};
-use anvil_ui::{Accent, Icon, Lang, Palette, ThemeChoice, Tone, widgets};
+use anvil_ui::{Icon, Lang, Palette, ThemeChoice, Tone, widgets};
 use eframe::egui::{
     self, Align, CornerRadius, CursorIcon, Key, Layout, Margin, Rect, RichText, Sense, Vec2,
 };
@@ -317,7 +317,7 @@ impl PickerApp {
         selected: usize,
     ) -> PickerApp {
         let lang = config.language.to_kit();
-        anvil_ui::install(&cc.egui_ctx, Accent::BLUE, config.theme.to_kit());
+        crate::accent::install(&cc.egui_ctx, config.theme.to_kit());
         anvil_ui::lang::set_language(&cc.egui_ctx, lang);
         let remember_visible_flag = remember_visible(&url, browsers.len());
         let selected = if browsers.is_empty() {
@@ -342,7 +342,7 @@ impl PickerApp {
 
     /// Окно для снимков: выдуманные браузеры, тема и язык — из очереди.
     fn shots(cc: &eframe::CreationContext<'_>, shots: Shots) -> PickerApp {
-        anvil_ui::install(&cc.egui_ctx, Accent::BLUE, ThemeChoice::Dark);
+        crate::accent::install(&cc.egui_ctx, ThemeChoice::Dark);
         anvil_ui::motion::set_reduced(&cc.egui_ctx, true);
         let demo_url = "https://example.com/some/long/path?query=1";
         let remember_visible_flag = remember_visible(demo_url, 3);
@@ -757,7 +757,7 @@ impl eframe::App for PickerApp {
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        anvil_ui::chrome::clear_color(visuals, Accent::BLUE)
+        anvil_ui::chrome::clear_color(visuals, crate::accent::MAGENTA)
     }
 }
 

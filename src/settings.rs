@@ -9,7 +9,7 @@ use crate::rules::{
     Hint, PatternError, Rule, best_rule, classify, hint as pattern_hint, host_of,
     normalize_pattern_text,
 };
-use anvil_ui::{Accent, Icon, Lang, Palette, ThemeChoice, Tone, widgets};
+use anvil_ui::{Icon, Lang, Palette, ThemeChoice, Tone, widgets};
 use eframe::egui::{
     self, Align, CornerRadius, CursorIcon, FontId, Key, Layout, Margin, Modal, RichText, Sense,
     Stroke, TextEdit, Vec2,
@@ -230,7 +230,7 @@ impl SettingsApp {
     ) -> SettingsApp {
         let lang = config.language.to_kit();
         let last_height = config.settings_window_height();
-        anvil_ui::install(&cc.egui_ctx, Accent::BLUE, config.theme.to_kit());
+        crate::accent::install(&cc.egui_ctx, config.theme.to_kit());
         anvil_ui::lang::set_language(&cc.egui_ctx, lang);
         let rows = Self::build_rows(crate::registry::discover(), &config);
         SettingsApp {
@@ -256,7 +256,7 @@ impl SettingsApp {
 
     /// Окно для снимков: выдуманные браузеры и правила, тема/язык — из очереди.
     fn shots(cc: &eframe::CreationContext<'_>, shots: Shots) -> SettingsApp {
-        anvil_ui::install(&cc.egui_ctx, Accent::BLUE, ThemeChoice::Dark);
+        crate::accent::install(&cc.egui_ctx, ThemeChoice::Dark);
         anvil_ui::motion::set_reduced(&cc.egui_ctx, true);
         let mut config = demo_config();
         config.language = LangCfg::Ru;
@@ -1775,7 +1775,7 @@ impl eframe::App for SettingsApp {
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        anvil_ui::chrome::clear_color(visuals, Accent::BLUE)
+        anvil_ui::chrome::clear_color(visuals, crate::accent::MAGENTA)
     }
 }
 
