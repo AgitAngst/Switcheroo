@@ -288,6 +288,8 @@ pub struct SettingsApp {
     /// Последняя виденная высота окна (для сохранения в on_exit).
     last_height: f32,
     icons: crate::exe_icons::IconCache,
+    /// Кэш картинок профилей Chromium (аватар по идентичности, один декод за запуск).
+    avatars: crate::profile_icons::AvatarCache,
     /// Текстура точной дельты программы для About; внешний `None` — ещё не грузили.
     program_icon: Option<Option<egui::TextureHandle>>,
     discovered: std::collections::HashMap<String, crate::profiles::Discovered>,
@@ -356,6 +358,7 @@ impl SettingsApp {
             close_after_test: false,
             last_height,
             icons: crate::exe_icons::IconCache::default(),
+            avatars: crate::profile_icons::AvatarCache::default(),
             program_icon: None,
             discovered,
             expanded_browsers: std::collections::HashSet::new(),
@@ -397,6 +400,7 @@ impl SettingsApp {
             close_after_test: false,
             last_height: HEIGHT,
             icons: crate::exe_icons::IconCache::default(),
+            avatars: crate::profile_icons::AvatarCache::default(),
             program_icon: None,
             discovered: crate::picker::demo_discovered(),
             expanded_browsers: std::collections::HashSet::new(),
@@ -1813,6 +1817,11 @@ impl SettingsApp {
                     .iter()
                     .any(|(prof, cid)| prof == profile_id && cid == &cont.id)
             });
+            let dot = cont
+                .color
+                .as_deref()
+                .and_then(crate::profiles::container_color_hex)
+                .map(|(r, g, b)| egui::Color32::from_rgb(r, g, b));
             // Плоская строка без карточки: ребёнок строки профиля выше.
             egui::Frame::new()
                 .inner_margin(Margin {
@@ -1823,6 +1832,16 @@ impl SettingsApp {
                 })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        // Слот 24px у каждой строки контейнера (точка по центру
+                        // или пусто): имена между строками не прыгают.
+                        if let Some(color) = dot {
+                            let (rect, _) = ui
+                                .allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+                            ui.painter().circle_filled(rect.center(), 5.5, color);
+                        } else {
+                            ui.add_space(24.0);
+                        }
+                        ui.add_space(8.0);
                         ui.vertical(|ui| {
                             let name_color = if hidden { p.faint } else { p.text };
                             ui.label(
@@ -2037,6 +2056,7 @@ impl SettingsApp {
                 for prof in disc.profiles.clone() {
                     let prof_hidden = prefs.is_some_and(|pr| pr.hidden.contains(&prof.id));
                     let is_default = eff_default_id.as_deref() == Some(prof.id.as_str());
+                    let avatar = self.avatars.texture_for_profile(&ctx, &browser.exe, &prof);
                     // Плоская строка без карточки: ребёнок строки браузера выше.
                     egui::Frame::new()
                         .inner_margin(Margin {
@@ -2047,6 +2067,26 @@ impl SettingsApp {
                         })
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
+                                // Слот аватара 24px есть у каждой строки профиля
+                                // (без картинки пуст): имена между строками не прыгают.
+                                if let Some(tex) = &avatar {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(24.0, 24.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().image(
+                                        tex.id(),
+                                        rect,
+                                        egui::Rect::from_min_max(
+                                            egui::pos2(0.0, 0.0),
+                                            egui::pos2(1.0, 1.0),
+                                        ),
+                                        egui::Color32::WHITE,
+                                    );
+                                } else {
+                                    ui.add_space(24.0);
+                                }
+                                ui.add_space(8.0);
                                 ui.vertical(|ui| {
                                     let name_color = if prof_hidden { p.faint } else { p.text };
                                     ui.label(
@@ -2102,6 +2142,11 @@ impl SettingsApp {
                         .first()
                         .map(|pr| pr.name.clone())
                         .unwrap_or_else(|| single.clone());
+                    let avatar = disc
+                        .profiles
+                        .iter()
+                        .find(|pr| pr.id == single)
+                        .and_then(|pr| self.avatars.texture_for_profile(&ctx, &browser.exe, pr));
                     // Плоская строка без карточки: ребёнок строки браузера выше.
                     egui::Frame::new()
                         .inner_margin(Margin {
@@ -2112,6 +2157,24 @@ impl SettingsApp {
                         })
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
+                                if let Some(tex) = &avatar {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(24.0, 24.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().image(
+                                        tex.id(),
+                                        rect,
+                                        egui::Rect::from_min_max(
+                                            egui::pos2(0.0, 0.0),
+                                            egui::pos2(1.0, 1.0),
+                                        ),
+                                        egui::Color32::WHITE,
+                                    );
+                                } else {
+                                    ui.add_space(24.0);
+                                }
+                                ui.add_space(8.0);
                                 ui.vertical(|ui| {
                                     let name_color = if single_hidden { p.faint } else { p.text };
                                     ui.label(

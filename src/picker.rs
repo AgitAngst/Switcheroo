@@ -356,10 +356,12 @@ pub(crate) fn demo_discovered() -> std::collections::HashMap<String, crate::prof
                     DiscoveredContainer {
                         id: "1".into(),
                         name: "Finance".into(),
+                        color: Some("blue".into()),
                     },
                     DiscoveredContainer {
                         id: "2".into(),
                         name: "Craft".into(),
+                        color: Some("purple".into()),
                     },
                 ],
             )],
@@ -603,6 +605,8 @@ struct PickerApp {
     pending_scroll: bool,
     shots: Option<Shots>,
     icons: crate::exe_icons::IconCache,
+    /// Кэш картинок профилей Chromium (аватар по идентичности, один декод за запуск).
+    avatars: crate::profile_icons::AvatarCache,
     config: crate::config::Settings,
     remember: bool,
     remember_visible_flag: bool,
@@ -691,6 +695,7 @@ impl PickerApp {
             pending_scroll: false,
             shots: None,
             icons: crate::exe_icons::IconCache::default(),
+            avatars: crate::profile_icons::AvatarCache::default(),
             config,
             remember: false,
             remember_visible_flag,
@@ -793,6 +798,7 @@ impl PickerApp {
             expanded_browsers: std::collections::HashSet::new(),
             expanded_profiles: std::collections::HashSet::new(),
             icons: crate::exe_icons::IconCache::default(),
+            avatars: crate::profile_icons::AvatarCache::default(),
             url: demo_url.to_string(),
             browsers: demo_list,
             choices,
@@ -1297,6 +1303,8 @@ impl PickerApp {
         has_expand: bool,
         expanded: bool,
         expand_key: &str,
+        avatar: Option<&egui::TextureHandle>,
+        dot: Option<egui::Color32>,
     ) {
         let response = widgets::list_row(
             ui,
@@ -1312,10 +1320,28 @@ impl PickerApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(response.rect), |ui| {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                // Без слота значка: имя начинается с той же позиции, что была у имени
-                // с малым знаком макета (12 + indent + 24 знака + 8), и читается как
-                // ребёнок строки браузера напрямую выше.
-                ui.add_space(12.0 + indent + 24.0 + 8.0);
+                // Слот 24px перед именем: картинка аватара профиля или точка
+                // контейнера; без них слот пуст — позиция имени та же, что была
+                // до картинок (12 + indent + 24 знака + 8), и строка читается
+                // ребёнком строки браузера напрямую выше.
+                ui.add_space(12.0 + indent);
+                if let Some(tex) = avatar {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+                    ui.painter().image(
+                        tex.id(),
+                        rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+                } else if let Some(color) = dot {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 5.5, color);
+                } else {
+                    ui.add_space(24.0);
+                }
+                ui.add_space(8.0);
                 let name_label = if selected {
                     RichText::new(truncate(name, 28)).font(anvil_ui::semibold(14.0))
                 } else {
@@ -1615,6 +1641,13 @@ impl eframe::App for PickerApp {
                                                 })
                                                 .count()
                                         });
+                                        let avatar = profile.and_then(|prof| {
+                                            self.avatars.texture_for_profile(
+                                                &ctx,
+                                                &browser.exe,
+                                                prof,
+                                            )
+                                        });
                                         Self::sub_row(
                                             ui,
                                             &p,
@@ -1631,6 +1664,8 @@ impl eframe::App for PickerApp {
                                             self.expanded_profiles
                                                 .contains(&format!("{norm}|{pid}")),
                                             &format!("{norm}|{pid}"),
+                                            avatar.as_ref(),
+                                            None,
                                         );
                                     }
                                     crate::profiles::ChoiceKind::Container => {
@@ -1640,6 +1675,11 @@ impl eframe::App for PickerApp {
                                             .and_then(|d| d.container_by_id(pid, cid))
                                             .map(|c| c.name.clone())
                                             .unwrap_or_else(|| cid.to_string());
+                                        let dot = disc
+                                            .and_then(|d| d.container_by_id(pid, cid))
+                                            .and_then(|c| c.color.as_deref())
+                                            .and_then(crate::profiles::container_color_hex)
+                                            .map(|(r, g, b)| egui::Color32::from_rgb(r, g, b));
                                         Self::sub_row(
                                             ui,
                                             &p,
@@ -1655,6 +1695,8 @@ impl eframe::App for PickerApp {
                                             false,
                                             false,
                                             "",
+                                            None,
+                                            dot,
                                         );
                                     }
                                 }

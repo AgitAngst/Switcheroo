@@ -30,11 +30,13 @@ pub struct DiscoveredProfile {
     pub native_default: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DiscoveredContainer {
     /// userContextId из containers.json; без него — имя.
     pub id: String,
     pub name: String,
+    /// Значение `iconColor` из containers.json (имя цвета Firefox), если задано.
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -213,6 +215,94 @@ pub fn parse_preferences_name(text: &str) -> Option<String> {
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
+}
+
+/// Имя файла фото аккаунта из записи Local State профиля
+/// (`info_cache[dir].gaia_picture_file_name`): Chrome пишет туда
+/// `Google Profile Picture.png` в папке профиля, Edge —
+/// `Edge Profile Picture.png`. Встроенные аватары (`avatar_icon` =
+/// `IDR_PROFILE_AVATAR_<index>`, индекс тот же, что `avatar_index` в
+/// Preferences) файлов не имеют — они в ресурсах браузера, пути нет.
+pub fn gaia_picture_name(local_state_text: &str, dir: &str) -> Option<String> {
+    let root: serde_json::Value = serde_json::from_str(local_state_text).ok()?;
+    root.get("profile")?
+        .get("info_cache")?
+        .get(dir)?
+        .get("gaia_picture_file_name")?
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// Разрешено ли показывать GAIA-фото этого профиля: явный
+/// `use_gaia_picture=false` в записи Local State подавляет файл даже при
+/// его наличии на диске; отсутствие ключа (большинство записей) — не запрет.
+pub fn gaia_avatar_allowed(local_state_text: &str, dir: &str) -> bool {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(local_state_text) else {
+        return true;
+    };
+    let Some(entry) = root
+        .get("profile")
+        .and_then(|p| p.get("info_cache"))
+        .and_then(|c| c.get(dir))
+    else {
+        return true;
+    };
+    entry.get("use_gaia_picture").and_then(|v| v.as_bool()) != Some(false)
+}
+
+fn fixed_picture_name(root: &Path) -> Option<&'static str> {
+    let s = root.to_string_lossy().replace('\\', "/");
+    if s.contains("Google/Chrome") {
+        Some("Google Profile Picture.png")
+    } else if s.contains("Microsoft/Edge") {
+        Some("Edge Profile Picture.png")
+    } else if s.contains("BraveSoftware/Brave-Browser") {
+        Some("Brave Profile Picture.png")
+    } else {
+        None
+    }
+}
+
+/// Кандидаты в путь картинки аватара (чистая часть: без чтения диска).
+/// Порядок: имя из Local State, затем стандартное имя бренда по корню.
+pub fn avatar_candidates(root: &Path, dir: &str, gaia_name: Option<&str>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    if let Some(name) = gaia_name.filter(|s| !s.trim().is_empty()) {
+        out.push(root.join(dir).join(name));
+    }
+    if let Some(fixed) = fixed_picture_name(root) {
+        let p = root.join(dir).join(fixed);
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// Путь к картинке аватара Chromium-профиля, если файл реально лежит на
+/// диске. Firefox (нет стандартной картинки профиля) и неизвестные
+/// семейства — `None`. Вызывается на промахе кэша, не на каждый кадр.
+pub fn avatar_path_for(exe: &str, profile_id: &str) -> Option<PathBuf> {
+    let (family, rel, is_local) = family_root(exe)?;
+    if family != Family::Chromium {
+        return None;
+    }
+    let base = std::env::var(if is_local { "LOCALAPPDATA" } else { "APPDATA" }).ok()?;
+    let root = PathBuf::from(base).join(rel);
+    let ls_text = read_capped(&root.join("Local State"), 32 * 1024 * 1024);
+    if ls_text
+        .as_deref()
+        .is_some_and(|t| !gaia_avatar_allowed(t, profile_id))
+    {
+        return None;
+    }
+    let gaia = ls_text
+        .as_deref()
+        .and_then(|t| gaia_picture_name(t, profile_id));
+    avatar_candidates(&root, profile_id, gaia.as_deref())
+        .into_iter()
+        .find(|p| p.is_file())
 }
 
 fn discover_chromium(root: &Path) -> Discovered {
@@ -396,11 +486,32 @@ fn parse_containers_json(text: &str) -> Vec<DiscoveredContainer> {
             }
             _ => name.clone(),
         };
+        let color = identity
+            .get("iconColor")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         if seen.insert(id.clone()) {
-            out.push(DiscoveredContainer { id, name });
+            out.push(DiscoveredContainer { id, name, color });
         }
     }
     out
+}
+
+/// Цвет контейнера Firefox по имени `iconColor` (палитра usercontext).
+/// Неизвестное имя — `None` (точки нет).
+pub fn container_color_hex(name: &str) -> Option<(u8, u8, u8)> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "blue" => Some((0x37, 0xAD, 0xFF)),
+        "turquoise" => Some((0x00, 0xC8, 0xD7)),
+        "green" => Some((0x51, 0xCD, 0x00)),
+        "yellow" => Some((0xFF, 0xBD, 0x4F)),
+        "orange" => Some((0xFF, 0x92, 0x29)),
+        "red" => Some((0xFF, 0x4B, 0x4B)),
+        "pink" => Some((0xFF, 0x4B, 0x9F)),
+        "purple" => Some((0x90, 0x59, 0xFF)),
+        _ => None,
+    }
 }
 
 fn discover_firefox(root: &Path, exe_dir_normalized: &str) -> Discovered {
@@ -1133,10 +1244,12 @@ mod tests {
                 DiscoveredContainer {
                     id: "1".into(),
                     name: "Finance".into(),
+                    color: None,
                 },
                 DiscoveredContainer {
                     id: "2".into(),
                     name: "Craft".into(),
+                    color: None,
                 },
             ],
         )];
@@ -1272,6 +1385,7 @@ mod tests {
             vec![DiscoveredContainer {
                 id: "2".into(),
                 name: "Finance".into(),
+                color: None,
             }],
         )];
         let rule = |profile: &str, container: Option<&str>| crate::rules::Rule {
@@ -1344,5 +1458,76 @@ mod tests {
             profile_launch_args(Family::Firefox, &firefox),
             vec!["--profile".to_string(), r"C:\FF\P1".to_string()]
         );
+    }
+
+    #[test]
+    fn gaia_picture_name_fixture_and_opt_out_gate() {
+        let ls = r#"{"profile":{"info_cache":{
+            "Profile 2":{"gaia_picture_file_name":"Google Profile Picture.png","avatar_icon":"IDR_PROFILE_AVATAR_26"},
+            "Profile 4":{"avatar_icon":"IDR_PROFILE_AVATAR_48","use_gaia_picture":false},
+            "Profile 5":{"gaia_picture_file_name":"Google Profile Picture.png","use_gaia_picture":false}
+        }}}"#;
+        assert_eq!(
+            gaia_picture_name(ls, "Profile 2").as_deref(),
+            Some("Google Profile Picture.png")
+        );
+        // Встроенный аватар без файла фото: имени нет.
+        assert_eq!(gaia_picture_name(ls, "Profile 4"), None);
+        assert_eq!(gaia_picture_name(ls, "Nope"), None);
+        // Нет ключа use_gaia_picture — разрешено; явный false подавляет.
+        assert!(gaia_avatar_allowed(ls, "Profile 2"));
+        assert!(!gaia_avatar_allowed(ls, "Profile 5"));
+        assert!(gaia_avatar_allowed(ls, "Nope"));
+        assert!(gaia_avatar_allowed("broken", "Profile 2"));
+    }
+
+    #[test]
+    fn avatar_candidates_gaia_first_then_brand_fixed_name() {
+        let chrome = Path::new(r"C:\U\Google\Chrome\User Data");
+        let got = avatar_candidates(chrome, "Profile 2", Some("Google Profile Picture.png"));
+        // Имя из Local State совпало с брендовым — дубля нет.
+        assert_eq!(
+            got,
+            vec![chrome.join("Profile 2").join("Google Profile Picture.png")]
+        );
+        let got = avatar_candidates(chrome, "Profile 4", None);
+        assert_eq!(
+            got,
+            vec![chrome.join("Profile 4").join("Google Profile Picture.png")]
+        );
+        let edge = Path::new(r"C:\U\Microsoft\Edge\User Data");
+        let got = avatar_candidates(edge, "Default", Some("Edge Profile Picture.png"));
+        assert_eq!(
+            got,
+            vec![edge.join("Default").join("Edge Profile Picture.png")]
+        );
+        // Неизвестный корень и нет GAIA-имени — кандидатов нет.
+        assert!(
+            avatar_candidates(Path::new(r"C:\U\Chromium\User Data"), "Default", None).is_empty()
+        );
+    }
+
+    #[test]
+    fn container_icon_color_parsed_and_mapped() {
+        let text = r#"{"identities":[
+            {"userContextId":1,"name":"Finance","iconColor":"blue","public":true},
+            {"userContextId":2,"name":"Craft","iconColor":"purple","public":true},
+            {"userContextId":3,"name":"Plain","public":true}
+        ]}"#;
+        let out = parse_containers_json(text);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].color.as_deref(), Some("blue"));
+        assert_eq!(out[1].color.as_deref(), Some("purple"));
+        assert_eq!(out[2].color, None);
+        assert_eq!(container_color_hex("blue"), Some((0x37, 0xAD, 0xFF)));
+        assert_eq!(container_color_hex(" Turquoise "), Some((0x00, 0xC8, 0xD7)));
+        assert_eq!(container_color_hex("green"), Some((0x51, 0xCD, 0x00)));
+        assert_eq!(container_color_hex("yellow"), Some((0xFF, 0xBD, 0x4F)));
+        assert_eq!(container_color_hex("orange"), Some((0xFF, 0x92, 0x29)));
+        assert_eq!(container_color_hex("red"), Some((0xFF, 0x4B, 0x4B)));
+        assert_eq!(container_color_hex("pink"), Some((0xFF, 0x4B, 0x9F)));
+        assert_eq!(container_color_hex("purple"), Some((0x90, 0x59, 0xFF)));
+        assert_eq!(container_color_hex("grey"), None);
+        assert_eq!(container_color_hex(""), None);
     }
 }
