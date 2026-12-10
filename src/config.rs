@@ -96,10 +96,6 @@ pub struct BrowserProfiles {
     pub default: Option<String>,
     #[serde(default)]
     pub hidden: Vec<String>,
-    #[serde(default)]
-    pub expanded: bool,
-    #[serde(default)]
-    pub expanded_profiles: Vec<String>,
     /// Контейнер по умолчанию на профиль: (профиль, контейнер).
     #[serde(default)]
     pub default_containers: Vec<(String, String)>,
@@ -323,9 +319,6 @@ pub fn prune_profile_prefs(
             prefs.default = None;
         }
         prefs.hidden.retain(|id| profile_ids.contains(id.as_str()));
-        prefs
-            .expanded_profiles
-            .retain(|id| profile_ids.contains(id.as_str()));
         let container_exists = |(profile_id, container_id): &(String, String)| {
             disc.containers_of(profile_id)
                 .iter()
@@ -450,8 +443,7 @@ mod tests {
                 browser: normalize_exe(r"C:\Tools\mine.exe"),
                 default: Some("Profile 1".to_string()),
                 hidden: vec!["Profile 9".to_string()],
-                expanded: true,
-                expanded_profiles: vec!["Profile 1".to_string()],
+
                 default_containers: vec![("Profile 1".to_string(), "2".to_string())],
                 hidden_containers: vec![("Profile 1".to_string(), "3".to_string())],
             }],
@@ -726,6 +718,14 @@ mod tests {
         let loaded: Settings = serde_json::from_str(text).unwrap();
         assert_eq!(loaded.rules[0].profile, None);
         assert!(loaded.profiles.is_empty());
+    }
+
+    #[test]
+    fn legacy_expanded_keys_load_and_are_ignored() {
+        let text = r#"{"theme":"system","language":"ru","profiles":[{"browser":"c:\\x\\chrome.exe","default":"Profile 1","hidden":[],"expanded":true,"expanded_profiles":["Profile 1"],"default_containers":[],"hidden_containers":[]}]}"#;
+        let loaded: Settings = serde_json::from_str(text).unwrap();
+        assert_eq!(loaded.profiles.len(), 1);
+        assert_eq!(loaded.profiles[0].default.as_deref(), Some("Profile 1"));
     }
 
     #[test]

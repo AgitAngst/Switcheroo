@@ -151,6 +151,20 @@ pub(crate) fn demo_discovered() -> std::collections::HashMap<String, crate::prof
     let ff_main = r"c:\fake\firefox\main.default-release".to_string();
     let ff_alt = r"c:\fake\firefox\alt.default".to_string();
     map.insert(
+        crate::browsers::normalize_exe(&demos[2].exe),
+        Discovered {
+            family: Some(Family::Chromium),
+            profiles: vec![DiscoveredProfile {
+                id: "Default".into(),
+                name: "Main".into(),
+                path: "Default".into(),
+                native_default: true,
+            }],
+            single_profile: None,
+            containers: Vec::new(),
+        },
+    );
+    map.insert(
         crate::browsers::normalize_exe(&demos[1].exe),
         Discovered {
             family: Some(Family::Firefox),
@@ -193,19 +207,19 @@ fn normalize_path_for_demo(path: &str) -> String {
         .to_lowercase()
 }
 
-/// Демо-выборы окна выбора для размеров снимков (Example развёрнут).
+/// Демо-выборы окна выбора для размеров снимков (всё свёрнуто, как при обычном показе).
 pub(crate) fn demo_choices() -> Vec<crate::profiles::Choice> {
-    crate::profiles::build_choices(&demo_browsers(), &demo_discovered(), &demo_picker_config())
+    crate::profiles::build_choices(
+        &demo_browsers(),
+        &demo_discovered(),
+        &demo_picker_config(),
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+    )
 }
 
 pub(crate) fn demo_picker_config() -> crate::config::Settings {
-    let demos = demo_browsers();
     crate::config::Settings {
-        profiles: vec![crate::config::BrowserProfiles {
-            browser: crate::browsers::normalize_exe(&demos[0].exe),
-            expanded: true,
-            ..crate::config::BrowserProfiles::default()
-        }],
         language: crate::config::LangCfg::Ru,
         ..crate::config::Settings::default()
     }
@@ -402,6 +416,9 @@ struct PickerApp {
     config: crate::config::Settings,
     remember: bool,
     remember_visible_flag: bool,
+    /// Сессионная развёрнутость: picker всегда стартует свёрнутым (решение владельца 10.12.2026).
+    expanded_browsers: std::collections::HashSet<String>,
+    expanded_profiles: std::collections::HashSet<String>,
 }
 
 /// Одна строка списка выбора: браузер и его извлечённый значок (если есть).
@@ -430,7 +447,13 @@ impl PickerApp {
         crate::accent::install(&cc.egui_ctx, config.theme.to_kit());
         anvil_ui::lang::set_language(&cc.egui_ctx, lang);
         let remember_visible_flag = remember_visible(&url, browsers.len());
-        let choices = crate::profiles::build_choices(&browsers, &discovered, &config);
+        let choices = crate::profiles::build_choices(
+            &browsers,
+            &discovered,
+            &config,
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+        );
         let selected = choices
             .iter()
             .position(|c| c.browser == selected && c.kind == crate::profiles::ChoiceKind::Browser)
@@ -449,12 +472,19 @@ impl PickerApp {
             config,
             remember: false,
             remember_visible_flag,
+            expanded_browsers: std::collections::HashSet::new(),
+            expanded_profiles: std::collections::HashSet::new(),
         }
     }
 
     fn rebuild_choices(&mut self) {
-        self.choices =
-            crate::profiles::build_choices(&self.browsers, &self.discovered, &self.config);
+        self.choices = crate::profiles::build_choices(
+            &self.browsers,
+            &self.discovered,
+            &self.config,
+            &self.expanded_browsers,
+            &self.expanded_profiles,
+        );
         if self.selected >= self.choices.len() {
             self.selected = self.choices.len().saturating_sub(1);
         }
@@ -469,11 +499,19 @@ impl PickerApp {
         let discovered = demo_discovered();
         let config = demo_picker_config();
         let demo_list = demo_browsers();
-        let choices = crate::profiles::build_choices(&demo_list, &discovered, &config);
+        let choices = crate::profiles::build_choices(
+            &demo_list,
+            &discovered,
+            &config,
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+        );
         PickerApp {
             config,
             remember: false,
             remember_visible_flag,
+            expanded_browsers: std::collections::HashSet::new(),
+            expanded_profiles: std::collections::HashSet::new(),
             icons: crate::exe_icons::IconCache::default(),
             url: demo_url.to_string(),
             browsers: demo_list,
@@ -603,8 +641,13 @@ impl PickerApp {
             self.config = demo_picker_config();
             self.remember = false;
             self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
-            self.choices =
-                crate::profiles::build_choices(&self.browsers, &self.discovered, &self.config);
+            self.choices = crate::profiles::build_choices(
+                &self.browsers,
+                &self.discovered,
+                &self.config,
+                &self.expanded_browsers,
+                &self.expanded_profiles,
+            );
             self.selected = 0;
             self.lang = item.lang;
             ctx.set_theme(if item.dark {
@@ -902,7 +945,7 @@ impl eframe::App for PickerApp {
                                                     d.containers_of(single)
                                                         .iter()
                                                         .filter(|c| {
-                                                            !prefs.is_none_or(|pr| {
+                                                            !prefs.is_some_and(|pr| {
                                                                 pr.hidden_containers.iter().any(
                                                                     |(prof, cont)| {
                                                                         prof == single
@@ -928,7 +971,7 @@ impl eframe::App for PickerApp {
                                             self.pending_scroll,
                                             &mut action,
                                             has_expand,
-                                            prefs.is_some_and(|pr| pr.expanded),
+                                            self.expanded_browsers.contains(&norm),
                                             &norm,
                                         );
                                     }
@@ -962,7 +1005,7 @@ impl eframe::App for PickerApp {
                                             d.containers_of(pid)
                                                 .iter()
                                                 .filter(|c| {
-                                                    !prefs.is_none_or(|pr| {
+                                                    !prefs.is_some_and(|pr| {
                                                         pr.hidden_containers.iter().any(
                                                             |(prof, cont)| {
                                                                 prof == pid && cont == &c.id
@@ -985,9 +1028,8 @@ impl eframe::App for PickerApp {
                                             &mono,
                                             is_default,
                                             cont_count > 0,
-                                            prefs.is_some_and(|pr| {
-                                                pr.expanded_profiles.iter().any(|x| x == pid)
-                                            }),
+                                            self.expanded_profiles
+                                                .contains(&format!("{norm}|{pid}")),
                                             &format!("{norm}|{pid}"),
                                         );
                                     }
@@ -1095,19 +1137,14 @@ impl eframe::App for PickerApp {
             Some(UiAction::Confirm(idx)) => self.confirm(&ctx, idx),
             Some(UiAction::Retry) => self.confirm(&ctx, self.selected),
             Some(UiAction::ToggleExpand(key)) => {
-                if let Some((norm, pid)) = key.split_once('|') {
-                    let prefs = self.config.profiles_for_mut(norm);
-                    if prefs.expanded_profiles.iter().any(|x| x == pid) {
-                        prefs.expanded_profiles.retain(|x| x != pid);
-                    } else {
-                        prefs.expanded_profiles.push(pid.to_string());
+                // Развёрнутость — только сессия показа (решение владельца 10.12.2026):
+                // в конфиг не пишется, следующий показ снова свёрнут.
+                if key.contains('|') {
+                    if !self.expanded_profiles.remove(&key) {
+                        self.expanded_profiles.insert(key);
                     }
-                } else {
-                    let prefs = self.config.profiles_for_mut(&key);
-                    prefs.expanded = !prefs.expanded;
-                }
-                if let Err(err) = self.config.save() {
-                    eprintln!("switcheroo: could not save profile expansion: {err}");
+                } else if !self.expanded_browsers.remove(&key) {
+                    self.expanded_browsers.insert(key);
                 }
                 self.rebuild_choices();
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
@@ -1159,7 +1196,13 @@ pub fn run_picker(
             (norm, disc)
         })
         .collect();
-    let initial_choices = crate::profiles::build_choices(&browsers, &discovered, &config);
+    let initial_choices = crate::profiles::build_choices(
+        &browsers,
+        &discovered,
+        &config,
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+    );
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo")
