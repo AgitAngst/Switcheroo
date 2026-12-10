@@ -458,7 +458,7 @@ impl SettingsApp {
             }
             RowAction::ToggleProfileHidden(norm, id) => {
                 let prefs = self.config.profiles_for_mut(&norm);
-                if prefs.hidden.iter().any(|x| *x == id) {
+                if prefs.hidden.contains(&id) {
                     prefs.hidden.retain(|x| *x != id);
                 } else {
                     prefs.hidden.push(id);
@@ -1608,8 +1608,7 @@ impl SettingsApp {
                 let eff_default_id =
                     crate::profiles::effective_default_profile(disc, prefs).map(|pr| pr.id.clone());
                 for prof in disc.profiles.clone() {
-                    let prof_hidden =
-                        prefs.is_some_and(|pr| pr.hidden.iter().any(|x| *x == prof.id));
+                    let prof_hidden = prefs.is_some_and(|pr| pr.hidden.contains(&prof.id));
                     let is_default = eff_default_id.as_deref() == Some(prof.id.as_str());
                     egui::Frame::new()
                         .fill(p.card)
@@ -1672,8 +1671,7 @@ impl SettingsApp {
                 if disc.profiles.len() <= 1
                     && let Some(single) = disc.single_profile.clone()
                 {
-                    let single_hidden =
-                        prefs.is_some_and(|pr| pr.hidden.iter().any(|x| *x == single));
+                    let single_hidden = prefs.is_some_and(|pr| pr.hidden.contains(&single));
                     let single_name = disc
                         .profiles
                         .first()

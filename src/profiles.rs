@@ -70,15 +70,6 @@ impl Discovered {
             .iter()
             .find(|c| c.id == container_id)
     }
-
-    /// Все идентичности профилей (включая одиночный Firefox).
-    pub fn profile_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self.profiles.iter().map(|p| p.id.clone()).collect();
-        if let Some(single) = &self.single_profile {
-            ids.push(single.clone());
-        }
-        ids
-    }
 }
 
 fn normalize_path(s: &str) -> String {
@@ -309,10 +300,10 @@ pub fn parse_profiles_ini(
             sections.push((line[1..line.len() - 1].trim().to_string(), Vec::new()));
             continue;
         }
-        if let Some((key, value)) = line.split_once('=') {
-            if let Some((_, keys)) = sections.last_mut() {
-                keys.push((key.trim().to_lowercase(), value.trim().to_string()));
-            }
+        if let Some((key, value)) = line.split_once('=')
+            && let Some((_, keys)) = sections.last_mut()
+        {
+            keys.push((key.trim().to_lowercase(), value.trim().to_string()));
         }
     }
     let mut profiles = Vec::new();
@@ -374,12 +365,11 @@ fn parse_containers_json(text: &str) -> Vec<DiscoveredContainer> {
             .unwrap_or("")
             .trim()
             .to_string();
-        if name.is_empty() {
-            if let Some(l10n) = identity.get("l10nId").and_then(|v| v.as_str()) {
-                if let Some(rest) = l10n.strip_prefix("user-context-") {
-                    name = rest.to_string();
-                }
-            }
+        if name.is_empty()
+            && let Some(l10n) = identity.get("l10nId").and_then(|v| v.as_str())
+            && let Some(rest) = l10n.strip_prefix("user-context-")
+        {
+            name = rest.to_string();
         }
         if name.trim().is_empty() {
             continue;
@@ -677,7 +667,7 @@ pub fn build_choices(
 }
 
 /// Итог резолва запуска для одного выбора.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ResolvedLaunch {
     pub args: Vec<String>,
     pub container_name: Option<String>,
@@ -767,15 +757,6 @@ pub fn resolve_rule(
                     container_name,
                 },
             )
-        }
-    }
-}
-
-impl Default for ResolvedLaunch {
-    fn default() -> Self {
-        ResolvedLaunch {
-            args: Vec::new(),
-            container_name: None,
         }
     }
 }
