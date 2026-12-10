@@ -137,6 +137,21 @@ pub struct Settings {
     /// Настройки профилей по браузеру; отсутствует — профиль по умолчанию браузера.
     #[serde(default)]
     pub profiles: Vec<BrowserProfiles>,
+    /// Проверять обновления при открытии окна настроек (не в окне выбора);
+    /// по умолчанию — как у `CommonSettings` кита: включено.
+    #[serde(default = "default_check_updates")]
+    pub check_updates: bool,
+    /// Предлагать пред-выпуски; по умолчанию — как у кита: выключено.
+    #[serde(default)]
+    pub prerelease: bool,
+    /// Версия, которую пользователь пропустил («Пропустить» в баннере кита).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_version: Option<String>,
+}
+
+/// По умолчанию проверки обновлений включены — значение `CommonSettings::default()` кита.
+fn default_check_updates() -> bool {
+    true
 }
 
 fn default_language() -> LangCfg {
@@ -155,6 +170,9 @@ impl Default for Settings {
             custom: Vec::new(),
             rules: Vec::new(),
             profiles: Vec::new(),
+            check_updates: default_check_updates(),
+            prerelease: false,
+            skip_version: None,
         }
     }
 }
@@ -855,6 +873,39 @@ mod tests {
         let loaded: Settings = serde_json::from_str(text).unwrap();
         assert_eq!(loaded.profiles.len(), 1);
         assert_eq!(loaded.profiles[0].default.as_deref(), Some("Profile 1"));
+    }
+
+    #[test]
+    fn pre_updates_json_loads_with_kit_defaults() {
+        // JSON без полей обновлений (старый файл): проверка включена, пред-выпуски
+        // выключены, пропущенной версии нет — как у `CommonSettings::default()` кита.
+        let text = r#"{"theme":"dark","language":"en","browser_order":[],"hidden":[],"removed":[],"custom":[],"rules":[]}"#;
+        let loaded: Settings = serde_json::from_str(text).unwrap();
+        assert!(loaded.check_updates);
+        assert!(!loaded.prerelease);
+        assert_eq!(loaded.skip_version, None);
+        let defaults = Settings::default();
+        assert!(defaults.check_updates && !defaults.prerelease && defaults.skip_version.is_none());
+    }
+
+    #[test]
+    fn update_toggles_roundtrip_through_file() {
+        let dir =
+            std::env::temp_dir().join(format!("switcheroo-config-upd-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        let settings = Settings {
+            check_updates: false,
+            prerelease: true,
+            skip_version: Some("0.4.0".to_string()),
+            ..Settings::default()
+        };
+        settings.save_to(&path).unwrap();
+        let loaded = Settings::load_from(&path);
+        assert!(!loaded.check_updates);
+        assert!(loaded.prerelease);
+        assert_eq!(loaded.skip_version.as_deref(), Some("0.4.0"));
+        assert_eq!(loaded, settings);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
