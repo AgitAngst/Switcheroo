@@ -230,6 +230,25 @@ impl Settings {
     }
 }
 
+/// Запомнить выбор для сайта: правило с тем же нормализованным шаблоном
+/// заменяется (цель и включённость) и двигается в начало списка — ничья при
+/// равном шаблоне выигрывает более раннее правило. Новое правило тоже в начало.
+pub fn upsert_rule(settings: &mut Settings, pattern: &str, target_exe: &str) {
+    let pat = crate::rules::normalize_pattern_text(pattern);
+    let target = normalize_exe(target_exe);
+    settings
+        .rules
+        .retain(|r| crate::rules::normalize_pattern_text(&r.pattern) != pat);
+    settings.rules.insert(
+        0,
+        Rule {
+            pattern: pat,
+            target,
+            enabled: true,
+        },
+    );
+}
+
 /// Эффективный список браузеров: найденные + свои, с применённым порядком.
 /// `include_hidden` — для окна настроек и правил (полный список); picker зовёт с `false`.
 /// Пустой сохранённый порядок сохраняет входной порядок как есть.
@@ -534,6 +553,45 @@ mod tests {
         let names: Vec<&str> = rows.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names, ["Bravo", "Alpha"]);
         assert_eq!(settings.browser_order.len(), 2);
+    }
+
+    fn rule(pattern: &str, target: &str, enabled: bool) -> Rule {
+        Rule {
+            pattern: pattern.to_string(),
+            target: normalize_exe(target),
+            enabled,
+        }
+    }
+
+    #[test]
+    fn upsert_new_rule_goes_to_front() {
+        let mut settings = Settings {
+            rules: vec![rule("example.com", r"C:\X\a.exe", true)],
+            ..Settings::default()
+        };
+        upsert_rule(&mut settings, "ru.youtube.com", r"C:\X\b.exe");
+        assert_eq!(settings.rules.len(), 2);
+        assert_eq!(settings.rules[0].pattern, "ru.youtube.com");
+        assert_eq!(settings.rules[0].target, normalize_exe(r"C:\X\b.exe"));
+        assert!(settings.rules[0].enabled);
+        assert_eq!(settings.rules[1].pattern, "example.com");
+    }
+
+    #[test]
+    fn upsert_same_pattern_replaces_target_enables_and_moves_front() {
+        let mut settings = Settings {
+            rules: vec![
+                rule("other.com", r"C:\X\a.exe", true),
+                rule("RU.YouTube.com.", r"C:\X\old.exe", false),
+            ],
+            ..Settings::default()
+        };
+        upsert_rule(&mut settings, "ru.youtube.com", r"C:\X\new.exe");
+        assert_eq!(settings.rules.len(), 2);
+        assert_eq!(settings.rules[0].pattern, "ru.youtube.com");
+        assert_eq!(settings.rules[0].target, normalize_exe(r"C:\X\new.exe"));
+        assert!(settings.rules[0].enabled);
+        assert_eq!(settings.rules[1].pattern, "other.com");
     }
 
     #[test]

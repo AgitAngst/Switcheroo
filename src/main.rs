@@ -98,23 +98,11 @@ fn run_url(url: String) -> ExitCode {
                     .iter()
                     .position(|b| browsers::normalize_exe(&b.exe) == target_norm)
                     .unwrap_or(0);
-                return picker::run_picker(
-                    url,
-                    picked,
-                    config.theme.to_kit(),
-                    config.language.to_kit(),
-                    selected,
-                );
+                return picker::run_picker(url, picked, config, selected);
             }
         }
     }
-    picker::run_picker(
-        url,
-        picked,
-        config.theme.to_kit(),
-        config.language.to_kit(),
-        0,
-    )
+    picker::run_picker(url, picked, config, 0)
 }
 
 fn main() -> ExitCode {
