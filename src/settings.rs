@@ -55,6 +55,7 @@ const STRINGS: &[(&str, &str)] = &[
     ("Открыть", "Open"),
     ("Профиль", "Profile"),
     ("Профили", "Profiles"),
+    ("Открыть папку браузера", "Open browser folder"),
     ("Контейнер", "Container"),
     ("Основной", "Default profile"),
     ("Сделать основным", "Make default"),
@@ -173,7 +174,7 @@ fn profile_rows_visible(
     expanded_browsers.contains(norm) || disc.profiles.len() <= 1
 }
 
-fn fit_to_width(ui: &egui::Ui, s: &str, font: FontId, max_w: f32) -> String {
+pub(crate) fn fit_to_width(ui: &egui::Ui, s: &str, font: FontId, max_w: f32) -> String {
     let fits = |text: &str| {
         ui.painter()
             .layout_no_wrap(text.to_string(), font.clone(), egui::Color32::PLACEHOLDER)
@@ -405,7 +406,10 @@ impl SettingsApp {
             avatars: crate::profile_icons::AvatarCache::default(),
             program_icon: None,
             discovered: crate::picker::demo_discovered(),
-            expanded_browsers: std::collections::HashSet::new(),
+            // Снимок показывает развёрнутую группу первого браузера (без шеврон-кнопки).
+            expanded_browsers: [normalize_exe(&crate::picker::demo_browsers()[0].exe)]
+                .into_iter()
+                .collect(),
             // Снимки сети не касаются: проверяльщик создан, но проверка не запускается.
             updater: anvil_update::Updater::with_repaint(crate::updates::updater_config(), || {}),
             check_started: None,
@@ -1928,11 +1932,10 @@ impl SettingsApp {
             let browser = &row.browser;
             let norm = normalize_exe(&browser.exe);
             let hidden = self.config.is_hidden(&norm);
-            let has_chevron = self
+            let multi_profile = self
                 .discovered
                 .get(&norm)
                 .is_some_and(|d| d.profiles.len() > 1);
-            let profiles_expanded = self.expanded_browsers.contains(&norm);
             let rect = egui::Frame::new()
                 .fill(p.card)
                 .stroke(Stroke::new(1.0, p.border))
@@ -1966,21 +1969,35 @@ impl SettingsApp {
                     if row.custom {
                         right_w += 30.0;
                     }
-                    if has_chevron {
-                        right_w += 30.0 + gap;
-                    }
                     right_w += gap * 6.0;
                     let mid_w = (ui.available_width() - 28.0 - 8.0 - right_w).max(48.0);
                     ui.horizontal(|ui| {
-                        match icon {
-                            Some(handle) => {
-                                ui.add(
-                                    egui::Image::new(handle).fit_to_exact_size(Vec2::splat(28.0)),
-                                );
-                            }
-                            None => {
-                                widgets::item_mark(ui, None, Icon::Window, 28.0);
-                            }
+                        // Значок строки: левый щелчок разворачивает профили
+                        // (только многопрофильный браузер), правый — папка браузера.
+                        let icon_resp = match icon {
+                            Some(handle) => ui
+                                .add(egui::Image::new(handle).fit_to_exact_size(Vec2::splat(28.0))),
+                            None => widgets::item_mark(ui, None, Icon::Window, 28.0),
+                        };
+                        let icon_resp = ui.interact(
+                            icon_resp.rect,
+                            ui.make_persistent_id(("settings-browser-icon", idx)),
+                            Sense::click(),
+                        );
+                        if icon_resp.secondary_clicked() {
+                            crate::browsers::open_browser_folder(&browser.exe, browser.exists);
+                        } else if multi_profile && icon_resp.clicked() {
+                            action = Some(RowAction::ToggleBrowserProfiles(norm.clone()));
+                        }
+                        let folder_tip = text(lang, "Открыть папку браузера");
+                        let icon_tip = if multi_profile {
+                            format!("{}\n{}", text(lang, "Профили"), folder_tip)
+                        } else {
+                            folder_tip.to_string()
+                        };
+                        let icon_resp = icon_resp.on_hover_text(icon_tip);
+                        if multi_profile {
+                            icon_resp.on_hover_cursor(CursorIcon::PointingHand);
                         }
                         ui.add_space(8.0);
                         ui.allocate_ui_with_layout(
@@ -2013,18 +2030,6 @@ impl SettingsApp {
                                 .on_hover_text(text(lang, "Показать в окне выбора"))
                                 .clicked()
                                 .then(|| action = Some(RowAction::ToggleHidden(idx)));
-                            if has_chevron {
-                                let chevron = if profiles_expanded {
-                                    Icon::ChevronUp
-                                } else {
-                                    Icon::ArrowDown
-                                };
-                                if widgets::icon_button(ui, chevron, text(lang, "Профили"))
-                                    .clicked()
-                                {
-                                    action = Some(RowAction::ToggleBrowserProfiles(norm.clone()));
-                                }
-                            }
                             if widgets::icon_button(ui, Icon::Close, text(lang, "Удалить"))
                                 .clicked()
                             {

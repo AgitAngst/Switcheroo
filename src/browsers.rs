@@ -362,6 +362,38 @@ pub fn launch_choice(
     Command::new(exe).args(args).spawn()
 }
 
+/// Аргументы explorer для папки браузера: существующий exe выделяется в своей
+/// папке (`/select,<exe>`), отсутствующий — открывается родительский каталог.
+#[cfg(any(windows, test))]
+pub fn explorer_folder_args(exe: &str, exists: bool) -> Vec<String> {
+    if exists {
+        return vec![format!("/select,{exe}")];
+    }
+    match exe.rfind(['\\', '/']) {
+        Some(idx) if idx > 0 => vec![exe[..idx].to_string()],
+        _ => vec![".".to_string()],
+    }
+}
+
+/// Открыть папку браузера в проводнике (правый щелчок по значку строки).
+/// Ошибки запуска только в журнал: действие вспомогательное, исходную
+/// операцию оно не должно ломать. Не-Windows — тихий no-op.
+pub fn open_browser_folder(exe: &str, exists: bool) {
+    #[cfg(windows)]
+    {
+        if let Err(err) = Command::new("explorer.exe")
+            .args(explorer_folder_args(exe, exists))
+            .spawn()
+        {
+            eprintln!("switcheroo: open browser folder failed: {err}");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (exe, exists);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -637,6 +669,23 @@ mod tests {
         // Без плейсхолдера: URL дописан последним — вставка перед ним.
         assert_eq!(extra_args_insert_index(&[], 1), 0);
         assert_eq!(extra_args_insert_index(&["--flag".into()], 2), 1);
+    }
+
+    #[test]
+    fn explorer_folder_args_select_existing_or_parent() {
+        assert_eq!(
+            explorer_folder_args(r"C:\Program Files\Example\example.exe", true),
+            [r"/select,C:\Program Files\Example\example.exe"]
+        );
+        assert_eq!(
+            explorer_folder_args(r"C:\Program Files\Example\example.exe", false),
+            [r"C:\Program Files\Example"]
+        );
+        assert_eq!(
+            explorer_folder_args("C:/Program Files/Example/example.exe", false),
+            ["C:/Program Files/Example"]
+        );
+        assert_eq!(explorer_folder_args("example.exe", false), ["."]);
     }
 
     #[test]
