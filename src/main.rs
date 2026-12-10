@@ -27,6 +27,7 @@ mod registry;
 mod rules;
 mod running;
 mod settings;
+mod single_instance;
 mod updates;
 
 use std::env;
@@ -66,7 +67,23 @@ fn list_browsers() -> ExitCode {
 
 /// Окно настроек; адрес из тест-кнопки «Открыть» маршрутизируется тем же путём,
 /// что и ссылка из аргументов.
+/// GUI-режимы — один экземпляр на процесс: второй запуск поднимает существующее
+/// окно и завершается с кодом 1, не открывая второго окна. CLI/снимки сюда не доходят.
+fn acquire_or_exit() -> Result<(), ExitCode> {
+    match single_instance::acquire_global() {
+        Ok(()) => Ok(()),
+        Err(single_instance::AlreadyRunning) => {
+            single_instance::foreground_existing_window();
+            eprintln!("switcheroo: already running");
+            Err(ExitCode::from(1))
+        }
+    }
+}
+
 fn open_settings() -> ExitCode {
+    if let Err(code) = acquire_or_exit() {
+        return code;
+    }
     match settings::run_settings(config::Settings::load()) {
         Ok(Some(url)) => run_url(url),
         Ok(None) => ExitCode::SUCCESS,
@@ -99,6 +116,9 @@ fn route_for_action(action: rules::RuleAction) -> UrlRoute {
 /// без окна и без открытия; «Показать выбор» сразу ведёт в окно с предвыбором
 /// точного выбора правила (недоступный профиль/контейнер — строка браузера).
 fn run_url(url: String) -> ExitCode {
+    if let Err(code) = acquire_or_exit() {
+        return code;
+    }
     let config = config::Settings::load();
     let found = registry::discover();
     let full = config::effective_browsers(found.clone(), &config, true);
