@@ -35,9 +35,15 @@ const STRINGS: &[(&str, &str)] = &[
     ("Не удалось открыть ссылку", "Could not open the link"),
     ("Повторить", "Retry"),
     ("Выбрать другой", "Choose another"),
+    ("выбор", "choose"),
+    ("открыть", "open"),
+    ("приватно", "private"),
+    ("копировать", "copy"),
+    ("закрепить", "pin"),
+    ("отмена", "cancel"),
     (
-        "Стрелки — выбор, Enter или 1–9 — открыть, Alt+1–9 — приватно, Ctrl+C — копировать, F1 — закрепить, Esc — отмена",
-        "Arrows to choose, Enter or 1–9 to open, Alt+1–9 for private, Ctrl+C to copy, F1 to pin, Esc to cancel",
+        "Создастся правило: {} → {}",
+        "Rule will be created: {} → {}",
     ),
     ("Запоминать для этого сайта", "Remember this site"),
     ("Профили", "Profiles"),
@@ -108,62 +114,64 @@ pub(crate) fn remember_visible(url: &str, rows: usize) -> bool {
         >= 2
 }
 
-/// Подсказка внизу в окне 440 (412 с полями) при шрифте 12.5 держит консервативно
-/// около 60 символов в строке; длинная подсказка клавиш занимает две строки.
-const HINT_CHARS_PER_LINE: usize = 60;
-const HINT_LINE_H: f32 = 17.0;
-
-fn hint_lines_for(s: &str) -> usize {
-    s.chars().count().div_ceil(HINT_CHARS_PER_LINE).max(1)
-}
-
-fn hint_lines(lang: Lang) -> usize {
-    hint_lines_for(text(
-        lang,
-        "Стрелки — выбор, Enter или 1–9 — открыть, Alt+1–9 — приватно, Ctrl+C — копировать, F1 — закрепить, Esc — отмена",
-    ))
-}
-
-/// Подвал окна: одна строка подсказки — 42 px, каждая следующая строка +17.
-fn footer_height(lang: Lang) -> f32 {
-    42.0 + (hint_lines(lang).saturating_sub(1) as f32) * HINT_LINE_H
-}
+/// Высоты зон окна выбора (css px): сумма зон + список = высота окна ровно,
+/// без пустого зазора. Шапка до списка (поле 14 + заголовок + заметка + зазор 10)
+/// замерена по снимку: первая строка начинается на 75 px от верха окна.
+const HEADER_H: f32 = 75.0;
+/// Зазор между соседними строками списка; после последней строки зазора нет.
+const LIST_GAP: f32 = 4.0;
+/// Зона запоминания: зазор 6 + разделитель 1 + зазор 2 + строка галочки 20.
+const REMEMBER_ZONE_H: f32 = 29.0;
+/// Строка предпросмотра правила: зазор 2 + строка 16.
+const PREVIEW_ZONE_H: f32 = 18.0;
+/// Строка подсказки — чипы `kbd` кита ровно 19 px.
+const HINT_ROW_H: f32 = 19.0;
+/// Зона подсказок: зазор 6 + строка 19 + зазор 2 + строка 19.
+const HINT_ZONE_H: f32 = 46.0;
+/// Нижнее поле кадра под подсказками (то же, что поля окна 14).
+const BOTTOM_MARGIN_H: f32 = 14.0;
+/// Пустое состояние набора (иконка + заголовок + заметка с полями).
+const EMPTY_STATE_H: f32 = 135.0;
 
 /// Высота окна по видимым выборам: браузер 54, подстрока профиля/контейнера 40,
-/// зазор 4; шапка и подвал фиксированы, список выше потолка уходит в прокрутку.
-/// Видимая строка запоминания добавляет 30 px всегда (отмечена она или нет).
-/// Видимая строка поиска добавляет `SEARCH_ROW_H` (36: поле 30 + зазор 6);
-/// подвал — по факту подсказки клавиш (`footer_height` по языку).
-/// Пустой показ без поиска — 224; с поиском (живой список отфильтрован в пусто) —
-/// плюс строка поиска, строка запоминания, 19 px подвала подсказки и сверх
-/// него — рост подвала от второй строки подсказки (`footer_height-42`):
-/// RU 224+36+30+19+17=326 при обоих видимых строках.
+/// зазор между строками 4; список выше 8 строк уходит в прокрутку (окно — по 8).
+/// Видимая строка запоминания добавляет `REMEMBER_ZONE_H` всегда; отмеченная —
+/// ещё `PREVIEW_ZONE_H` (строка предпросмотра правила); подсказки — две строки
+/// чипов `kbd` (`HINT_ZONE_H`), язык на высоту не влияет. Видимая строка поиска
+/// добавляет `SEARCH_ROW_H`. Пустой показ без поиска — 224.
 fn choices_height(
     choices: &[crate::profiles::Choice],
     remember_row: bool,
-    lang: Lang,
+    preview: bool,
     search_visible: bool,
 ) -> f32 {
     let search_extra = if search_visible { SEARCH_ROW_H } else { 0.0 };
-    let remember_extra = if remember_row { 30.0 } else { 0.0 };
-    if choices.is_empty() {
-        if !search_visible {
-            return 224.0;
-        }
-        // Пустое состояние выше формулы списка: заголовок + empty-state набора.
-        let footer_extra = 19.0 + (footer_height(lang) - 42.0);
-        return 224.0 + search_extra + remember_extra + footer_extra;
+    let remember_extra = if remember_row { REMEMBER_ZONE_H } else { 0.0 };
+    let preview_extra = if preview { PREVIEW_ZONE_H } else { 0.0 };
+    if choices.is_empty() && !search_visible {
+        return 224.0;
     }
-    let list: f32 = choices
-        .iter()
-        .take(8)
-        .map(|c| match c.kind {
-            crate::profiles::ChoiceKind::Browser => ROW_H,
-            _ => 40.0,
-        })
-        .sum::<f32>()
-        + ((choices.len().min(8) - 1) as f32 * 4.0);
-    (64.0 + list + footer_height(lang) + remember_extra + search_extra).clamp(200.0, MAX_WINDOW_H)
+    let list = if choices.is_empty() {
+        EMPTY_STATE_H
+    } else {
+        choices
+            .iter()
+            .take(8)
+            .map(|c| match c.kind {
+                crate::profiles::ChoiceKind::Browser => ROW_H,
+                _ => 40.0,
+            })
+            .sum::<f32>()
+            + ((choices.len().min(8) - 1) as f32 * LIST_GAP)
+    };
+    (HEADER_H
+        + list
+        + remember_extra
+        + preview_extra
+        + HINT_ZONE_H
+        + BOTTOM_MARGIN_H
+        + search_extra)
+        .clamp(200.0, MAX_WINDOW_H)
 }
 
 /// Цифры 1–9 главного ряда: N запускает N-й видимый выбор плоского списка.
@@ -492,6 +500,8 @@ pub struct Shots {
     pub(crate) asked: bool,
     /// Хоть один снимок не записался — код выхода снимков будет 1.
     pub(crate) failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// `--remember`: снимок picker с отмеченной галочкой запоминания (только сцены).
+    pub(crate) remember: bool,
 }
 
 impl Shots {
@@ -503,7 +513,7 @@ impl Shots {
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark] [--lang ru|en]
     /// [--scene list|empty|error|settings|search] [--tab browsers|rules|program]
-    /// [--dialog editor|rule|about]`.
+    /// [--dialog editor|rule|about] [--remember]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
     /// четыре сочетания. `--tab` задаёт начальную вкладку сцены настроек,
     /// `--dialog` открывает поверх неё редактор браузера, правила или About (пустой).
@@ -564,14 +574,12 @@ impl Shots {
                 });
             }
         }
-        // Высота снимков — по самому высокому языку очереди (подсказка в обоих
-        // языках занимает две строки, но считаем без предположений).
-        let shots_list_h = [Lang::Ru, Lang::En]
-            .iter()
-            .map(|&lang| choices_height(&demo_choices(), true, lang, false))
-            .fold(0.0, f32::max);
+        // Высота снимков — по формуле зон (язык на высоту не влияет: подсказки
+        // двумя фиксированными строками); --remember добавляет предпросмотр.
+        let remember_shot = args.iter().skip(1).any(|a| a == "--remember");
+        let shots_list_h = choices_height(&demo_choices(), true, remember_shot, false);
         let size = match scene {
-            Scene::Empty => [WIDTH, choices_height(&[], false, Lang::Ru, false)],
+            Scene::Empty => [WIDTH, choices_height(&[], false, false, false)],
             // Демо-ссылка снимков — example.com: строка запоминания видима, Example развёрнут.
             Scene::List => [WIDTH, shots_list_h],
             Scene::Error => [WIDTH, shots_list_h + 132.0],
@@ -584,10 +592,7 @@ impl Shots {
                         .into_iter()
                         .map(|i| demo[i].clone())
                         .collect();
-                let search_h = [Lang::Ru, Lang::En]
-                    .iter()
-                    .map(|&lang| choices_height(&filtered, true, lang, true))
-                    .fold(0.0, f32::max);
+                let search_h = choices_height(&filtered, true, remember_shot, true);
                 [WIDTH, search_h]
             }
         };
@@ -598,6 +603,7 @@ impl Shots {
             frame: 0,
             asked: false,
             failed: Default::default(),
+            remember: remember_shot,
         })
     }
 }
@@ -767,7 +773,7 @@ impl PickerApp {
         let mut h = choices_height(
             &displayed,
             self.remember_visible_flag,
-            self.lang,
+            self.remember && self.remember_visible_flag,
             search_visible,
         );
         if let Some((name, message)) = &self.error {
@@ -803,7 +809,7 @@ impl PickerApp {
         let running = vec![false; demo_list.len()];
         PickerApp {
             config,
-            remember: false,
+            remember: shots.remember,
             remember_visible_flag,
             expanded_browsers: demo_expanded_browsers(),
             expanded_profiles: std::collections::HashSet::new(),
@@ -959,7 +965,7 @@ impl PickerApp {
             }
             self.discovered = demo_discovered();
             self.config = demo_picker_config();
-            self.remember = false;
+            self.remember = shots.remember;
             self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
             self.choices = crate::profiles::build_choices(
                 &self.browsers,
@@ -1214,6 +1220,99 @@ impl PickerApp {
         } else {
             (text(lang, "Доступен"), Tone::Success)
         }
+    }
+
+    /// Строка галочки запоминания: коробка 18px в колонке значков браузеров
+    /// (отступ 12, как у значков строк), подпись основным текстом 14px. Клик
+    /// по всей строке переключает; возвращает `true`, если переключила.
+    fn remember_checkbox_row(
+        ui: &mut egui::Ui,
+        p: &Palette,
+        lang: Lang,
+        remember: &mut bool,
+    ) -> bool {
+        let row_top = ui.cursor().top();
+        let row_left = ui.cursor().min.x;
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            let (box_area, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+            let inner = box_area.shrink(1.0);
+            if *remember {
+                ui.painter()
+                    .rect_filled(inner, CornerRadius::same(4), p.accent);
+                let check = vec![
+                    egui::pos2(inner.left() + 4.5, inner.top() + 9.5),
+                    egui::pos2(inner.left() + 8.0, inner.top() + 13.5),
+                    egui::pos2(inner.left() + 13.5, inner.top() + 5.0),
+                ];
+                ui.painter().add(egui::Shape::line(
+                    check,
+                    egui::Stroke::new(2.0, p.on_accent),
+                ));
+            } else {
+                ui.painter()
+                    .rect_filled(inner, CornerRadius::same(4), p.raised);
+                ui.painter().rect_stroke(
+                    inner,
+                    CornerRadius::same(4),
+                    egui::Stroke::new(1.0, p.border_strong),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(text(lang, "Запоминать для этого сайта"))
+                    .size(14.0)
+                    .color(p.text),
+            );
+        });
+        let right = ui.cursor().max.x;
+        let rect = Rect::from_min_max(
+            egui::pos2(row_left, row_top),
+            egui::pos2(right, row_top + 20.0),
+        );
+        let resp = ui.interact(
+            rect,
+            ui.make_persistent_id("picker-remember-row"),
+            Sense::click(),
+        );
+        let clicked = resp.clicked();
+        resp.on_hover_cursor(CursorIcon::PointingHand);
+        if clicked {
+            *remember = !*remember;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Строка предпросмотра правила под галочкой: шаблон с {} хоста и браузера.
+    fn preview_line(lang: Lang, host: &str, browser: &str) -> String {
+        text(lang, "Создастся правило: {} → {}")
+            .replacen("{}", host, 1)
+            .replacen("{}", browser, 1)
+    }
+
+    /// Одна строка подсказки клавиш: группы чипов `kbd` с короткими подписями.
+    /// Высота строки фиксирована (`HINT_ROW_H`), переноса нет.
+    fn hint_row(ui: &mut egui::Ui, p: &Palette, lang: Lang, groups: &[(&[&str], &str)]) {
+        ui.horizontal(|ui| {
+            ui.set_min_height(HINT_ROW_H);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (gi, (keys, label)) in groups.iter().enumerate() {
+                if gi > 0 {
+                    ui.add_space(8.0);
+                }
+                for (ki, key) in keys.iter().enumerate() {
+                    if ki > 0 {
+                        ui.add_space(2.0);
+                    }
+                    widgets::kbd(ui, key);
+                }
+                ui.add_space(4.0);
+                ui.label(RichText::new(text(lang, label)).size(12.0).color(p.weak));
+            }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1495,6 +1594,7 @@ impl eframe::App for PickerApp {
         let lang = self.lang;
         let mut action: Option<UiAction> = None;
         let mut search_dirty = false;
+        let mut remember_changed = false;
         egui::Frame::new()
             .fill(p.bg)
             .inner_margin(Margin::same(14))
@@ -1540,22 +1640,35 @@ impl eframe::App for PickerApp {
                         text(lang, "Установите браузер и запустите Switcheroo снова."),
                     );
                 } else {
-                    let remember_reserve = if self.remember_visible_flag {
-                        30.0
+                    let filtered = self.filtered();
+                    // Резерв под зоны под списком — те же константы, что в формуле
+                    // высоты: иначе вьюпорт области прокрутки оставляет мёртвый
+                    // зазор между последним рядом и зоной запоминания/подсказок.
+                    let preview_on = self.remember && self.remember_visible_flag;
+                    let below = (if self.remember_visible_flag {
+                        REMEMBER_ZONE_H
                     } else {
                         0.0
+                    }) + (if preview_on { PREVIEW_ZONE_H } else { 0.0 })
+                        + self.error.as_ref().map_or(HINT_ZONE_H, |(name, message)| {
+                            error_block_height(name, message) + 16.0
+                        });
+                    // Высота контента списка (до 8 строк в окне, дальше прокрутка):
+                    // вьюпорт равен ей точно — пустого места под последним рядом нет.
+                    let content_h = if filtered.is_empty() {
+                        EMPTY_STATE_H
+                    } else {
+                        let shown = filtered.len().min(8);
+                        filtered[..shown]
+                            .iter()
+                            .map(|&i| match self.choices[i].kind {
+                                crate::profiles::ChoiceKind::Browser => ROW_H,
+                                _ => 40.0,
+                            })
+                            .sum::<f32>()
+                            + ((shown - 1) as f32 * LIST_GAP)
                     };
-                    // Резерв под то, что под списком: подсказка (подвал минус нижнее поле
-                    // кадра и верхний отступ) или блок ошибки вместо неё; иначе
-                    // двухстрочная подсказка уползёт за окно.
-                    let reserve = remember_reserve
-                        + self
-                            .error
-                            .as_ref()
-                            .map_or(footer_height(lang) - 6.0, |(name, message)| {
-                                error_block_height(name, message) + 16.0
-                            });
-                    let show_height = (ui.available_height() - reserve).max(60.0);
+                    let show_height = (ui.available_height() - below).min(content_h).max(60.0);
                     let row_icons: Vec<Option<egui::TextureHandle>> = self
                         .browsers
                         .iter()
@@ -1564,7 +1677,6 @@ impl eframe::App for PickerApp {
                         .into_iter()
                         .map(|exe| self.icons.texture_for(&ctx, &exe))
                         .collect();
-                    let filtered = self.filtered();
                     // Область сжимается до контента: с коротким отфильтрованным
                     // списком иначе отдаёт лишнюю высоту и выталкивает подвал.
                     egui::ScrollArea::vertical()
@@ -1580,7 +1692,15 @@ impl eframe::App for PickerApp {
                                     text(lang, "Попробуйте другой запрос."),
                                 );
                             }
+                            let mut first_row = true;
                             for idx in &filtered {
+                                // Зазор — только между строками: хвостовой после
+                                // последней строки в высоту контента не входит.
+                                if first_row {
+                                    first_row = false;
+                                } else {
+                                    ui.add_space(LIST_GAP);
+                                }
                                 let idx = *idx;
                                 let choice = &self.choices[idx];
                                 let browser = &self.browsers[choice.browser];
@@ -1618,7 +1738,10 @@ impl eframe::App for PickerApp {
                                             PickerRow { browser, icon },
                                             idx,
                                             idx == self.selected,
-                                            self.running.get(choice.browser).copied().unwrap_or(false),
+                                            self.running
+                                                .get(choice.browser)
+                                                .copied()
+                                                .unwrap_or(false),
                                             lang,
                                             self.pending_scroll,
                                             &mut action,
@@ -1726,19 +1849,43 @@ impl eframe::App for PickerApp {
                                         );
                                     }
                                 }
-                                ui.add_space(4.0);
                             }
                         });
                 }
 
                 if self.remember_visible_flag && !self.browsers.is_empty() {
-                    ui.add_space(if self.search_visible() { 4.0 } else { 6.0 });
-                    ui.add(egui::Checkbox::new(
-                        &mut self.remember,
-                        RichText::new(text(lang, "Запоминать для этого сайта"))
-                            .size(14.0)
-                            .color(p.text),
-                    ));
+                    // Футер-зона: разделитель во всю внутреннюю ширину над галочкой.
+                    ui.add_space(6.0);
+                    let (div_rect, _) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+                    ui.painter().hline(
+                        div_rect.x_range(),
+                        div_rect.center().y,
+                        egui::Stroke::new(1.0, p.border),
+                    );
+                    ui.add_space(2.0);
+                    if Self::remember_checkbox_row(ui, &p, lang, &mut self.remember) {
+                        remember_changed = true;
+                    }
+                    if self.remember {
+                        // Предпросмотр правила: хост ссылки → выбранный браузер.
+                        ui.add_space(2.0);
+                        if let Some(choice) = self.choices.get(self.selected)
+                            && let Some(browser) = self.browsers.get(choice.browser)
+                        {
+                            let host = crate::rules::host_of(&self.url);
+                            let preview = Self::preview_line(lang, &host, &browser.name);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), 16.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(preview).size(12.5).color(p.accent_text),
+                                    );
+                                },
+                            );
+                        }
+                    }
                 }
 
                 if let Some((name, message)) = &self.error.clone() {
@@ -1791,22 +1938,39 @@ impl eframe::App for PickerApp {
                             });
                         });
                 } else if !self.browsers.is_empty() {
-                    ui.add_space(if self.search_visible() { 4.0 } else { 8.0 });
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(text(
-                                lang,
-                                "Стрелки — выбор, Enter или 1–9 — открыть, Alt+1–9 — приватно, Ctrl+C — копировать, F1 — закрепить, Esc — отмена",
-                            ))
-                            .size(12.5)
-                            .color(p.weak),
-                        )
-                        .wrap_mode(egui::TextWrapMode::Wrap),
+                    // Подсказки клавиш: две детерминированные строки чипов `kbd`.
+                    ui.add_space(6.0);
+                    Self::hint_row(
+                        ui,
+                        &p,
+                        lang,
+                        &[
+                            (&["↑", "↓"], "выбор"),
+                            (&["Enter"], "открыть"),
+                            (&["1–9"], "открыть"),
+                        ],
+                    );
+                    ui.add_space(2.0);
+                    Self::hint_row(
+                        ui,
+                        &p,
+                        lang,
+                        &[
+                            (&["Alt+1–9"], "приватно"),
+                            (&["Ctrl+C"], "копировать"),
+                            (&["F1"], "закрепить"),
+                            (&["Esc"], "отмена"),
+                        ],
                     );
                 }
             });
 
         self.pending_scroll = false;
+        if remember_changed && self.shots.is_none() {
+            // Галочка меняет высоту (предпросмотр правила): окно следует за ней.
+            let search_visible = self.search_visible();
+            self.apply_height(&ctx, search_visible);
+        }
         if search_dirty && self.shots.is_none() {
             let search_visible = self.search_visible();
             self.apply_height(&ctx, search_visible);
@@ -1898,12 +2062,7 @@ pub fn run_picker_with_preselect(
             .with_title("Switcheroo")
             .with_inner_size([
                 WIDTH,
-                choices_height(
-                    &initial_choices,
-                    remember_row,
-                    config.language.to_kit(),
-                    false,
-                ),
+                choices_height(&initial_choices, remember_row, false, false),
             ])
             .with_min_inner_size([WIDTH, 180.0])
             .with_max_inner_size([WIDTH, 720.0])
@@ -2024,7 +2183,7 @@ mod tests {
     }
 
     #[test]
-    fn remember_row_adds_thirty_px_when_visible() {
+    fn footer_zones_and_preview_heights() {
         let browsers_only = |n: usize| {
             (0..n)
                 .map(|i| crate::profiles::Choice {
@@ -2036,43 +2195,45 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        // Подсказка клавиш в обоих языках — две строки: подвал 42 + 17 = 59.
-        assert_eq!(hint_lines(Lang::Ru), 2);
-        assert_eq!(hint_lines(Lang::En), 2);
-        assert_eq!(footer_height(Lang::Ru), 59.0);
-        // Свёрнутый список без поиска: 64 + список + 59 (+30 запоминания).
+        // Зоны: шапка 75 + список + запоминание 29 (+предпросмотр 18) + подсказки 46
+        // (две строки чипов по 19 + зазоры) + нижнее поле 14. Язык высоты не меняет.
+        assert_eq!(HINT_ZONE_H, 46.0);
+        assert_eq!(REMEMBER_ZONE_H, 29.0);
+        assert_eq!(PREVIEW_ZONE_H, 18.0);
+        // 3 браузера, список 170: без запоминания 75+170+46+14 = 305.
         assert_eq!(
-            choices_height(&browsers_only(3), false, Lang::Ru, false),
-            293.0
+            choices_height(&browsers_only(3), false, false, false),
+            305.0
         );
-        assert_eq!(
-            choices_height(&browsers_only(3), true, Lang::Ru, false),
-            323.0
-        );
-        assert_eq!(
-            choices_height(&browsers_only(3), false, Lang::En, false),
-            293.0
-        );
-        assert_eq!(choices_height(&[], true, Lang::Ru, false), 224.0);
+        assert_eq!(choices_height(&browsers_only(3), true, false, false), 334.0);
+        assert_eq!(choices_height(&browsers_only(3), true, true, false), 352.0);
+        assert_eq!(choices_height(&[], true, false, false), 224.0);
         // Строка поиска: +36 всегда (поле 30 + зазор 6) к той же базе.
         assert_eq!(SEARCH_ROW_H, 36.0);
-        assert_eq!(
-            choices_height(&browsers_only(3), true, Lang::Ru, true),
-            359.0
-        );
-        assert_eq!(
-            choices_height(&browsers_only(3), false, Lang::En, true),
-            329.0
-        );
-        // Пустой отфильтрованный список: 224 + поиск 36 + запоминание 30
-        // + подвал 19 + рост подвала за вторую строку подсказки 17.
-        assert_eq!(choices_height(&[], true, Lang::Ru, true), 326.0);
-        assert_eq!(choices_height(&[], false, Lang::Ru, true), 296.0);
+        assert_eq!(choices_height(&browsers_only(3), true, false, true), 370.0);
+        assert_eq!(choices_height(&browsers_only(3), true, true, true), 388.0);
+        assert_eq!(choices_height(&browsers_only(3), false, false, true), 341.0);
+        // Пустой отфильтрованный список: шапка + поиск + empty-state + зоны футера.
+        assert_eq!(choices_height(&[], true, false, true), 335.0);
+        assert_eq!(choices_height(&[], true, true, true), 353.0);
+        assert_eq!(choices_height(&[], false, false, true), 306.0);
         // Ошибка запуска поверх поиска: блок ошибки добавляется к той же базе.
         assert_eq!(
-            choices_height(&browsers_only(3), true, Lang::Ru, true)
+            choices_height(&browsers_only(3), true, false, true)
                 + error_block_height("Example Browser", "The system cannot find x"),
-            359.0 + 132.0
+            370.0 + 132.0
+        );
+    }
+
+    #[test]
+    fn preview_line_template_formats_host_and_browser() {
+        assert_eq!(
+            PickerApp::preview_line(Lang::Ru, "example.com", "Example Browser"),
+            "Создастся правило: example.com → Example Browser"
+        );
+        assert_eq!(
+            PickerApp::preview_line(Lang::En, "example.com", "Example Browser"),
+            "Rule will be created: example.com → Example Browser"
         );
     }
 
@@ -2094,11 +2255,12 @@ mod tests {
             choice(1, ChoiceKind::Browser),
             choice(2, ChoiceKind::Browser),
         ];
-        // Список: 54+40+40+54+54 + 4×4 зазора = 258; окно 64+258+59(+30)(+36 поиск).
-        assert_eq!(choices_height(&expanded, false, Lang::Ru, false), 381.0);
-        assert_eq!(choices_height(&expanded, true, Lang::Ru, false), 411.0);
-        assert_eq!(choices_height(&expanded, false, Lang::Ru, true), 417.0);
-        assert_eq!(choices_height(&expanded, true, Lang::Ru, true), 447.0);
+        // Список: 54+40+40+54+54 + 4×4 зазора = 258; окно 75+258+46+14 (+29)(+18)(+36 поиск).
+        assert_eq!(choices_height(&expanded, false, false, false), 393.0);
+        assert_eq!(choices_height(&expanded, true, false, false), 422.0);
+        assert_eq!(choices_height(&expanded, true, true, false), 440.0);
+        assert_eq!(choices_height(&expanded, false, false, true), 429.0);
+        assert_eq!(choices_height(&expanded, true, false, true), 458.0);
     }
 
     #[test]
