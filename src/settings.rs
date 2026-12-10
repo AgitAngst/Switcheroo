@@ -1759,7 +1759,7 @@ pub fn run_settings(config: Settings) -> Result<Option<String>, ExitCode> {
     let outcome: std::sync::Arc<std::sync::Mutex<Option<String>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
     let outcome_for_app = outcome.clone();
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo")
             .with_inner_size([WIDTH, initial_h])
@@ -1770,6 +1770,9 @@ pub fn run_settings(config: Settings) -> Result<Option<String>, ExitCode> {
         persist_window: false,
         ..Default::default()
     };
+    if let Some(icon) = crate::picker::window_icon_data() {
+        options.viewport = options.viewport.with_icon(icon);
+    }
     match eframe::run_native(
         "Switcheroo",
         options,
@@ -1785,7 +1788,7 @@ pub fn run_settings(config: Settings) -> Result<Option<String>, ExitCode> {
 
 /// Запуск окна настроек для снимков `--screenshot --scene settings`.
 pub fn run_screenshots(shots: Shots) -> ExitCode {
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo screenshots")
             .with_inner_size(shots.size)
@@ -1796,6 +1799,9 @@ pub fn run_screenshots(shots: Shots) -> ExitCode {
         persistence_path: Some(shots.persist_path.clone()),
         ..Default::default()
     };
+    if let Some(icon) = crate::picker::window_icon_data() {
+        options.viewport = options.viewport.with_icon(icon);
+    }
     let failed = shots.failed.clone();
     match eframe::run_native(
         "Switcheroo screenshots",

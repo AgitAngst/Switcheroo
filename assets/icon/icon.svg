@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <title>Switcheroo - delta arrow inside variant</title>
+  <!-- Background: generated squircle (squircle.py, iOS 26+ 25.78%, smoothing 0.6). Never hand-edit. -->
+  <path id="bg" d="M 601.62 0 c 147.85 0 221.77 0 278.24 28.77 a 263.99 263.99 0 0 1 115.37 115.37 c 28.77 56.47 28.77 130.39 28.77 278.24 L 1024 601.62 c 0 147.85 0 221.77 -28.77 278.24 a 263.99 263.99 0 0 1 -115.37 115.37 c -56.47 28.77 -130.39 28.77 -278.24 28.77 L 422.38 1024 c -147.85 0 -221.77 0 -278.24 -28.77 a 263.99 263.99 0 0 1 -115.37 -115.37 c -28.77 -56.47 -28.77 -130.39 -28.77 -278.24 L 0 422.38 c 0 -147.85 0 -221.77 28.77 -278.24 a 263.99 263.99 0 0 1 115.37 -115.37 c 56.47 -28.77 130.39 -28.77 278.24 -28.77 Z" fill="#2A2A2E"/>
+  <!-- Arrow variant (control): tip stops exactly at the fork valley
+       (512,464) so the arrow never enters the notch; painted-arrow
+       reading with the fork gap untouched. -->
+  <g id="glyph" fill="#E8E8EA">
+    <path id="delta" d="M384 816 L384 624 L192 368 L336 208 L512 464 L688 208 L832 368 L640 624 L640 816 Z"/>
+    <path id="arrow" d="M512 464 L640 592 L592 592 L592 816 L432 816 L432 592 L384 592 Z" fill="#6C9EF8"/>
+  </g>
+</svg>

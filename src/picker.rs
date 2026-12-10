@@ -49,6 +49,26 @@ fn text(lang: Lang, key: &str) -> &str {
     }
 }
 
+/// Значок окна программы: точная дельта-мастера из `assets/icon/icon-512.png`
+/// (решение владельца 10.12.2026 вместо процедурного знака кита). Декодируется
+/// один раз на запуск; `None` — только при битом вложенном PNG.
+pub(crate) fn window_icon_data() -> Option<egui::IconData> {
+    static CACHE: std::sync::OnceLock<Option<egui::IconData>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let img =
+                image::load_from_memory(include_bytes!("../assets/icon/icon-512.png")).ok()?;
+            let img = img.to_rgba8();
+            let (width, height) = img.dimensions();
+            Some(egui::IconData {
+                rgba: img.into_raw(),
+                width,
+                height,
+            })
+        })
+        .clone()
+}
+
 /// Обрезать строку до `max` символов многоточием (полная — в подсказке).
 pub(crate) fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
@@ -750,7 +770,7 @@ pub fn run_picker(
     selected: usize,
 ) -> ExitCode {
     let remember_row = remember_visible(&url, browsers.len());
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo")
             .with_inner_size([WIDTH, window_height(browsers.len(), remember_row)])
@@ -761,6 +781,9 @@ pub fn run_picker(
         persist_window: false,
         ..Default::default()
     };
+    if let Some(icon) = window_icon_data() {
+        options.viewport = options.viewport.with_icon(icon);
+    }
     match eframe::run_native(
         "Switcheroo",
         options,
@@ -784,7 +807,7 @@ pub fn run_screenshots(shots: Shots) -> ExitCode {
     if shots.scene() == Scene::Settings {
         return crate::settings::run_screenshots(shots);
     }
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo screenshots")
             .with_inner_size(shots.size)
@@ -795,6 +818,9 @@ pub fn run_screenshots(shots: Shots) -> ExitCode {
         persistence_path: Some(shots.persist_path.clone()),
         ..Default::default()
     };
+    if let Some(icon) = window_icon_data() {
+        options.viewport = options.viewport.with_icon(icon);
+    }
     let failed = shots.failed.clone();
     match eframe::run_native(
         "Switcheroo screenshots",
