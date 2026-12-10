@@ -765,7 +765,6 @@ impl PickerApp {
         name: &str,
         mono_right: &str,
         default_badge: bool,
-        icon: Option<&egui::TextureHandle>,
         has_expand: bool,
         expanded: bool,
         expand_key: &str,
@@ -784,16 +783,10 @@ impl PickerApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(response.rect), |ui| {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.add_space(12.0 + indent);
-                match icon {
-                    Some(handle) => {
-                        ui.add(egui::Image::new(handle).fit_to_exact_size(Vec2::splat(24.0)));
-                    }
-                    None => {
-                        widgets::item_mark(ui, None, Icon::Window, 24.0);
-                    }
-                }
-                ui.add_space(8.0);
+                // Без слота значка: имя начинается с той же позиции, что была у имени
+                // с малым знаком макета (12 + indent + 24 знака + 8), и читается как
+                // ребёнок строки браузера напрямую выше.
+                ui.add_space(12.0 + indent + 24.0 + 8.0);
                 let name_label = if selected {
                     RichText::new(truncate(name, 28)).font(anvil_ui::semibold(14.0))
                 } else {
@@ -991,7 +984,6 @@ impl eframe::App for PickerApp {
                                             &name,
                                             &mono,
                                             is_default,
-                                            icon,
                                             cont_count > 0,
                                             prefs.is_some_and(|pr| {
                                                 pr.expanded_profiles.iter().any(|x| x == pid)
@@ -1018,7 +1010,6 @@ impl eframe::App for PickerApp {
                                             &cname,
                                             "",
                                             false,
-                                            icon,
                                             false,
                                             false,
                                             "",
