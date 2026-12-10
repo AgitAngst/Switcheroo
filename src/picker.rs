@@ -1410,7 +1410,7 @@ impl PickerApp {
             .unwrap_or(0);
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
             WIDTH,
-            choices_height(&self.choices, self.remember_visible_flag),
+            choices_height(&self.choices, self.remember_visible_flag, self.lang),
         )));
         false
     }
