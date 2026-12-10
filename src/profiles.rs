@@ -1244,10 +1244,12 @@ mod tests {
                 DiscoveredContainer {
                     id: "1".into(),
                     name: "Finance".into(),
+                    color: None,
                 },
                 DiscoveredContainer {
                     id: "2".into(),
                     name: "Craft".into(),
+                    color: None,
                 },
             ],
         )];
@@ -1383,6 +1385,7 @@ mod tests {
             vec![DiscoveredContainer {
                 id: "2".into(),
                 name: "Finance".into(),
+                color: None,
             }],
         )];
         let rule = |profile: &str, container: Option<&str>| crate::rules::Rule {
