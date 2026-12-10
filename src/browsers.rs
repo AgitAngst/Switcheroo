@@ -307,11 +307,14 @@ pub fn build_browsers(
     browsers
 }
 
-/// Запустить браузер с подставленной ссылкой. Возвращает ребёнка процесса;
-/// ронять его не нужно — браузер живёт своей жизнью.
-pub fn launch(
+/// Запуск выбора: дополнительные аргументы профиля вставляются перед итоговым
+/// URL-аргументом; `transformed_url` — уже трансформированный адрес
+/// (контейнер), иначе подставляется исходный.
+pub fn launch_choice(
     browser: &Browser,
     url: &str,
+    extra_args: &[String],
+    transformed_url: Option<&str>,
     env: &BTreeMap<String, String>,
 ) -> std::io::Result<Child> {
     let exe = expand_env(&browser.exe, env);
@@ -320,7 +323,19 @@ pub fn launch(
         .iter()
         .map(|a| expand_env(a, env))
         .collect();
-    Command::new(exe).args(launch_args(&template, url)).spawn()
+    let effective = transformed_url.unwrap_or(url);
+    let mut args = launch_args(&template, effective);
+    if !extra_args.is_empty() {
+        let at = if args.last().is_some_and(|a| a == effective) {
+            args.len() - 1
+        } else {
+            args.len()
+        };
+        for (i, extra) in extra_args.iter().enumerate() {
+            args.insert(at + i, extra.clone());
+        }
+    }
+    Command::new(exe).args(args).spawn()
 }
 
 #[cfg(test)]

@@ -1,11 +1,11 @@
-//! Окно выбора браузера (eframe + anvil-ui, акцент BLUE).
+//! Окно выбора браузера (eframe + anvil-ui, акцент MAGENTA).
 //!
 //! Экран один: заголовок-ссылка, список браузеров, подсказка внизу. Главное
 //! действие — щелчок по строке или Enter; Esc и закрытие окна — отмена без
 //! открытия. Тема и язык — из настроек (системные, пока не сохранены); для снимков есть `--screenshot` со
 //! сценами на выдуманных браузерах (см. `Shots::from_args`).
 
-use crate::browsers::{Browser, current_env, launch};
+use crate::browsers::{Browser, current_env};
 use anvil_ui::{Icon, Lang, Palette, ThemeChoice, Tone, widgets};
 use eframe::egui::{
     self, Align, CornerRadius, CursorIcon, Key, Layout, Margin, Rect, RichText, Sense, Vec2,
@@ -37,6 +37,8 @@ const STRINGS: &[(&str, &str)] = &[
         "Arrow keys to choose, Enter to open, Esc to cancel",
     ),
     ("Запоминать для этого сайта", "Remember this site"),
+    ("Профили", "Profiles"),
+    ("Основной", "Default profile"),
 ];
 
 fn text(lang: Lang, key: &str) -> &str {
@@ -91,18 +93,122 @@ pub(crate) fn remember_visible(url: &str, rows: usize) -> bool {
         >= 2
 }
 
-/// Высота окна по числу строк списка: шапка и подвал фиксированы, список
-/// выше потолка уходит в прокрутку. Видимая строка запоминания добавляет 30 px
-/// всегда (отмечена она или нет — превью-подсказки в настоящем окне нет).
-fn window_height(rows: usize, remember_row: bool) -> f32 {
-    if rows == 0 {
+/// Высота окна по видимым выборам: браузер 54, подстрока профиля/контейнера 40,
+/// зазор 4; шапка и подвал фиксированы, список выше потолка уходит в прокрутку.
+/// Видимая строка запоминания добавляет 30 px всегда (отмечена она или нет).
+fn choices_height(choices: &[crate::profiles::Choice], remember_row: bool) -> f32 {
+    if choices.is_empty() {
         // Пустое состояние выше формулы списка: заголовок + empty-state набора.
         return 224.0;
     }
-    let visible = rows.min(8) as f32;
-    let list = visible * ROW_H + (visible - 1.0).max(0.0) * 4.0;
+    let list: f32 = choices
+        .iter()
+        .take(8)
+        .map(|c| match c.kind {
+            crate::profiles::ChoiceKind::Browser => ROW_H,
+            _ => 40.0,
+        })
+        .sum::<f32>()
+        + ((choices.len().min(8) - 1) as f32 * 4.0);
     let remember_extra = if remember_row { 30.0 } else { 0.0 };
     (64.0 + list + 42.0 + remember_extra).clamp(200.0, MAX_WINDOW_H)
+}
+
+/// Демо-обнаружение профилей для снимков: выдуманные Example (Chromium, 3 профиля)
+/// и Demo (Firefox, 2 профиля с контейнерами), ключи — нормализованные exe демо-браузеров.
+pub(crate) fn demo_discovered() -> std::collections::HashMap<String, crate::profiles::Discovered> {
+    use crate::profiles::{Discovered, DiscoveredContainer, DiscoveredProfile, Family};
+    let demos = demo_browsers();
+    let mut map = std::collections::HashMap::new();
+    map.insert(
+        crate::browsers::normalize_exe(&demos[0].exe),
+        Discovered {
+            family: Some(Family::Chromium),
+            profiles: vec![
+                DiscoveredProfile {
+                    id: "Default".into(),
+                    name: "Work".into(),
+                    path: "Default".into(),
+                    native_default: true,
+                },
+                DiscoveredProfile {
+                    id: "Profile 2".into(),
+                    name: "Personal".into(),
+                    path: "Profile 2".into(),
+                    native_default: false,
+                },
+                DiscoveredProfile {
+                    id: "Profile 3".into(),
+                    name: "Shopping".into(),
+                    path: "Profile 3".into(),
+                    native_default: false,
+                },
+            ],
+            single_profile: None,
+            containers: Vec::new(),
+        },
+    );
+    let ff_main = r"c:\fake\firefox\main.default-release".to_string();
+    let ff_alt = r"c:\fake\firefox\alt.default".to_string();
+    map.insert(
+        crate::browsers::normalize_exe(&demos[1].exe),
+        Discovered {
+            family: Some(Family::Firefox),
+            profiles: vec![
+                DiscoveredProfile {
+                    id: normalize_path_for_demo(&ff_main),
+                    name: "Main".into(),
+                    path: ff_main.clone(),
+                    native_default: true,
+                },
+                DiscoveredProfile {
+                    id: normalize_path_for_demo(&ff_alt),
+                    name: "Archive".into(),
+                    path: ff_alt.clone(),
+                    native_default: false,
+                },
+            ],
+            single_profile: None,
+            containers: vec![(
+                normalize_path_for_demo(&ff_main),
+                vec![
+                    DiscoveredContainer {
+                        id: "1".into(),
+                        name: "Finance".into(),
+                    },
+                    DiscoveredContainer {
+                        id: "2".into(),
+                        name: "Craft".into(),
+                    },
+                ],
+            )],
+        },
+    );
+    map
+}
+
+fn normalize_path_for_demo(path: &str) -> String {
+    path.replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+/// Демо-выборы окна выбора для размеров снимков (Example развёрнут).
+pub(crate) fn demo_choices() -> Vec<crate::profiles::Choice> {
+    crate::profiles::build_choices(&demo_browsers(), &demo_discovered(), &demo_picker_config())
+}
+
+pub(crate) fn demo_picker_config() -> crate::config::Settings {
+    let demos = demo_browsers();
+    crate::config::Settings {
+        profiles: vec![crate::config::BrowserProfiles {
+            browser: crate::browsers::normalize_exe(&demos[0].exe),
+            expanded: true,
+            ..crate::config::BrowserProfiles::default()
+        }],
+        language: crate::config::LangCfg::Ru,
+        ..crate::config::Settings::default()
+    }
 }
 
 /// Высота блока ошибки запуска по длине текста: моноширинная строка в окне
@@ -263,10 +369,10 @@ impl Shots {
             }
         }
         let size = match scene {
-            Scene::Empty => [WIDTH, window_height(0, false)],
-            // Демо-ссылка снимков — example.com: строка запоминания видима.
-            Scene::List => [WIDTH, window_height(3, true)],
-            Scene::Error => [WIDTH, window_height(3, true) + 132.0],
+            Scene::Empty => [WIDTH, choices_height(&[], false)],
+            // Демо-ссылка снимков — example.com: строка запоминания видима, Example развёрнут.
+            Scene::List => [WIDTH, choices_height(&demo_choices(), true)],
+            Scene::Error => [WIDTH, choices_height(&demo_choices(), true) + 132.0],
             Scene::Settings => [WIDTH, 420.0],
         };
         Some(Shots {
@@ -283,6 +389,8 @@ impl Shots {
 struct PickerApp {
     url: String,
     browsers: Vec<Browser>,
+    choices: Vec<crate::profiles::Choice>,
+    discovered: std::collections::HashMap<String, crate::profiles::Discovered>,
     selected: usize,
     lang: Lang,
     /// Ошибка запуска: имя браузера и текст ошибки из ОС.
@@ -306,6 +414,7 @@ enum UiAction {
     Confirm(usize),
     Retry,
     ChooseOther,
+    ToggleExpand(String),
 }
 
 impl PickerApp {
@@ -315,19 +424,22 @@ impl PickerApp {
         browsers: Vec<Browser>,
         config: crate::config::Settings,
         selected: usize,
+        discovered: std::collections::HashMap<String, crate::profiles::Discovered>,
     ) -> PickerApp {
         let lang = config.language.to_kit();
         crate::accent::install(&cc.egui_ctx, config.theme.to_kit());
         anvil_ui::lang::set_language(&cc.egui_ctx, lang);
         let remember_visible_flag = remember_visible(&url, browsers.len());
-        let selected = if browsers.is_empty() {
-            0
-        } else {
-            selected.min(browsers.len() - 1)
-        };
+        let choices = crate::profiles::build_choices(&browsers, &discovered, &config);
+        let selected = choices
+            .iter()
+            .position(|c| c.browser == selected && c.kind == crate::profiles::ChoiceKind::Browser)
+            .unwrap_or(0);
         PickerApp {
             url,
             browsers,
+            choices,
+            discovered,
             selected,
             lang,
             error: None,
@@ -340,22 +452,33 @@ impl PickerApp {
         }
     }
 
+    fn rebuild_choices(&mut self) {
+        self.choices =
+            crate::profiles::build_choices(&self.browsers, &self.discovered, &self.config);
+        if self.selected >= self.choices.len() {
+            self.selected = self.choices.len().saturating_sub(1);
+        }
+    }
+
     /// Окно для снимков: выдуманные браузеры, тема и язык — из очереди.
     fn shots(cc: &eframe::CreationContext<'_>, shots: Shots) -> PickerApp {
         crate::accent::install(&cc.egui_ctx, ThemeChoice::Dark);
         anvil_ui::motion::set_reduced(&cc.egui_ctx, true);
         let demo_url = "https://example.com/some/long/path?query=1";
         let remember_visible_flag = remember_visible(demo_url, 3);
+        let discovered = demo_discovered();
+        let config = demo_picker_config();
+        let demo_list = demo_browsers();
+        let choices = crate::profiles::build_choices(&demo_list, &discovered, &config);
         PickerApp {
-            config: crate::config::Settings {
-                language: crate::config::LangCfg::Ru,
-                ..crate::config::Settings::default()
-            },
+            config,
             remember: false,
             remember_visible_flag,
             icons: crate::exe_icons::IconCache::default(),
-            url: "https://example.com/some/long/path?query=1".to_string(),
-            browsers: demo_browsers(),
+            url: demo_url.to_string(),
+            browsers: demo_list,
+            choices,
+            discovered,
             selected: 0,
             lang: Lang::Ru,
             error: None,
@@ -365,17 +488,36 @@ impl PickerApp {
     }
 
     fn confirm(&mut self, ctx: &egui::Context, idx: usize) {
-        let Some(browser) = self.browsers.get(idx).cloned() else {
+        let Some(choice) = self.choices.get(idx).cloned() else {
+            return;
+        };
+        let Some(browser) = self.browsers.get(choice.browser).cloned() else {
             return;
         };
         self.selected = idx;
-        match launch(&browser, &self.url, &current_env()) {
+        let norm = crate::browsers::normalize_exe(&browser.exe);
+        let disc = self.discovered.get(&norm).cloned().unwrap_or_default();
+        let resolved = crate::profiles::resolve_choice(&choice, &disc);
+        let transformed = resolved
+            .container_name
+            .as_ref()
+            .map(|name| crate::profiles::container_url(&self.url, name));
+        match crate::browsers::launch_choice(
+            &browser,
+            &self.url,
+            &resolved.args,
+            transformed.as_deref(),
+            &current_env(),
+        ) {
             Ok(_child) => {
                 // Запоминаем только после успешного запуска; ошибка сохранения
                 // не отменяет уже открытый браузер — только журнал в stderr.
                 if self.remember && self.remember_visible_flag {
                     let host = crate::rules::host_of(&self.url);
-                    crate::config::upsert_rule(&mut self.config, &host, &browser.exe);
+                    let prefs = self.config.profiles_for(&norm).cloned();
+                    let stored =
+                        crate::profiles::stored_profile_ref(&choice, &disc, prefs.as_ref());
+                    crate::config::upsert_rule(&mut self.config, &host, &browser.exe, stored);
                     if let Err(err) = self.config.save() {
                         eprintln!("switcheroo: could not save remembered rule: {err}");
                     }
@@ -385,7 +527,7 @@ impl PickerApp {
             Err(e) => {
                 let message = e.to_string();
                 // Окно растёт под блок ошибки, а не сжимает список.
-                let h = (window_height(self.browsers.len(), self.remember_visible_flag)
+                let h = (choices_height(&self.choices, self.remember_visible_flag)
                     + error_block_height(&browser.name, &message))
                 .min(720.0);
                 self.error = Some((browser.name.clone(), message));
@@ -457,6 +599,12 @@ impl PickerApp {
                     self.error = None;
                 }
             }
+            self.discovered = demo_discovered();
+            self.config = demo_picker_config();
+            self.remember = false;
+            self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
+            self.choices =
+                crate::profiles::build_choices(&self.browsers, &self.discovered, &self.config);
             self.selected = 0;
             self.lang = item.lang;
             ctx.set_theme(if item.dark {
@@ -493,11 +641,11 @@ impl PickerApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        if self.browsers.is_empty() {
+        if self.choices.is_empty() {
             return;
         }
         if down {
-            self.selected = (self.selected + 1).min(self.browsers.len() - 1);
+            self.selected = (self.selected + 1).min(self.choices.len() - 1);
             self.pending_scroll = true;
         }
         if up {
@@ -526,6 +674,7 @@ impl PickerApp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn browser_row(
         ui: &mut egui::Ui,
         p: &Palette,
@@ -534,7 +683,11 @@ impl PickerApp {
         selected: bool,
         lang: Lang,
         scroll_into_view: bool,
-    ) -> bool {
+        action: &mut Option<UiAction>,
+        has_expand: bool,
+        expanded: bool,
+        expand_key: &str,
+    ) {
         let browser = row.browser;
         let icon = row.icon;
         // Фон строки — widgets::list_row набора: выбранная — raised с полоской акцента
@@ -576,13 +729,105 @@ impl PickerApp {
                         .on_hover_text(browser.exe.clone());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if has_expand {
+                        let chevron = if expanded {
+                            Icon::ChevronUp
+                        } else {
+                            Icon::ArrowDown
+                        };
+                        if widgets::icon_button(ui, chevron, text(lang, "Профили")).clicked()
+                        {
+                            *action = Some(UiAction::ToggleExpand(expand_key.to_string()));
+                        }
+                        ui.add_space(2.0);
+                    }
                     let (label, tone) = Self::status(browser, lang);
                     widgets::badge(ui, label, tone);
                     ui.add_space(10.0);
                 });
             });
         });
-        response.clicked()
+        if action.is_none() && response.clicked() {
+            *action = Some(UiAction::Confirm(idx));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sub_row(
+        ui: &mut egui::Ui,
+        p: &Palette,
+        idx: usize,
+        selected: bool,
+        lang: Lang,
+        scroll_into_view: bool,
+        action: &mut Option<UiAction>,
+        indent: f32,
+        name: &str,
+        mono_right: &str,
+        default_badge: bool,
+        icon: Option<&egui::TextureHandle>,
+        has_expand: bool,
+        expanded: bool,
+        expand_key: &str,
+    ) {
+        let response = widgets::list_row(
+            ui,
+            ui.make_persistent_id(("switcheroo-profile-row", idx)),
+            selected,
+            40.0,
+            name,
+        );
+        if selected && scroll_into_view {
+            response.scroll_to_me(Some(Align::Center));
+        }
+        let response = response.on_hover_cursor(CursorIcon::PointingHand);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(response.rect), |ui| {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(12.0 + indent);
+                match icon {
+                    Some(handle) => {
+                        ui.add(egui::Image::new(handle).fit_to_exact_size(Vec2::splat(24.0)));
+                    }
+                    None => {
+                        widgets::item_mark(ui, None, Icon::Window, 24.0);
+                    }
+                }
+                ui.add_space(8.0);
+                let name_label = if selected {
+                    RichText::new(truncate(name, 28)).font(anvil_ui::semibold(14.0))
+                } else {
+                    RichText::new(truncate(name, 28)).size(14.0)
+                };
+                ui.label(name_label.color(p.text))
+                    .on_hover_text(name.to_string());
+                if default_badge {
+                    widgets::badge(ui, text(lang, "Основной"), Tone::Accent);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if has_expand {
+                        let chevron = if expanded {
+                            Icon::ChevronUp
+                        } else {
+                            Icon::ArrowDown
+                        };
+                        if widgets::icon_button(ui, chevron, text(lang, "Профили")).clicked()
+                        {
+                            *action = Some(UiAction::ToggleExpand(expand_key.to_string()));
+                        }
+                        ui.add_space(2.0);
+                    }
+                    if !mono_right.is_empty() {
+                        widgets::mono(ui, &truncate(mono_right, 24), None)
+                            .on_hover_text(mono_right.to_string());
+                        ui.add_space(10.0);
+                    }
+                });
+            });
+        });
+        if action.is_none() && response.clicked() {
+            *action = Some(UiAction::Confirm(idx));
+        }
     }
 }
 
@@ -650,22 +895,135 @@ impl eframe::App for PickerApp {
                         .max_height(show_height)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            for ((idx, browser), icon) in
-                                self.browsers.iter().enumerate().zip(row_icons.iter())
-                            {
-                                if Self::browser_row(
-                                    ui,
-                                    &p,
-                                    PickerRow {
-                                        browser,
-                                        icon: icon.as_ref(),
-                                    },
-                                    idx,
-                                    idx == self.selected,
-                                    lang,
-                                    self.pending_scroll,
-                                ) {
-                                    action = Some(UiAction::Confirm(idx));
+                            for (idx, choice) in self.choices.iter().enumerate() {
+                                let browser = &self.browsers[choice.browser];
+                                let norm = crate::browsers::normalize_exe(&browser.exe);
+                                let disc = self.discovered.get(&norm);
+                                let prefs = self.config.profiles_for(&norm);
+                                let icon = row_icons[choice.browser].as_ref();
+                                match choice.kind {
+                                    crate::profiles::ChoiceKind::Browser => {
+                                        let visible_containers_single = disc
+                                            .and_then(|d| {
+                                                d.single_profile.as_deref().map(|single| {
+                                                    d.containers_of(single)
+                                                        .iter()
+                                                        .filter(|c| {
+                                                            !prefs.is_none_or(|pr| {
+                                                                pr.hidden_containers.iter().any(
+                                                                    |(prof, cont)| {
+                                                                        prof == single
+                                                                            && cont == &c.id
+                                                                    },
+                                                                )
+                                                            })
+                                                        })
+                                                        .count()
+                                                })
+                                            })
+                                            .unwrap_or(0);
+                                        let has_expand = disc.is_some_and(|d| {
+                                            d.profiles.len() > 1 || visible_containers_single > 0
+                                        });
+                                        Self::browser_row(
+                                            ui,
+                                            &p,
+                                            PickerRow { browser, icon },
+                                            idx,
+                                            idx == self.selected,
+                                            lang,
+                                            self.pending_scroll,
+                                            &mut action,
+                                            has_expand,
+                                            prefs.is_some_and(|pr| pr.expanded),
+                                            &norm,
+                                        );
+                                    }
+                                    crate::profiles::ChoiceKind::Profile => {
+                                        let pid = choice.profile.as_deref().unwrap_or("");
+                                        let profile = disc.and_then(|d| d.profile_by_id(pid));
+                                        let (name, mono) = match profile {
+                                            Some(prof) => (prof.name.clone(), prof.id.clone()),
+                                            None => (pid.to_string(), String::new()),
+                                        };
+                                        let eff_id = prefs
+                                            .and_then(|pr| pr.default.clone())
+                                            .filter(|id| {
+                                                disc.is_some_and(|d| d.profile_by_id(id).is_some())
+                                            })
+                                            .or_else(|| {
+                                                disc.and_then(|d| {
+                                                    d.profiles
+                                                        .iter()
+                                                        .find(|x| x.native_default)
+                                                        .map(|x| x.id.clone())
+                                                })
+                                            })
+                                            .or_else(|| {
+                                                disc.and_then(|d| {
+                                                    d.profiles.first().map(|x| x.id.clone())
+                                                })
+                                            });
+                                        let is_default = eff_id.as_deref() == Some(pid);
+                                        let cont_count = disc.map_or(0, |d| {
+                                            d.containers_of(pid)
+                                                .iter()
+                                                .filter(|c| {
+                                                    !prefs.is_none_or(|pr| {
+                                                        pr.hidden_containers.iter().any(
+                                                            |(prof, cont)| {
+                                                                prof == pid && cont == &c.id
+                                                            },
+                                                        )
+                                                    })
+                                                })
+                                                .count()
+                                        });
+                                        Self::sub_row(
+                                            ui,
+                                            &p,
+                                            idx,
+                                            idx == self.selected,
+                                            lang,
+                                            self.pending_scroll,
+                                            &mut action,
+                                            36.0,
+                                            &name,
+                                            &mono,
+                                            is_default,
+                                            icon,
+                                            cont_count > 0,
+                                            prefs.is_some_and(|pr| {
+                                                pr.expanded_profiles.iter().any(|x| x == pid)
+                                            }),
+                                            &format!("{norm}|{pid}"),
+                                        );
+                                    }
+                                    crate::profiles::ChoiceKind::Container => {
+                                        let pid = choice.profile.as_deref().unwrap_or("");
+                                        let cid = choice.container.as_deref().unwrap_or("");
+                                        let cname = disc
+                                            .and_then(|d| d.container_by_id(pid, cid))
+                                            .map(|c| c.name.clone())
+                                            .unwrap_or_else(|| cid.to_string());
+                                        Self::sub_row(
+                                            ui,
+                                            &p,
+                                            idx,
+                                            idx == self.selected,
+                                            lang,
+                                            self.pending_scroll,
+                                            &mut action,
+                                            72.0,
+                                            &cname,
+                                            "",
+                                            false,
+                                            icon,
+                                            false,
+                                            false,
+                                            "",
+                                        );
+                                    }
                                 }
                                 ui.add_space(4.0);
                             }
@@ -745,11 +1103,32 @@ impl eframe::App for PickerApp {
         match action {
             Some(UiAction::Confirm(idx)) => self.confirm(&ctx, idx),
             Some(UiAction::Retry) => self.confirm(&ctx, self.selected),
+            Some(UiAction::ToggleExpand(key)) => {
+                if let Some((norm, pid)) = key.split_once('|') {
+                    let prefs = self.config.profiles_for_mut(norm);
+                    if prefs.expanded_profiles.iter().any(|x| x == pid) {
+                        prefs.expanded_profiles.retain(|x| x != pid);
+                    } else {
+                        prefs.expanded_profiles.push(pid.to_string());
+                    }
+                } else {
+                    let prefs = self.config.profiles_for_mut(&key);
+                    prefs.expanded = !prefs.expanded;
+                }
+                if let Err(err) = self.config.save() {
+                    eprintln!("switcheroo: could not save profile expansion: {err}");
+                }
+                self.rebuild_choices();
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+                    WIDTH,
+                    choices_height(&self.choices, self.remember_visible_flag),
+                )));
+            }
             Some(UiAction::ChooseOther) => {
                 self.error = None;
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
                     WIDTH,
-                    window_height(self.browsers.len(), self.remember_visible_flag),
+                    choices_height(&self.choices, self.remember_visible_flag),
                 )));
             }
             None => {}
@@ -771,10 +1150,20 @@ pub fn run_picker(
     selected: usize,
 ) -> ExitCode {
     let remember_row = remember_visible(&url, browsers.len());
+    let discovered: std::collections::HashMap<String, crate::profiles::Discovered> = browsers
+        .iter()
+        .map(|b| {
+            (
+                crate::browsers::normalize_exe(&b.exe),
+                crate::profiles::discover(b),
+            )
+        })
+        .collect();
+    let initial_choices = crate::profiles::build_choices(&browsers, &discovered, &config);
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo")
-            .with_inner_size([WIDTH, window_height(browsers.len(), remember_row)])
+            .with_inner_size([WIDTH, choices_height(&initial_choices, remember_row)])
             .with_min_inner_size([WIDTH, 180.0])
             .with_max_inner_size([WIDTH, 720.0])
             .with_resizable(true),
@@ -790,7 +1179,7 @@ pub fn run_picker(
         options,
         Box::new(move |cc| {
             Ok(Box::new(PickerApp::new(
-                cc, url, browsers, config, selected,
+                cc, url, browsers, config, selected, discovered,
             )))
         }),
     ) {
@@ -895,9 +1284,20 @@ mod tests {
 
     #[test]
     fn remember_row_adds_thirty_px_when_visible() {
-        assert_eq!(window_height(3, false), 276.0);
-        assert_eq!(window_height(3, true), 306.0);
-        assert_eq!(window_height(0, true), 224.0);
+        let browsers_only = |n: usize| {
+            (0..n)
+                .map(|i| crate::profiles::Choice {
+                    browser: i,
+                    kind: crate::profiles::ChoiceKind::Browser,
+                    profile: None,
+                    container: None,
+                    explicit: false,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(choices_height(&browsers_only(3), false), 276.0);
+        assert_eq!(choices_height(&browsers_only(3), true), 306.0);
+        assert_eq!(choices_height(&[], true), 224.0);
     }
 
     #[test]

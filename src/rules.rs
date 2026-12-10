@@ -9,6 +9,15 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Ссылка на профиль (и необязательный контейнер) внутри целевого браузера:
+/// идентичность профиля — папка Chromium или нормализованный путь Firefox.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileRef {
+    pub profile: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+}
+
 /// Одно правило из настроек: шаблон, целевой браузер (нормализованный exe), включённость.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
@@ -16,6 +25,9 @@ pub struct Rule {
     pub target: String,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// Выбранный профиль/контейнер целевого браузера; `None` — профиль по умолчанию браузера.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ProfileRef>,
 }
 
 fn default_enabled() -> bool {
@@ -216,6 +228,7 @@ mod tests {
             pattern: pattern.to_string(),
             target: "target".to_string(),
             enabled: true,
+            profile: None,
         }
     }
 
