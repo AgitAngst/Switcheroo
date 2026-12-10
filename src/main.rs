@@ -23,6 +23,7 @@ mod picker;
 mod profiles;
 mod registry;
 mod rules;
+mod running;
 mod settings;
 
 use std::env;

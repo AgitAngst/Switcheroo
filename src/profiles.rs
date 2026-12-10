@@ -533,6 +533,44 @@ pub fn profile_launch_args(family: Family, profile: &DiscoveredProfile) -> Vec<S
     }
 }
 
+/// Приватный флаг по exe (stem или путь Opera Launcher); таблица сверена с
+/// mortenn `WellKnownBrowsers.PrivacyArgs`: Chrome/Dev, Vivaldi и Brave —
+/// `--incognito`, Edge — `-inprivate`, Firefox/Dev и Zen — `-private-window`,
+/// Opera — `--private`. Голый Chromium из таблицы mortenn отсутствует: его флаг
+/// тот же upstream `--incognito`, что у Chrome. Неизвестный stem и свои записи
+/// (`is_custom`) флага не дают — вызывающий запускает обычно.
+pub fn privacy_launch_arg(exe: &str, is_custom: bool) -> Option<&'static str> {
+    if is_custom {
+        return None;
+    }
+    if normalize_exe(exe).contains(r"opera\launcher.exe") {
+        return Some("--private");
+    }
+    match exe_stem(exe).as_str() {
+        "chrome" | "chromium" | "brave" | "vivaldi" => Some("--incognito"),
+        "msedge" => Some("-inprivate"),
+        "firefox" | "zen" => Some("-private-window"),
+        "opera" => Some("--private"),
+        _ => None,
+    }
+}
+
+/// Как [`resolve_choice`], но при приватном запуске приватный флаг идёт после
+/// аргументов профиля и перед URL (порядок mortenn `LaunchArguments.Build`).
+pub fn resolve_choice_privacy(
+    choice: &Choice,
+    disc: &Discovered,
+    exe: &str,
+    is_custom: bool,
+    privacy: bool,
+) -> ResolvedLaunch {
+    let mut resolved = resolve_choice(choice, disc);
+    if privacy && let Some(arg) = privacy_launch_arg(exe, is_custom) {
+        resolved.args.push(arg.to_string());
+    }
+    resolved
+}
+
 /// Эффективный профиль по умолчанию: конфиг-default бьёт нативный, нативный — первый.
 pub fn effective_default_profile<'a>(
     disc: &'a Discovered,
@@ -1057,6 +1095,67 @@ mod tests {
                 .profile,
             "Profile 1"
         );
+    }
+
+    #[test]
+    fn privacy_args_table_per_family_and_fallbacks() {
+        // Таблица mortenn WellKnownBrowsers (PrivacyArgs), по stem exe.
+        for exe in [
+            r"C:\X\chrome.exe",
+            r"C:\X\CHROME.EXE",
+            r"C:\X\chromium.exe",
+            r"C:\X\brave.exe",
+            r"C:\BraveSoftware\Brave-Browser-Beta\Application\brave.exe",
+            r"C:\X\vivaldi.exe",
+        ] {
+            assert_eq!(privacy_launch_arg(exe, false), Some("--incognito"), "{exe}");
+        }
+        assert_eq!(
+            privacy_launch_arg(r"C:\X\msedge.exe", false),
+            Some("-inprivate")
+        );
+        for exe in [r"C:\X\firefox.exe", r"C:\X\zen.exe"] {
+            assert_eq!(
+                privacy_launch_arg(exe, false),
+                Some("-private-window"),
+                "{exe}"
+            );
+        }
+        assert_eq!(
+            privacy_launch_arg(r"C:\X\opera.exe", false),
+            Some("--private")
+        );
+        assert_eq!(
+            privacy_launch_arg(r"C:\Users\X\AppData\Local\Opera\opera\Launcher.exe", false),
+            Some("--private")
+        );
+        // Неизвестные и свои записи: приватного флага нет (обычный запуск).
+        assert_eq!(privacy_launch_arg(r"C:\X\arc.exe", false), None);
+        assert_eq!(privacy_launch_arg(r"C:\X\chrome.exe", true), None);
+        assert_eq!(privacy_launch_arg("", false), None);
+    }
+
+    #[test]
+    fn privacy_composes_after_profile_args() {
+        let mut disc = disc_chromium();
+        disc.family = Some(Family::Chromium);
+        let choice = Choice {
+            browser: 0,
+            kind: ChoiceKind::Profile,
+            profile: Some("Profile 1".to_string()),
+            container: None,
+            explicit: true,
+        };
+        let resolved = resolve_choice_privacy(&choice, &disc, r"C:\X\chrome.exe", false, true);
+        assert_eq!(
+            resolved.args,
+            ["--profile-directory=Profile 1", "--incognito"]
+        );
+        // Без приватности и у своих записей — только профильный аргумент.
+        let plain = resolve_choice_privacy(&choice, &disc, r"C:\X\chrome.exe", false, false);
+        assert_eq!(plain.args, ["--profile-directory=Profile 1"]);
+        let custom = resolve_choice_privacy(&choice, &disc, r"C:\X\chrome.exe", true, true);
+        assert_eq!(custom.args, ["--profile-directory=Profile 1"]);
     }
 
     #[test]
