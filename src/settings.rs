@@ -218,6 +218,8 @@ pub struct SettingsApp {
     /// Последняя виденная высота окна (для сохранения в on_exit).
     last_height: f32,
     icons: crate::exe_icons::IconCache,
+    /// Текстура точной дельты программы для About; внешний `None` — ещё не грузили.
+    program_icon: Option<Option<egui::TextureHandle>>,
 }
 
 impl SettingsApp {
@@ -248,6 +250,7 @@ impl SettingsApp {
             close_after_test: false,
             last_height,
             icons: crate::exe_icons::IconCache::default(),
+            program_icon: None,
         }
     }
 
@@ -275,6 +278,7 @@ impl SettingsApp {
             close_after_test: false,
             last_height: HEIGHT,
             icons: crate::exe_icons::IconCache::default(),
+            program_icon: None,
         }
     }
 
@@ -521,6 +525,9 @@ impl SettingsApp {
                         choice: 0,
                         editing: None,
                     });
+                }
+                3 => {
+                    self.about_open = true;
                 }
                 _ => {}
             }
@@ -1120,6 +1127,20 @@ impl SettingsApp {
         if !self.about_open {
             return;
         }
+        if self.program_icon.is_none() {
+            self.program_icon = Some(crate::picker::window_icon_data().map(|data| {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [data.width as usize, data.height as usize],
+                    &data.rgba,
+                );
+                ctx.load_texture(
+                    "switcheroo-program-icon",
+                    image,
+                    egui::TextureOptions::default(),
+                )
+            }));
+        }
+        let program_icon = self.program_icon.as_ref().and_then(|o| o.as_ref());
         let mut open = true;
         let modal = Modal::new(egui::Id::new("switcheroo-about"))
             .frame(modal_frame(ctx))
@@ -1132,7 +1153,14 @@ impl SettingsApp {
                 ui.set_width(DIALOG_CONTENT_W);
                 ui.vertical_centered(|ui| {
                     ui.add_space(8.0);
-                    anvil_ui::chrome::app_mark(ui, Icon::Window, 56.0);
+                    match program_icon {
+                        Some(handle) => {
+                            ui.add(egui::Image::new(handle).fit_to_exact_size(Vec2::splat(56.0)));
+                        }
+                        None => {
+                            anvil_ui::chrome::app_mark(ui, Icon::Window, 56.0);
+                        }
+                    }
                     ui.add_space(10.0);
                     ui.label(
                         RichText::new("Switcheroo")

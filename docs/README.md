@@ -128,7 +128,7 @@ exe браузера правила отсутствует на диске). З�
 | `switcheroo --settings` | Окно настроек (браузеры, правила, оформление) |
 | `switcheroo` (без ссылки) | То же окно настроек |
 | `switcheroo --list-browsers` | Список найденных браузеров без окна: имя, exe, шаблон аргументов, признаки `default`/`available`/`missing` |
-| `switcheroo --screenshot <файл|папка> [--theme light\|dark] [--lang ru\|en] [--scene list\|empty\|error\|settings] [--tab browsers\|rules\|program] [--dialog editor\|rule]` | Снимки окон на выдуманных данных (для проверки вида; папка — все четыре сочетания темы и языка; сцена `settings` — окно настроек начальной вкладкой `--tab`, по умолчанию `browsers`; `--dialog` открывает поверх редактор браузера или правила) |
+| `switcheroo --screenshot <файл|папка> [--theme light\|dark] [--lang ru\|en] [--scene list\|empty\|error\|settings] [--tab browsers\|rules\|program] [--dialog editor\|rule\|about]` | Снимки окон на выдуманных данных (для проверки вида; папка — все четыре сочетания темы и языка; сцена `settings` — окно настроек начальной вкладкой `--tab`, по умолчанию `browsers`; `--dialog` открывает поверх редактор браузера, правила или «О программе») |
 
 ## Ограничения
 
