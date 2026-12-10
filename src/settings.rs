@@ -1425,10 +1425,8 @@ impl SettingsApp {
                     .iter()
                     .any(|(prof, cid)| prof == profile_id && cid == &cont.id)
             });
+            // Плоская строка без карточки: ребёнок строки профиля выше.
             egui::Frame::new()
-                .fill(p.card)
-                .stroke(Stroke::new(1.0, p.border))
-                .corner_radius(anvil_ui::theme::radius::CARD)
                 .inner_margin(Margin {
                     left: indent as i8,
                     right: 10,
@@ -1629,10 +1627,8 @@ impl SettingsApp {
                 for prof in disc.profiles.clone() {
                     let prof_hidden = prefs.is_some_and(|pr| pr.hidden.contains(&prof.id));
                     let is_default = eff_default_id.as_deref() == Some(prof.id.as_str());
+                    // Плоская строка без карточки: ребёнок строки браузера выше.
                     egui::Frame::new()
-                        .fill(p.card)
-                        .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(anvil_ui::theme::radius::CARD)
                         .inner_margin(Margin {
                             left: 46,
                             right: 10,
@@ -1696,10 +1692,8 @@ impl SettingsApp {
                         .first()
                         .map(|pr| pr.name.clone())
                         .unwrap_or_else(|| single.clone());
+                    // Плоская строка без карточки: ребёнок строки браузера выше.
                     egui::Frame::new()
-                        .fill(p.card)
-                        .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(anvil_ui::theme::radius::CARD)
                         .inner_margin(Margin {
                             left: 46,
                             right: 10,
