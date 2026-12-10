@@ -1,11 +1,11 @@
-//! Окно выбора браузера (eframe + anvil-ui, акцент BLUE).
+//! Окно выбора браузера (eframe + anvil-ui, акцент MAGENTA).
 //!
 //! Экран один: заголовок-ссылка, список браузеров, подсказка внизу. Главное
 //! действие — щелчок по строке или Enter; Esc и закрытие окна — отмена без
 //! открытия. Тема и язык — из настроек (системные, пока не сохранены); для снимков есть `--screenshot` со
 //! сценами на выдуманных браузерах (см. `Shots::from_args`).
 
-<use crate::browsers::{Browser, current_env};
+use crate::browsers::{Browser, current_env};
 use anvil_ui::{Icon, Lang, Palette, ThemeChoice, Tone, widgets};
 use eframe::egui::{
     self, Align, CornerRadius, CursorIcon, Key, Layout, Margin, Rect, RichText, Sense, Vec2,
