@@ -21,17 +21,24 @@ pub enum ThemeCfg {
     System,
     Light,
     Dark,
+    /// Высокий контраст: палитра из системных цветов Windows (см. accent.rs).
+    #[serde(rename = "high-contrast-system")]
+    HighContrastSystem,
 }
 
 impl ThemeCfg {
     pub fn to_kit(self) -> anvil_ui::ThemeChoice {
         match self {
-            ThemeCfg::System => anvil_ui::ThemeChoice::System,
+            // Для HC базой служит системная тема; цвета целиком даёт override.
+            ThemeCfg::System | ThemeCfg::HighContrastSystem => anvil_ui::ThemeChoice::System,
             ThemeCfg::Light => anvil_ui::ThemeChoice::Light,
             ThemeCfg::Dark => anvil_ui::ThemeChoice::Dark,
         }
     }
 
+    /// Обратно из выбора кита. HC сюда не отображается (у ThemeChoice его
+    /// нет): вызывающие с HC-выбором обязаны сохранять свой вариант сами
+    /// (см. settings program_tab).
     pub fn from_kit(choice: anvil_ui::ThemeChoice) -> Self {
         match choice {
             anvil_ui::ThemeChoice::System => ThemeCfg::System,
@@ -130,6 +137,10 @@ pub struct Settings {
     /// Последняя высота окна настроек; `None` — ещё не менялась (420).
     #[serde(default)]
     pub window_height: Option<f32>,
+    /// Масштаб текста интерфейса, проценты (100/125/150); прочие значения
+    /// при загрузке приводятся к 100 геттером `font_scale_pct`.
+    #[serde(default)]
+    pub font_scale: u8,
     #[serde(default)]
     pub custom: Vec<CustomEntry>,
     #[serde(default)]
@@ -167,6 +178,7 @@ impl Default for Settings {
             hidden: Vec::new(),
             removed: Vec::new(),
             window_height: None,
+            font_scale: 100,
             custom: Vec::new(),
             rules: Vec::new(),
             profiles: Vec::new(),
@@ -385,6 +397,15 @@ impl Settings {
 
     pub fn set_window_height(&mut self, height: f32) {
         self.window_height = Some(height.clamp(WINDOW_MIN_HEIGHT, WINDOW_MAX_HEIGHT));
+    }
+
+    /// Масштаб текста для показа: только 100/125/150, остальное — 100.
+    pub fn font_scale_pct(&self) -> u8 {
+        match self.font_scale {
+            125 => 125,
+            150 => 150,
+            _ => 100,
+        }
     }
 
     pub fn is_removed(&self, normalized_exe: &str) -> bool {
@@ -1194,5 +1215,30 @@ mod tests {
         assert_eq!(backup_stamp(0), "19700101-000000");
         assert_eq!(backup_stamp(1_735_689_600), "20250101-000000");
         assert_eq!(backup_stamp(1_735_689_600 + 3661), "20250101-010101");
+    }
+
+    #[test]
+    fn font_scale_clamped_to_offered_values() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.font_scale_pct(), 100);
+        settings.font_scale = 125;
+        assert_eq!(settings.font_scale_pct(), 125);
+        settings.font_scale = 150;
+        assert_eq!(settings.font_scale_pct(), 150);
+        settings.font_scale = 133;
+        assert_eq!(settings.font_scale_pct(), 100);
+    }
+
+    #[test]
+    fn old_json_without_new_fields_loads_defaults() {
+        // Старый файл: только theme/language эпохи до HC и масштаба.
+        let loaded: Settings =
+            serde_json::from_str(r#"{"theme":"system","language":"ru"}"#).expect("old json");
+        assert_eq!(loaded.theme, ThemeCfg::System);
+        assert_eq!(loaded.font_scale_pct(), 100);
+        let hc: Settings =
+            serde_json::from_str(r#"{"theme":"high-contrast-system"}"#).expect("hc json");
+        assert_eq!(hc.theme, ThemeCfg::HighContrastSystem);
+        assert_eq!(hc.theme.to_kit(), anvil_ui::ThemeChoice::System);
     }
 }
