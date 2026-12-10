@@ -108,14 +108,14 @@ fn extract_raw(exe: &str) -> Option<(Vec<u8>, u32, u32)> {
                         } else {
                             // GDI отдаёт BGRA; старые значки приходят с нулевой альфой — чиним в непрозрачную.
                             let mut any_alpha = false;
-                            for px in pixels.chunks_exact_mut(4) {
+                            for px in pixels.chunks_mut(4) {
                                 px.swap(0, 2);
                                 if px[3] != 0 {
                                     any_alpha = true;
                                 }
                             }
                             if !any_alpha {
-                                for px in pixels.chunks_exact_mut(4) {
+                                for px in pixels.chunks_mut(4) {
                                     px[3] = 255;
                                 }
                             }
@@ -163,7 +163,7 @@ impl IconCache {
         }
         let texture = extract_icon_rgba(exe).map(|rgba| {
             let pixels: Vec<egui::Color32> = rgba
-                .chunks_exact(4)
+                .chunks(4)
                 .map(|px| egui::Color32::from_rgba_unmultiplied(px[0], px[1], px[2], px[3]))
                 .collect();
             let image = egui::ColorImage::new([32, 32], pixels);
@@ -200,7 +200,7 @@ mod tests {
         let rgba = extract_icon_rgba(&exe).expect("explorer.exe должен иметь значок");
         assert_eq!(rgba.len(), 32 * 32 * 4);
         assert!(
-            rgba.chunks_exact(4).any(|px| px[3] == 255),
+            rgba.chunks(4).any(|px| px[3] == 255),
             "хотя бы часть пикселей непрозрачна"
         );
     }

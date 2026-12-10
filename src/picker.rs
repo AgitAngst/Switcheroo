@@ -255,6 +255,12 @@ struct PickerApp {
     icons: crate::exe_icons::IconCache,
 }
 
+/// Одна строка списка выбора: браузер и его извлечённый значок (если есть).
+struct PickerRow<'a> {
+    browser: &'a Browser,
+    icon: Option<&'a egui::TextureHandle>,
+}
+
 enum UiAction {
     Confirm(usize),
     Retry,
@@ -459,13 +465,14 @@ impl PickerApp {
     fn browser_row(
         ui: &mut egui::Ui,
         p: &Palette,
-        browser: &Browser,
+        row: PickerRow<'_>,
         idx: usize,
         selected: bool,
         lang: Lang,
         scroll_into_view: bool,
-        icon: Option<&egui::TextureHandle>,
     ) -> bool {
+        let browser = row.browser;
+        let icon = row.icon;
         // Фон строки — widgets::list_row набора: выбранная — raised с полоской акцента
         // 3x28 у левого края, под курсором — hover. Колонки рисуем в response.rect ниже.
         let response = widgets::list_row(
@@ -579,12 +586,14 @@ impl eframe::App for PickerApp {
                                 if Self::browser_row(
                                     ui,
                                     &p,
-                                    browser,
+                                    PickerRow {
+                                        browser,
+                                        icon: icon.as_ref(),
+                                    },
                                     idx,
                                     idx == self.selected,
                                     lang,
                                     self.pending_scroll,
-                                    icon.as_ref(),
                                 ) {
                                     action = Some(UiAction::Confirm(idx));
                                 }
