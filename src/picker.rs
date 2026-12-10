@@ -647,7 +647,7 @@ impl PickerApp {
         preselect: Option<crate::profiles::Choice>,
     ) -> PickerApp {
         let lang = config.language.to_kit();
-        crate::accent::install(&cc.egui_ctx, config.theme.to_kit());
+        crate::accent::install_with_appearance(&cc.egui_ctx, config.theme, config.font_scale_pct());
         anvil_ui::lang::set_language(&cc.egui_ctx, lang);
         let remember_visible_flag = remember_visible(&url, browsers.len());
         let (expanded_browsers, expanded_profiles) =

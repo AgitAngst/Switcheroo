@@ -43,6 +43,175 @@ pub(crate) fn install(ctx: &eframe::egui::Context, choice: ThemeChoice) {
     anvil_ui::install(ctx, MAGENTA, choice);
 }
 
+/// Цвета системы для высококонтрастной темы (образец Kamerton:
+/// `contrast.rs` — те же шесть цветов GetSysColor, RGB).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SysColors {
+    /// Системный HC сейчас включён (SPI_GETHIGHCONTRAST).
+    pub active: bool,
+    pub window: (u8, u8, u8),
+    pub window_text: (u8, u8, u8),
+    /// Серый текст (`COLOR_GRAYTEXT`): недоступное.
+    pub gray_text: (u8, u8, u8),
+    pub highlight: (u8, u8, u8),
+    pub highlight_text: (u8, u8, u8),
+    /// Ссылка (`COLOR_HOTLIGHT`).
+    pub hotlight: (u8, u8, u8),
+}
+
+fn rel_luminance(c: (u8, u8, u8)) -> f64 {
+    let lin = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2)
+}
+
+fn col(c: (u8, u8, u8)) -> Color32 {
+    Color32::from_rgb(c.0, c.1, c.2)
+}
+
+fn mix(a: (u8, u8, u8), b: (u8, u8, u8), t: f64) -> (u8, u8, u8) {
+    let m = |x: u8, y: u8| (f64::from(x) + (f64::from(y) - f64::from(x)) * t).round() as u8;
+    (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+}
+
+/// Палитра высококонтрастной темы из системных цветов (чистая функция,
+/// конструкция Kamerton `Sys::palette`): одна заливка окна, рамки и текст —
+/// цветом текста, выбранное — выделением, ссылка — hotlight; состояния
+/// (успех/предупреждение/ошибка) цветом не различаются — только значком.
+/// Основа тёмная при яркости окна < 0.18.
+pub(crate) fn hc_palette(sys: &SysColors) -> anvil_ui::Palette {
+    let window = col(sys.window);
+    let text = col(sys.window_text);
+    let hover = col(mix(sys.window, sys.window_text, 0.25));
+    anvil_ui::Palette {
+        dark: rel_luminance(sys.window) < 0.18,
+        bg: window,
+        surface: window,
+        card: window,
+        raised: window,
+        hover,
+        border: text,
+        border_strong: text,
+        field: window,
+        popup: window,
+        popup_hover: hover,
+        text,
+        weak: text,
+        faint: col(sys.gray_text),
+        accent: col(sys.highlight),
+        on_accent: col(sys.highlight_text),
+        accent_text: col(sys.hotlight),
+        success: text,
+        warning: text,
+        danger: text,
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn system_colors() -> SysColors {
+    use windows_sys::Win32::Graphics::Gdi::{
+        COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_WINDOW,
+        COLOR_WINDOWTEXT, GetSysColor,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
+    // `HIGHCONTRASTW` из Win32 (его модуль в windows-sys — отдельная
+    // функция сборки, а нужны два поля) — как в Kamerton `contrast.rs`.
+    #[repr(C)]
+    struct HighContrast {
+        size: u32,
+        flags: u32,
+        scheme: *mut u16,
+    }
+    const HCF_HIGHCONTRASTACTIVE: u32 = 0x1;
+    let mut active = false;
+    unsafe {
+        let mut hc = HighContrast {
+            size: std::mem::size_of::<HighContrast>() as u32,
+            flags: 0,
+            scheme: std::ptr::null_mut(),
+        };
+        if SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            std::mem::size_of::<HighContrast>() as u32,
+            &mut hc as *mut HighContrast as *mut std::ffi::c_void,
+            0,
+        ) != 0
+        {
+            active = hc.flags & HCF_HIGHCONTRASTACTIVE != 0;
+        }
+    }
+    let get = |index: i32| {
+        let v = unsafe { GetSysColor(index) };
+        (
+            (v & 0xFF) as u8,
+            ((v >> 8) & 0xFF) as u8,
+            ((v >> 16) & 0xFF) as u8,
+        )
+    };
+    SysColors {
+        active,
+        window: get(COLOR_WINDOW),
+        window_text: get(COLOR_WINDOWTEXT),
+        gray_text: get(COLOR_GRAYTEXT),
+        highlight: get(COLOR_HIGHLIGHT),
+        highlight_text: get(COLOR_HIGHLIGHTTEXT),
+        hotlight: get(COLOR_HOTLIGHT),
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn system_colors() -> SysColors {
+    SysColors {
+        active: false,
+        window: (255, 255, 255),
+        window_text: (0, 0, 0),
+        gray_text: (128, 128, 128),
+        highlight: (0, 0, 255),
+        highlight_text: (255, 255, 255),
+        hotlight: (0, 0, 255),
+    }
+}
+
+fn apply_hc_override(ctx: &eframe::egui::Context) {
+    let sys = system_colors();
+    // Выбор пользователя: палитра из системных цветов и без включённого
+    // OS-HC; флаг active здесь не гейтит, а только фиксирует факт.
+    let _ = sys.active;
+    anvil_ui::theme::set_palette_override(ctx, Some(hc_palette(&sys)));
+}
+
+/// Сменить тему с учётом HC: выбор темы кита + override при HC, снятие
+/// override при любом другом выборе (MAGENTA снова из сохранённого акцента).
+pub(crate) fn apply_theme(ctx: &eframe::egui::Context, theme: crate::config::ThemeCfg) {
+    anvil_ui::theme::choose(ctx, theme.to_kit());
+    if theme == crate::config::ThemeCfg::HighContrastSystem {
+        apply_hc_override(ctx);
+    } else {
+        anvil_ui::theme::set_palette_override(ctx, None);
+    }
+}
+
+/// Полная установка окна: MAGENTA-акцент, тема из настроек (HC — override
+/// после install), масштаб текста. Снимковые запуски сюда не ходят
+/// (остаются на голом `install` и масштабе 1.0).
+pub(crate) fn install_with_appearance(
+    ctx: &eframe::egui::Context,
+    theme: crate::config::ThemeCfg,
+    font_scale_pct: u8,
+) {
+    install(ctx, theme.to_kit());
+    if theme == crate::config::ThemeCfg::HighContrastSystem {
+        apply_hc_override(ctx);
+    }
+    ctx.set_zoom_factor(f32::from(font_scale_pct) / 100.0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,6 +262,83 @@ mod tests {
                 assert!(
                     ratio >= 4.5,
                     "MAGENTA {theme}: {what} — {ratio:.2}:1 < 4.5:1"
+                );
+            }
+        }
+    }
+
+    fn hc_fixture_dark() -> SysColors {
+        // Образец Kamerton `sample("black")` (не точные цвета темы Windows).
+        SysColors {
+            active: true,
+            window: (0, 0, 0),
+            window_text: (255, 255, 255),
+            gray_text: (63, 242, 63),
+            highlight: (26, 235, 255),
+            highlight_text: (0, 0, 0),
+            hotlight: (255, 255, 0),
+        }
+    }
+
+    fn hc_fixture_light() -> SysColors {
+        // Образец Kamerton `sample("white")`.
+        SysColors {
+            active: true,
+            window: (255, 255, 255),
+            window_text: (0, 0, 0),
+            gray_text: (96, 0, 0),
+            highlight: (55, 0, 110),
+            highlight_text: (255, 255, 255),
+            hotlight: (0, 0, 159),
+        }
+    }
+
+    #[test]
+    fn hc_palette_maps_system_colours_and_switches_base() {
+        let p = hc_palette(&hc_fixture_dark());
+        assert!(p.dark);
+        assert_eq!(p.bg, rgb(0x000000));
+        assert_eq!(p.card, p.bg);
+        assert_eq!(p.surface, p.bg);
+        assert_eq!(p.text, rgb(0xFFFFFF));
+        assert_eq!(p.accent, rgb(0x1AEBFF));
+        assert_eq!(p.on_accent, rgb(0x000000));
+        assert_eq!(p.accent_text, rgb(0xFFFF00));
+        assert_eq!(p.border, rgb(0xFFFFFF));
+        assert_eq!(p.border_strong, p.text);
+        assert_eq!(p.weak, p.text);
+        assert_eq!(p.faint, rgb(0x3FF23F));
+        assert_eq!(p.danger, p.text);
+
+        let p = hc_palette(&hc_fixture_light());
+        assert!(!p.dark);
+        assert_eq!(p.bg, rgb(0xFFFFFF));
+        assert_eq!(p.card, p.bg);
+        assert_eq!(p.surface, p.bg);
+        assert_eq!(p.accent, rgb(0x37006E));
+        assert_eq!(p.on_accent, rgb(0xFFFFFF));
+        assert_eq!(p.accent_text, rgb(0x00009F));
+    }
+
+    /// Ключевые пары HC-палитры на обеих фикстурах. Вторичный текст
+    /// (GRAYTEXT — отключённые элементы) — документированное исключение,
+    /// как faint у кита: здесь не проверяем.
+    #[test]
+    fn hc_palette_contrast_pairs_pass() {
+        for sys in [hc_fixture_dark(), hc_fixture_light()] {
+            let p = hc_palette(&sys);
+            for (what, fg, bg) in [
+                ("text on bg", p.text, p.bg),
+                ("text on card", p.text, p.card),
+                ("text on hover", p.text, p.hover),
+                ("accent_text on card", p.accent_text, p.card),
+                ("on_accent on accent", p.on_accent, p.accent),
+            ] {
+                let ratio = contrast(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "HC dark={}: {what} — {ratio:.2}:1 < 4.5:1",
+                    p.dark
                 );
             }
         }

@@ -137,6 +137,8 @@ const STRINGS: &[(&str, &str)] = &[
     ("Настройки импортированы", "Settings imported"),
     ("Настройки сброшены", "Settings reset"),
     ("Резервных копий нет", "No backups"),
+    ("Высокий контраст", "High contrast"),
+    ("Размер текста", "Font size"),
 ];
 
 fn text(lang: Lang, key: &str) -> &str {
@@ -312,7 +314,7 @@ impl SettingsApp {
     ) -> SettingsApp {
         let lang = config.language.to_kit();
         let last_height = config.settings_window_height();
-        crate::accent::install(&cc.egui_ctx, config.theme.to_kit());
+        crate::accent::install_with_appearance(&cc.egui_ctx, config.theme, config.font_scale_pct());
         anvil_ui::lang::set_language(&cc.egui_ctx, lang);
         let rows = Self::build_rows(crate::registry::discover(), &config);
         let discovered: std::collections::HashMap<String, crate::profiles::Discovered> = rows
@@ -2507,7 +2509,7 @@ impl SettingsApp {
         // допустимый способ сказать об обновлении — баннер в начале основной
         // области). «Пропустить» пишет `skip_version` в CommonSettings кита;
         // возвращённый `true` — повод сохранить настройки.
-        let mut dirty = anvil_update::ui::banner(ui, &self.updater, &mut common);
+        let dirty = anvil_update::ui::banner(ui, &self.updater, &mut common);
         // Тихая строка исхода проверки: ошибка сети/API видна только здесь,
         // одной строкой под баннером; модалок и тостов нет.
         if let Some(line) =
@@ -2516,14 +2518,109 @@ impl SettingsApp {
             widgets::note(ui, &line);
             ui.add_space(6.0);
         }
-        // «Оформление» + «Обновления» целиком из кита: возвращает `true` при
-        // изменении (тему и язык кит применяет сам).
-        if anvil_ui::chrome::common_settings(ui, &mut common) {
-            dirty = true;
-        }
-        if dirty {
+        // «Оформление» программы своим разделом, а не `chrome::common_settings`
+        // целиком: у кита тема — только ThemeChoice без нашего
+        // HighContrastSystem, а свою тему с четвёртым сегментом и масштабом
+        // шрифта кит не умеет. Секция «Обновления» ниже повторяет китовую.
+        widgets::section_label(ui, anvil_ui::lang::tr(&ctx, "Оформление"));
+        ui.add_space(2.0);
+        let mut theme_cfg = self.config.theme;
+        let mut kit_lang = self.config.language;
+        let mut font_scale = self.config.font_scale_pct();
+        let mut appearance_changed = false;
+        anvil_ui::chrome::setting_row(ui, anvil_ui::lang::tr(&ctx, "Тема"), |ui| {
+            let resp = widgets::segmented(
+                ui,
+                &mut theme_cfg,
+                &[
+                    (
+                        crate::config::ThemeCfg::System,
+                        None,
+                        anvil_ui::lang::tr(&ctx, "Система"),
+                    ),
+                    (
+                        crate::config::ThemeCfg::Light,
+                        None,
+                        anvil_ui::lang::tr(&ctx, "Светлая"),
+                    ),
+                    (
+                        crate::config::ThemeCfg::Dark,
+                        None,
+                        anvil_ui::lang::tr(&ctx, "Тёмная"),
+                    ),
+                    (
+                        crate::config::ThemeCfg::HighContrastSystem,
+                        None,
+                        text(lang, "Высокий контраст"),
+                    ),
+                ],
+            );
+            appearance_changed = appearance_changed || resp.changed();
+        });
+        anvil_ui::chrome::setting_row(ui, anvil_ui::lang::tr(&ctx, "Язык"), |ui| {
+            let resp = widgets::segmented(
+                ui,
+                &mut kit_lang,
+                &[
+                    (LangCfg::Ru, None, "Русский"),
+                    (LangCfg::En, None, "English"),
+                ],
+            );
+            appearance_changed = appearance_changed || resp.changed();
+        });
+        anvil_ui::chrome::setting_row(ui, text(lang, "Размер текста"), |ui| {
+            let resp = widgets::segmented(
+                ui,
+                &mut font_scale,
+                &[
+                    (100_u8, None, "100%"),
+                    (125, None, "125%"),
+                    (150, None, "150%"),
+                ],
+            );
+            appearance_changed = appearance_changed || resp.changed();
+        });
+        // «Обновления» — как в `chrome::common_settings` кита.
+        ui.add_space(10.0);
+        widgets::section_label(ui, anvil_ui::lang::tr(&ctx, "Обновления"));
+        ui.add_space(2.0);
+        let updates_before = (common.check_updates, common.prerelease);
+        widgets::switch(
+            ui,
+            &mut common.check_updates,
+            anvil_ui::lang::tr(&ctx, "Проверять при запуске"),
+        );
+        ui.add_enabled_ui(common.check_updates, |ui| {
+            widgets::switch(
+                ui,
+                &mut common.prerelease,
+                anvil_ui::lang::tr(&ctx, "Предлагать пред-выпуски"),
+            );
+        });
+        widgets::note(
+            ui,
+            anvil_ui::lang::tr(
+                &ctx,
+                "Программа сама узнаёт о новых версиях на GitHub. Больше ничего наружу не отправляет.",
+            ),
+        );
+        let updates_changed = (common.check_updates, common.prerelease) != updates_before;
+        if dirty || appearance_changed || updates_changed {
+            let theme_before = self.config.theme;
             crate::updates::apply_common_settings(&mut self.config, &common);
-            self.lang = self.config.language.to_kit();
+            if appearance_changed {
+                self.config.theme = theme_cfg;
+                crate::accent::apply_theme(&ctx, theme_cfg);
+                self.config.font_scale = font_scale;
+                ctx.set_zoom_factor(f32::from(font_scale) / 100.0);
+                self.config.language = kit_lang;
+                self.lang = kit_lang.to_kit();
+                anvil_ui::lang::set_language(&ctx, self.lang);
+            } else if theme_before == crate::config::ThemeCfg::HighContrastSystem {
+                // apply_common_settings вернул тему из кита (System):
+                // выбор HC и override в контексте не трогаем.
+                self.config.theme = crate::config::ThemeCfg::HighContrastSystem;
+            }
             self.save();
         }
         ui.add_space(18.0);
