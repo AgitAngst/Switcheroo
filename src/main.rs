@@ -17,6 +17,7 @@
 
 mod browsers;
 mod config;
+mod exe_icons;
 mod picker;
 mod registry;
 mod rules;

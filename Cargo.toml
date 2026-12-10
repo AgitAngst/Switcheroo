@@ -20,6 +20,12 @@ serde_json = "1"
 [target.'cfg(windows)'.dependencies]
 # Чтение реестра браузеров и регистрация обработчика http/https (HKCU).
 winreg = "0.52"
+# Настоящие значки браузеров из exe (SHGetFileInfo + GDI): разрешено владельцем 10.12.2026.
+windows-sys = { version = "0.61", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.dev]
 debug = "line-tables-only"
