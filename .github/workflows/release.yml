@@ -1,0 +1,109 @@
+# Черновик выпуска Switcheroo (подготовлен 10.12.2026, ещё ни разу не запускался).
+#
+# Запуск только по кнопке (workflow_dispatch) и по тегу выпуска v* — правило
+# владельца о бережном CI: без push в ветку main и без pull_request.
+# Один Windows job: продукт — windows exe; Ubuntu-проверка здесь не нужна
+# (Linux-совместимость ядра гоняет локальный checks.py, шаг zig).
+#
+# Имя архива — строго по соглашению семьи Anvil (docs/RELEASES.md в Anvil):
+# switcheroo-<версия>-windows-x64.zip + SHA256SUMS. Именно это имя ищет
+# anvil-update (asset_name в crates/anvil-update/src/releases.rs):
+# `<app>-<версия>-windows-x64.zip`, app = switcheroo. В архиве только
+# switcheroo.exe в корне (программа самодостаточна: значок вшит include_bytes;
+# корневых README/LICENSE в репозитории нет).
+#
+# Ручной запуск (кнопка) берёт версию из Cargo.toml и выпускает тег
+# v<версия> от выбранного коммита (gh release create тег создаст, если его
+# нет); запуск по тегу сверяет тег с версией Cargo.toml и падает при расхождении.
+# Подписи нет (сертификата не заведено) — как у семьи без SIGN_PFX.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Пометить выпуск как пред-выпуск"
+        required: false
+        type: boolean
+        default: false
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+# Отмена — только у ручных запусков: идущий выпуск по тегу не прерываем.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+
+jobs:
+  release:
+    name: Release (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # Тулчейн закреплён как на ПК: rustc 1.98.1 (2026-09-01), не stable.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.98.1"
+
+      - name: Версия и тег
+        id: version
+        shell: pwsh
+        run: |
+          $cargoVersion = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ('${{ github.event_name }}' -eq 'push') {
+            $tag = '${{ github.ref_name }}'
+            if (-not ($tag -match '^v(\d+\.\d+\.\d+)(-[0-9A-Za-z.-]+)?$')) { throw "Тег '$tag' — не vX.Y.Z" }
+            $suffix = $Matches[2]
+            $version = $Matches[1]
+            if ($version -ne $cargoVersion) { throw "Тег $tag не совпадает с версией Cargo.toml $cargoVersion" }
+            $pre = if ($suffix) { 'true' } else { 'false' }
+          } else {
+            $version = $cargoVersion
+            $tag = "v$version"
+            $pre = if ('${{ inputs.prerelease }}' -eq 'true') { 'true' } else { 'false' }
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "prerelease=$pre" >> $env:GITHUB_OUTPUT
+
+      - name: Сборка
+        shell: pwsh
+        run: |
+          cargo build --release --locked -j 4 -p switcheroo
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Архив и SHA256SUMS
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $zip = "switcheroo-$version-windows-x64.zip"
+          New-Item -ItemType Directory -Force dist, stage | Out-Null
+          Copy-Item "target/release/switcheroo.exe" stage/
+          Compress-Archive -Path "stage/*" -DestinationPath "dist/$zip"
+          $hash = (Get-FileHash "dist/$zip" -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS", "$hash  $zip`n")
+          Get-Content dist/SHA256SUMS
+
+      # gh CLI (как в семейном rust-release.yml Anvil): выпуск есть — дозалить
+      # файлы с --clobber, нет — создать с заметками из коммитов.
+      - name: GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ steps.version.outputs.tag }}'
+          $repo = '${{ github.repository }}'
+          $flags = @('--repo', $repo, '--title', $tag)
+          if ('${{ steps.version.outputs.prerelease }}' -eq 'true') { $flags += '--prerelease' }
+          $flags += '--generate-notes'
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist/* --repo $repo --clobber
+          } else {
+            gh release create $tag dist/* @flags
+          }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
