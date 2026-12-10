@@ -87,6 +87,10 @@ impl CustomEntry {
     }
 }
 
+pub const WINDOW_MIN_HEIGHT: f32 = 300.0;
+pub const WINDOW_MAX_HEIGHT: f32 = 720.0;
+pub const WINDOW_DEFAULT_HEIGHT: f32 = 420.0;
+
 /// Все сохраняемые настройки в одном файле.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
@@ -100,6 +104,13 @@ pub struct Settings {
     /// Скрытые из окна выбора браузеры по нормализованному exe.
     #[serde(default)]
     pub hidden: Vec<String>,
+    /// Удалённые найденные браузеры (надгробия) по нормализованному exe:
+    /// не показываются ни в настройках, ни в окне выбора до обновления списка.
+    #[serde(default)]
+    pub removed: Vec<String>,
+    /// Последняя высота окна настроек; `None` — ещё не менялась (420).
+    #[serde(default)]
+    pub window_height: Option<f32>,
     #[serde(default)]
     pub custom: Vec<CustomEntry>,
     #[serde(default)]
@@ -117,6 +128,8 @@ impl Default for Settings {
             language: default_language(),
             browser_order: Vec::new(),
             hidden: Vec::new(),
+            removed: Vec::new(),
+            window_height: None,
             custom: Vec::new(),
             rules: Vec::new(),
         }
@@ -196,6 +209,21 @@ impl Settings {
         }
     }
 
+    /// Высота окна настроек для показа: сохранённая в границах 300..720, иначе 420.
+    pub fn settings_window_height(&self) -> f32 {
+        self.window_height
+            .map(|h| h.clamp(WINDOW_MIN_HEIGHT, WINDOW_MAX_HEIGHT))
+            .unwrap_or(WINDOW_DEFAULT_HEIGHT)
+    }
+
+    pub fn set_window_height(&mut self, height: f32) {
+        self.window_height = Some(height.clamp(WINDOW_MIN_HEIGHT, WINDOW_MAX_HEIGHT));
+    }
+
+    pub fn is_removed(&self, normalized_exe: &str) -> bool {
+        self.removed.iter().any(|r| r == normalized_exe)
+    }
+
     /// Текущий порядок по нормализованным exe видимых строк окна настроек и picker.
     pub fn record_order(&mut self, browsers: &[Browser]) {
         self.browser_order = browsers.iter().map(|b| normalize_exe(&b.exe)).collect();
@@ -243,10 +271,35 @@ pub fn effective_browsers(
         // sort_by_key стабилен: неизвестные (MAX) сохраняют входной относительный порядок.
         merged = indexed.into_iter().map(|(_, b)| b).collect();
     }
+    merged.retain(|b| !settings.is_removed(&normalize_exe(&b.exe)));
     if !include_hidden {
         merged.retain(|b| !settings.is_hidden(&normalize_exe(&b.exe)));
     }
     merged
+}
+
+/// Пересканирование реестра: восстанавливает удалённые найденные записи,
+/// ложно присутствующие в новом обнаружении, и возвращает полный список
+/// для окна настроек. Восстановленные теряют надгробие, скрытость и место
+/// в сохранённом порядке (встают в конец в порядке обнаружения); слияние
+/// строго по нормализованному exe — повторов против своих записей не возникает.
+/// Повторный вызов без изменений даёт тот же список и то же состояние.
+pub fn rescan(found: Vec<Browser>, settings: &mut Settings) -> Vec<Browser> {
+    let found_norms: HashSet<String> = found.iter().map(|b| normalize_exe(&b.exe)).collect();
+    let restored: Vec<String> = settings
+        .removed
+        .iter()
+        .filter(|r| found_norms.contains(*r))
+        .cloned()
+        .collect();
+    if !restored.is_empty() {
+        settings.removed.retain(|r| !restored.contains(r));
+        settings.hidden.retain(|h| !restored.contains(h));
+        settings.browser_order.retain(|o| !restored.contains(o));
+    }
+    let rows = effective_browsers(found, settings, true);
+    settings.record_order(&rows);
+    rows
 }
 
 #[cfg(test)]
@@ -383,5 +436,110 @@ mod tests {
         assert_eq!(names, ["Alpha", "Mine", "unnamed"]);
         assert!(!out[1].exists); // выдуманный путь на тестовой машине не существует
         assert!(!out[1].is_default);
+    }
+
+    fn two_found() -> Vec<Browser> {
+        vec![
+            browser("Alpha", r"C:\X\alpha.exe", false),
+            browser("Bravo", r"C:\X\bravo.exe", false),
+        ]
+    }
+
+    #[test]
+    fn removed_excluded_everywhere_hidden_only_from_picker() {
+        let mut settings = Settings::default();
+        settings.removed = vec![normalize_exe(r"C:\X\alpha.exe")];
+        settings.set_hidden(&normalize_exe(r"C:\X\bravo.exe"), true);
+        let full: Vec<String> = effective_browsers(two_found(), &settings, true)
+            .into_iter()
+            .map(|b| b.name)
+            .collect();
+        assert_eq!(full, ["Bravo"]); // удалённый не виден даже в настройках
+        let picked: Vec<String> = effective_browsers(two_found(), &settings, false)
+            .into_iter()
+            .map(|b| b.name)
+            .collect();
+        assert!(picked.is_empty()); // скрытый не попадает в picker
+    }
+
+    #[test]
+    fn rescan_restores_deleted_visible_at_end() {
+        let mut settings = Settings::default();
+        settings.browser_order = vec![
+            normalize_exe(r"C:\X\alpha.exe"),
+            normalize_exe(r"C:\X\bravo.exe"),
+        ];
+        settings.removed = vec![normalize_exe(r"C:\X\alpha.exe")];
+        settings.set_hidden(&normalize_exe(r"C:\X\alpha.exe"), true);
+        let rows = rescan(two_found(), &mut settings);
+        let names: Vec<&str> = rows.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, ["Bravo", "Alpha"]); // восстановленный — в конец
+        assert!(settings.removed.is_empty());
+        assert!(settings.hidden.is_empty()); // восстановленный снова виден
+        assert_eq!(
+            settings.browser_order,
+            vec![
+                normalize_exe(r"C:\X\bravo.exe"),
+                normalize_exe(r"C:\X\alpha.exe")
+            ]
+        );
+    }
+
+    #[test]
+    fn rescan_dedupes_against_custom_with_same_exe() {
+        let mut settings = Settings {
+            custom: vec![CustomEntry {
+                name: "Mine".to_string(),
+                command: r"C:\X\alpha.exe".to_string(),
+                args: vec![],
+            }],
+            ..Settings::default()
+        };
+        let rows = rescan(two_found(), &mut settings);
+        let alphas = rows
+            .iter()
+            .filter(|b| normalize_exe(&b.exe) == normalize_exe(r"C:\X\alpha.exe"))
+            .count();
+        assert_eq!(alphas, 1);
+    }
+
+    #[test]
+    fn double_rescan_is_idempotent() {
+        let mut settings = Settings::default();
+        settings.removed = vec![normalize_exe(r"C:\X\alpha.exe")];
+        let first_rows = rescan(two_found(), &mut settings);
+        let first_settings = settings.clone();
+        let second_rows = rescan(two_found(), &mut settings);
+        let names = |rows: &[Browser]| rows.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&first_rows), names(&second_rows));
+        assert_eq!(settings, first_settings);
+    }
+
+    #[test]
+    fn rescan_preserves_order_of_untouched_entries() {
+        let mut settings = Settings {
+            browser_order: vec![
+                normalize_exe(r"C:\X\bravo.exe"),
+                normalize_exe(r"C:\X\alpha.exe"),
+            ],
+            ..Settings::default()
+        };
+        let rows = rescan(two_found(), &mut settings);
+        let names: Vec<&str> = rows.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, ["Bravo", "Alpha"]);
+        assert_eq!(settings.browser_order.len(), 2);
+    }
+
+    #[test]
+    fn window_height_clamped_and_defaulted() {
+        assert_eq!(
+            Settings::default().settings_window_height(),
+            WINDOW_DEFAULT_HEIGHT
+        );
+        let mut settings = Settings::default();
+        settings.set_window_height(9000.0);
+        assert_eq!(settings.settings_window_height(), WINDOW_MAX_HEIGHT);
+        settings.set_window_height(10.0);
+        assert_eq!(settings.settings_window_height(), WINDOW_MIN_HEIGHT);
     }
 }

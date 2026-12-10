@@ -42,6 +42,18 @@ const STRINGS: &[(&str, &str)] = &[
     ("Ниже", "Move down"),
     ("Изменить…", "Edit…"),
     ("Удалить", "Remove"),
+    ("Зарегистрировать…", "Register…"),
+    (
+        "Обработчик ссылок зарегистрирован",
+        "Link handler registered",
+    ),
+    (
+        "Браузер будет скрыт из списка до обновления списка.",
+        "The browser will stay out of the list until you refresh it.",
+    ),
+    ("Открыть", "Open"),
+    ("Введите адрес", "Enter an address"),
+    ("Неверный адрес", "Invalid address"),
     ("Добавить браузер…", "Add a browser…"),
     ("Обновить список", "Refresh list"),
     ("Браузер по умолчанию…", "Default browser…"),
@@ -147,10 +159,11 @@ enum RowAction {
     MoveDown(usize),
     ToggleHidden(usize),
     EditCustom(usize),
-    DeleteCustom(usize),
+    DeleteBrowser(usize),
     AddBrowser,
     Refresh,
     DefaultBrowser,
+    Register,
     AddRule,
     EditRule(usize),
     DeleteRule(usize),
@@ -158,8 +171,16 @@ enum RowAction {
 }
 
 enum DeleteKind {
-    Browser { norm: String, name: String },
-    Rule { index: usize, pattern: String },
+    Browser {
+        norm: String,
+        name: String,
+        exe: String,
+        custom: bool,
+    },
+    Rule {
+        index: usize,
+        pattern: String,
+    },
 }
 
 struct BrowserEditor {
@@ -189,11 +210,23 @@ pub struct SettingsApp {
     about_open: bool,
     persist: bool,
     shots: Option<Shots>,
+    /// Итог регистрации обработчика: пусто — строка ещё не занималась.
+    register_result: Option<Result<(), String>>,
+    /// Исход окна наружу: адрес из тест-кнопки «Открыть».
+    outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    close_after_test: bool,
+    /// Последняя виденная высота окна (для сохранения в on_exit).
+    last_height: f32,
 }
 
 impl SettingsApp {
-    fn new(cc: &eframe::CreationContext<'_>, config: Settings) -> SettingsApp {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        config: Settings,
+        outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    ) -> SettingsApp {
         let lang = config.language.to_kit();
+        let last_height = config.settings_window_height();
         anvil_ui::install(&cc.egui_ctx, Accent::BLUE, config.theme.to_kit());
         anvil_ui::lang::set_language(&cc.egui_ctx, lang);
         let rows = Self::build_rows(crate::registry::discover(), &config);
@@ -209,6 +242,10 @@ impl SettingsApp {
             about_open: false,
             persist: true,
             shots: None,
+            register_result: None,
+            outcome,
+            close_after_test: false,
+            last_height,
         }
     }
 
@@ -231,16 +268,24 @@ impl SettingsApp {
             about_open: false,
             persist: false,
             shots: Some(shots),
+            register_result: None,
+            outcome: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            close_after_test: false,
+            last_height: HEIGHT,
         }
     }
 
     fn build_rows(found: Vec<Browser>, config: &Settings) -> Vec<Row> {
+        Self::rows_from_effective(effective_browsers(found, config, true), config)
+    }
+
+    fn rows_from_effective(browsers: Vec<Browser>, config: &Settings) -> Vec<Row> {
         let custom_norms: Vec<String> = config
             .custom
             .iter()
             .map(|c| normalize_exe(&c.command))
             .collect();
-        effective_browsers(found, config, true)
+        browsers
             .into_iter()
             .map(|browser| {
                 let norm = normalize_exe(&browser.exe);
@@ -341,11 +386,13 @@ impl SettingsApp {
                     }
                 }
             }
-            RowAction::DeleteCustom(i) => {
+            RowAction::DeleteBrowser(i) => {
                 if let Some(row) = self.rows.get(i) {
                     let norm = normalize_exe(&row.browser.exe);
                     self.delete_confirm = Some(DeleteKind::Browser {
                         name: row.browser.name.clone(),
+                        exe: row.browser.exe.clone(),
+                        custom: row.custom,
                         norm,
                     });
                 }
@@ -359,7 +406,15 @@ impl SettingsApp {
                 });
             }
             RowAction::Refresh => {
-                self.rebuild_rows();
+                let browsers = crate::config::rescan(self.found_now(), &mut self.config);
+                self.rows = Self::rows_from_effective(browsers, &self.config);
+                self.save();
+            }
+            RowAction::Register => {
+                self.register_result = Some(match std::env::current_exe() {
+                    Ok(exe) => crate::registry::register(&exe).map_err(|e| e.to_string()),
+                    Err(err) => Err(err.to_string()),
+                });
             }
             RowAction::DefaultBrowser => {
                 #[cfg(windows)]
@@ -488,6 +543,37 @@ impl SettingsApp {
         ctx.request_repaint();
         true
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TestUrlError {
+    Empty,
+    Invalid,
+}
+
+/// Адрес из тест-строки: http/https как есть; голый хост/путь — с `https://`;
+/// другая схема, пробелы или хост без точки (кроме localhost) — недоступен.
+fn normalize_test_url(raw: &str) -> Result<String, TestUrlError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(TestUrlError::Empty);
+    }
+    if trimmed.chars().any(|c| c.is_whitespace()) {
+        return Err(TestUrlError::Invalid);
+    }
+    let lower = trimmed.to_lowercase();
+    let full = if lower.starts_with("http://") || lower.starts_with("https://") {
+        trimmed.to_string()
+    } else if trimmed.contains("://") {
+        return Err(TestUrlError::Invalid);
+    } else {
+        format!("https://{trimmed}")
+    };
+    let host = host_of(&full);
+    if host.is_empty() || !(host.contains('.') || host == "localhost") {
+        return Err(TestUrlError::Invalid);
+    }
+    Ok(full)
 }
 
 fn join_args(args: &[String]) -> String {
@@ -932,23 +1018,13 @@ impl SettingsApp {
         let Some(kind) = &self.delete_confirm else {
             return;
         };
-        let (heading, body) = match kind {
-            DeleteKind::Browser { name, .. } => (
-                fill1(text(self.lang, "Удалить браузер «{}»?"), name),
-                text(
-                    self.lang,
-                    "Запись будет удалена из списка. Найденные браузеры не затрагиваются.",
-                )
-                .to_string(),
-            ),
-            DeleteKind::Rule { pattern, .. } => (
-                fill1(text(self.lang, "Удалить правило «{}»?"), pattern),
-                text(
-                    self.lang,
-                    "Правило перестанет открывать сайт сразу в браузере.",
-                )
-                .to_string(),
-            ),
+        let heading = match kind {
+            DeleteKind::Browser { name, .. } => {
+                fill1(text(self.lang, "Удалить браузер «{}»?"), name)
+            }
+            DeleteKind::Rule { pattern, .. } => {
+                fill1(text(self.lang, "Удалить правило «{}»?"), pattern)
+            }
         };
         let mut open = true;
         let mut confirmed = false;
@@ -967,9 +1043,29 @@ impl SettingsApp {
                         .color(p.text),
                 );
                 ui.add_space(8.0);
-                widgets::note(ui, &body);
-                if matches!(kind, DeleteKind::Rule { .. }) {
-                    ui.add_space(6.0);
+                match kind {
+                    DeleteKind::Browser { exe, custom, .. } => {
+                        widgets::mono(ui, exe, Some(p.text));
+                        ui.add_space(4.0);
+                        widgets::note(
+                            ui,
+                            text(
+                                self.lang,
+                                if *custom {
+                                    "Запись будет удалена из списка. Найденные браузеры не затрагиваются."
+                                } else {
+                                    "Браузер будет скрыт из списка до обновления списка."
+                                },
+                            ),
+                        );
+                    }
+                    DeleteKind::Rule { .. } => {
+                        widgets::note(
+                            ui,
+                            text(self.lang, "Правило перестанет открывать сайт сразу в браузере."),
+                        );
+                        ui.add_space(6.0);
+                    }
                 }
                 ui.add_space(8.0);
                 let (primary, cancel) = dialog_buttons(
@@ -992,10 +1088,14 @@ impl SettingsApp {
         }
         if confirmed {
             match self.delete_confirm.take() {
-                Some(DeleteKind::Browser { norm, .. }) => {
-                    self.config
-                        .custom
-                        .retain(|c| normalize_exe(&c.command) != norm);
+                Some(DeleteKind::Browser { norm, custom, .. }) => {
+                    if custom {
+                        self.config
+                            .custom
+                            .retain(|c| normalize_exe(&c.command) != norm);
+                    } else if !self.config.is_removed(&norm) {
+                        self.config.removed.push(norm.clone());
+                    }
                     self.config.set_hidden(&norm, false);
                     self.rebuild_rows();
                     self.record_and_save_order();
@@ -1115,9 +1215,9 @@ impl SettingsApp {
                         .x
                         + 14.0;
                     let gap = ui.spacing().item_spacing.x;
-                    let mut right_w = badge_w + 6.0 + 30.0 + 30.0 + 30.0;
+                    let mut right_w = badge_w + 6.0 + 30.0 + 30.0 + 30.0 + 30.0;
                     if row.custom {
-                        right_w += 60.0;
+                        right_w += 30.0;
                     }
                     right_w += gap * 6.0;
                     let mid_w = (ui.available_width() - 28.0 - 8.0 - right_w).max(48.0);
@@ -1154,17 +1254,16 @@ impl SettingsApp {
                                 .on_hover_text(text(lang, "Показать в окне выбора"))
                                 .clicked()
                                 .then(|| action = Some(RowAction::ToggleHidden(idx)));
-                            if row.custom {
-                                if widgets::icon_button(ui, Icon::Close, text(lang, "Удалить"))
+                            if widgets::icon_button(ui, Icon::Close, text(lang, "Удалить"))
+                                .clicked()
+                            {
+                                action = Some(RowAction::DeleteBrowser(idx));
+                            }
+                            if row.custom
+                                && widgets::icon_button(ui, Icon::Pencil, text(lang, "Изменить…"))
                                     .clicked()
-                                {
-                                    action = Some(RowAction::DeleteCustom(idx));
-                                }
-                                if widgets::icon_button(ui, Icon::Pencil, text(lang, "Изменить…"))
-                                    .clicked()
-                                {
-                                    action = Some(RowAction::EditCustom(idx));
-                                }
+                            {
+                                action = Some(RowAction::EditCustom(idx));
                             }
                             let down_enabled = idx + 1 < self.rows.len();
                             ui.add_enabled_ui(down_enabled, |ui| {
@@ -1216,15 +1315,53 @@ impl SettingsApp {
             }
         });
         ui.add_space(6.0);
-        if widgets::button(
-            ui,
-            widgets::Kind::Ghost,
-            Some(Icon::External),
-            text(lang, "Браузер по умолчанию…"),
-        )
-        .clicked()
-        {
-            action = Some(RowAction::DefaultBrowser);
+        ui.horizontal(|ui| {
+            if widgets::button(
+                ui,
+                widgets::Kind::Ghost,
+                Some(Icon::External),
+                text(lang, "Браузер по умолчанию…"),
+            )
+            .clicked()
+            {
+                action = Some(RowAction::DefaultBrowser);
+            }
+            if widgets::button(
+                ui,
+                widgets::Kind::Secondary,
+                None,
+                text(lang, "Зарегистрировать…"),
+            )
+            .clicked()
+            {
+                action = Some(RowAction::Register);
+            }
+        });
+        ui.add_space(6.0);
+        match &self.register_result {
+            Some(Ok(())) => {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    anvil_ui::icons::paint(ui.painter(), rect, Icon::Check, p.success);
+                    ui.add_space(5.0);
+                    ui.label(
+                        RichText::new(text(lang, "Обработчик ссылок зарегистрирован"))
+                            .size(13.0)
+                            .color(p.success),
+                    );
+                });
+            }
+            Some(Err(err)) => {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    anvil_ui::icons::paint(ui.painter(), rect, Icon::Warning, p.danger);
+                    ui.add_space(5.0);
+                    widgets::mono(ui, err, Some(p.danger));
+                });
+            }
+            None => {
+                let _ = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+            }
         }
         if let Some(action) = action {
             self.apply_action(action);
@@ -1344,17 +1481,33 @@ impl SettingsApp {
                 });
         });
         ui.add_space(6.0);
-        ui.label(RichText::new(self.test_result()).size(13.0).color(p.text));
+        let result_text = self.test_result();
+        let open_url = normalize_test_url(&self.test_url).ok();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(result_text).size(13.0).color(p.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_enabled_ui(open_url.is_some(), |ui| {
+                    if widgets::button(ui, widgets::Kind::Secondary, None, text(lang, "Открыть"))
+                        .clicked()
+                        && let Some(url) = &open_url
+                    {
+                        *self.outcome.lock().unwrap() = Some(url.clone());
+                        self.close_after_test = true;
+                    }
+                });
+            });
+        });
     }
 
     fn test_result(&self) -> String {
         let lang = self.lang;
-        let host = host_of(&self.test_url);
-        let hit = if host.is_empty() {
-            None
-        } else {
-            best_rule(&host, &self.config.rules)
+        let url = match normalize_test_url(&self.test_url) {
+            Err(TestUrlError::Empty) => return text(lang, "Введите адрес").to_string(),
+            Err(TestUrlError::Invalid) => return text(lang, "Неверный адрес").to_string(),
+            Ok(url) => url,
         };
+        let host = host_of(&url);
+        let hit = best_rule(&host, &self.config.rules);
         match hit {
             None => text(lang, "Откроется: окно выбора").to_string(),
             Some(found) => match self.find_row(&found.rule.target) {
@@ -1524,6 +1677,11 @@ impl eframe::App for SettingsApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if let Some(rect) = ctx.input(|i| i.viewport().inner_rect)
+            && rect.height() > 0.0
+        {
+            self.last_height = rect.height();
+        }
         let p = Palette::of_ctx(&ctx);
         ui.painter()
             .rect_filled(ui.max_rect(), CornerRadius::ZERO, p.bg);
@@ -1555,6 +1713,16 @@ impl eframe::App for SettingsApp {
         self.rule_editor_dialog(&ctx, &p);
         self.delete_dialog(&ctx, &p);
         self.about_dialog(&ctx, &p);
+        if self.close_after_test {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    fn on_exit(&mut self) {
+        if self.persist {
+            self.config.set_window_height(self.last_height);
+            SettingsApp::save(self);
+        }
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
@@ -1563,14 +1731,20 @@ impl eframe::App for SettingsApp {
 }
 
 /// Обычный запуск окна настроек (без URL и по `--settings`).
-pub fn run_settings(config: Settings) -> ExitCode {
+/// `Ok(Some(url))` — из тест-строки «Открыть» запрошен адрес для маршрутизации;
+/// `Ok(None)` — обычное закрытие без адреса.
+pub fn run_settings(config: Settings) -> Result<Option<String>, ExitCode> {
+    let initial_h = config.settings_window_height();
+    let outcome: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let outcome_for_app = outcome.clone();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo")
-            .with_inner_size([WIDTH, HEIGHT])
-            .with_min_inner_size([360.0, 180.0])
-            .with_max_inner_size([WIDTH, HEIGHT])
-            .with_resizable(false),
+            .with_inner_size([WIDTH, initial_h])
+            .with_min_inner_size([WIDTH, crate::config::WINDOW_MIN_HEIGHT])
+            .with_max_inner_size([WIDTH, crate::config::WINDOW_MAX_HEIGHT])
+            .with_resizable(true),
         centered: true,
         persist_window: false,
         ..Default::default()
@@ -1578,12 +1752,12 @@ pub fn run_settings(config: Settings) -> ExitCode {
     match eframe::run_native(
         "Switcheroo",
         options,
-        Box::new(move |cc| Ok(Box::new(SettingsApp::new(cc, config)))),
+        Box::new(move |cc| Ok(Box::new(SettingsApp::new(cc, config, outcome_for_app)))),
     ) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => Ok(outcome.lock().unwrap().take()),
         Err(err) => {
             eprintln!("switcheroo: {err}");
-            ExitCode::from(1)
+            Err(ExitCode::from(1))
         }
     }
 }
