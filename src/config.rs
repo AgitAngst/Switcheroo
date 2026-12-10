@@ -87,6 +87,26 @@ impl CustomEntry {
     }
 }
 
+/// Настройки профилей одного браузера (по нормализованному exe).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct BrowserProfiles {
+    pub browser: String,
+    /// Профиль по умолчанию из настроек; `None` — нативный default браузера.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    #[serde(default)]
+    pub hidden: Vec<String>,
+    #[serde(default)]
+    pub expanded: bool,
+    #[serde(default)]
+    pub expanded_profiles: Vec<String>,
+    /// Контейнер по умолчанию на профиль: (профиль, контейнер).
+    #[serde(default)]
+    pub default_containers: Vec<(String, String)>,
+    #[serde(default)]
+    pub hidden_containers: Vec<(String, String)>,
+}
+
 pub const WINDOW_MIN_HEIGHT: f32 = 300.0;
 pub const WINDOW_MAX_HEIGHT: f32 = 720.0;
 pub const WINDOW_DEFAULT_HEIGHT: f32 = 420.0;
@@ -115,6 +135,9 @@ pub struct Settings {
     pub custom: Vec<CustomEntry>,
     #[serde(default)]
     pub rules: Vec<Rule>,
+    /// Настройки профилей по браузеру; отсутствует — профиль по умолчанию браузера.
+    #[serde(default)]
+    pub profiles: Vec<BrowserProfiles>,
 }
 
 fn default_language() -> LangCfg {
@@ -132,6 +155,7 @@ impl Default for Settings {
             window_height: None,
             custom: Vec::new(),
             rules: Vec::new(),
+            profiles: Vec::new(),
         }
     }
 }
@@ -224,6 +248,25 @@ impl Settings {
         self.removed.iter().any(|r| r == normalized_exe)
     }
 
+    pub fn profiles_for(&self, normalized_exe: &str) -> Option<&BrowserProfiles> {
+        self.profiles.iter().find(|p| p.browser == normalized_exe)
+    }
+
+    pub fn profiles_for_mut(&mut self, normalized_exe: &str) -> &mut BrowserProfiles {
+        if let Some(pos) = self
+            .profiles
+            .iter()
+            .position(|p| p.browser == normalized_exe)
+        {
+            return &mut self.profiles[pos];
+        }
+        self.profiles.push(BrowserProfiles {
+            browser: normalized_exe.to_string(),
+            ..BrowserProfiles::default()
+        });
+        self.profiles.last_mut().expect("just pushed")
+    }
+
     /// Текущий порядок по нормализованным exe видимых строк окна настроек и picker.
     pub fn record_order(&mut self, browsers: &[Browser]) {
         self.browser_order = browsers.iter().map(|b| normalize_exe(&b.exe)).collect();
@@ -233,20 +276,66 @@ impl Settings {
 /// Запомнить выбор для сайта: правило с тем же нормализованным шаблоном
 /// заменяется (цель и включённость) и двигается в начало списка — ничья при
 /// равном шаблоне выигрывает более раннее правило. Новое правило тоже в начало.
-pub fn upsert_rule(settings: &mut Settings, pattern: &str, target_exe: &str) {
+pub fn upsert_rule(
+    settings: &mut Settings,
+    pattern: &str,
+    target_exe: &str,
+    profile: Option<crate::rules::ProfileRef>,
+) {
     let pat = crate::rules::normalize_pattern_text(pattern);
     let target = normalize_exe(target_exe);
-    settings
-        .rules
-        .retain(|r| crate::rules::normalize_pattern_text(&r.pattern) != pat);
+    settings.rules.retain(|r| {
+        !(crate::rules::normalize_pattern_text(&r.pattern) == pat && r.profile == profile)
+    });
     settings.rules.insert(
         0,
         Rule {
             pattern: pat,
             target,
             enabled: true,
+            profile,
         },
     );
+}
+
+/// Вычистить из настроек профилей ссылки на исчезнувшие профили/контейнеры:
+/// записи браузеров, которых нет в обнаружении, убираются целиком.
+pub fn prune_profile_prefs(
+    settings: &mut Settings,
+    discovered: &std::collections::HashMap<String, crate::profiles::Discovered>,
+) {
+    let mut kept: Vec<BrowserProfiles> = Vec::new();
+    for mut prefs in std::mem::take(&mut settings.profiles) {
+        let Some(disc) = discovered.get(&prefs.browser) else {
+            continue;
+        };
+        let profile_ids: std::collections::HashSet<&str> = disc
+            .profiles
+            .iter()
+            .map(|p| p.id.as_str())
+            .chain(disc.single_profile.iter().map(|s| s.as_str()))
+            .collect();
+        if prefs
+            .default
+            .as_deref()
+            .is_some_and(|id| !profile_ids.contains(id))
+        {
+            prefs.default = None;
+        }
+        prefs.hidden.retain(|id| profile_ids.contains(id.as_str()));
+        prefs
+            .expanded_profiles
+            .retain(|id| profile_ids.contains(id.as_str()));
+        let container_exists = |(profile_id, container_id): &(String, String)| {
+            disc.containers_of(profile_id)
+                .iter()
+                .any(|c| &c.id == container_id)
+        };
+        prefs.default_containers.retain(container_exists);
+        prefs.hidden_containers.retain(container_exists);
+        kept.push(prefs);
+    }
+    settings.profiles = kept;
 }
 
 /// Эффективный список браузеров: найденные + свои, с применённым порядком.
@@ -352,6 +441,19 @@ mod tests {
                 pattern: "ru.youtube.com".to_string(),
                 target: normalize_exe(r"C:\Tools\mine.exe"),
                 enabled: true,
+                profile: Some(crate::rules::ProfileRef {
+                    profile: "Profile 1".to_string(),
+                    container: Some("2".to_string()),
+                }),
+            }],
+            profiles: vec![BrowserProfiles {
+                browser: normalize_exe(r"C:\Tools\mine.exe"),
+                default: Some("Profile 1".to_string()),
+                hidden: vec!["Profile 9".to_string()],
+                expanded: true,
+                expanded_profiles: vec!["Profile 1".to_string()],
+                default_containers: vec![("Profile 1".to_string(), "2".to_string())],
+                hidden_containers: vec![("Profile 1".to_string(), "3".to_string())],
             }],
             ..Settings::default()
         };
@@ -560,6 +662,7 @@ mod tests {
             pattern: pattern.to_string(),
             target: normalize_exe(target),
             enabled,
+            profile: None,
         }
     }
 
@@ -569,7 +672,7 @@ mod tests {
             rules: vec![rule("example.com", r"C:\X\a.exe", true)],
             ..Settings::default()
         };
-        upsert_rule(&mut settings, "ru.youtube.com", r"C:\X\b.exe");
+        upsert_rule(&mut settings, "ru.youtube.com", r"C:\X\b.exe", None);
         assert_eq!(settings.rules.len(), 2);
         assert_eq!(settings.rules[0].pattern, "ru.youtube.com");
         assert_eq!(settings.rules[0].target, normalize_exe(r"C:\X\b.exe"));
@@ -586,12 +689,43 @@ mod tests {
             ],
             ..Settings::default()
         };
-        upsert_rule(&mut settings, "ru.youtube.com", r"C:\X\new.exe");
+        upsert_rule(&mut settings, "ru.youtube.com", r"C:\X\new.exe", None);
         assert_eq!(settings.rules.len(), 2);
         assert_eq!(settings.rules[0].pattern, "ru.youtube.com");
         assert_eq!(settings.rules[0].target, normalize_exe(r"C:\X\new.exe"));
         assert!(settings.rules[0].enabled);
         assert_eq!(settings.rules[1].pattern, "other.com");
+    }
+
+    #[test]
+    fn upsert_with_profile_is_distinct_from_browser_only() {
+        let mut settings = Settings {
+            rules: vec![rule("ru.youtube.com", r"C:\X\a.exe", true)],
+            ..Settings::default()
+        };
+        upsert_rule(
+            &mut settings,
+            "ru.youtube.com",
+            r"C:\X\b.exe",
+            Some(crate::rules::ProfileRef {
+                profile: "Profile 1".to_string(),
+                container: None,
+            }),
+        );
+        assert_eq!(settings.rules.len(), 2);
+        assert_eq!(
+            settings.rules[0].profile.as_ref().unwrap().profile,
+            "Profile 1"
+        );
+        assert_eq!(settings.rules[1].profile, None);
+    }
+
+    #[test]
+    fn pre_profiles_json_loads_unchanged() {
+        let text = r#"{"theme":"dark","language":"en","browser_order":[],"hidden":[],"removed":[],"custom":[],"rules":[{"pattern":"example.com","target":"c:\\x\\a.exe","enabled":true}]}"#;
+        let loaded: Settings = serde_json::from_str(text).unwrap();
+        assert_eq!(loaded.rules[0].profile, None);
+        assert!(loaded.profiles.is_empty());
     }
 
     #[test]

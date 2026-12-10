@@ -1,0 +1,1032 @@
+//! Профили браузеров: обнаружение, выборы picker, аргументы запуска.
+//!
+//! Чистые парсеры (Local State, Preferences, profiles.ini, containers.json)
+//! отделены от чтения диска: `discover` только собирает файлы и зовёт их.
+//! Семантика сверена с mortenn/BrowserPicker (см. отчёт §14): Chromium —
+//! `Local State` info_cache + profiles_order, фолбэк Preferences, Guest/System
+//! исключены, ≤1 профиля не показываем; Firefox — profiles.ini, нативный
+//! default из Install-секции; контейнеры запускаются трансформом
+//! `ext+container:name={Escape(name)}&url={Escape(url)}` (нужно расширение).
+
+use crate::browsers::{Browser, exe_stem, normalize_exe};
+use crate::config::{BrowserProfiles, Settings};
+use crate::rules::ProfileRef;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    Chromium,
+    Firefox,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredProfile {
+    /// Идентичность: папка Chromium (`Profile 1`) или нормализованный абсолютный путь Firefox.
+    pub id: String,
+    pub name: String,
+    /// Значение для запуска: папка Chromium или абсолютный путь Firefox (исходный регистр).
+    pub path: String,
+    pub native_default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredContainer {
+    /// userContextId из containers.json; без него — имя.
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Discovered {
+    pub family: Option<Family>,
+    /// Профили-строки (Chromium/Firefox только когда их больше одного).
+    pub profiles: Vec<DiscoveredProfile>,
+    /// Единственный профиль Firefox, когда строк профилей нет (для контейнеров).
+    pub single_profile: Option<String>,
+    /// Контейнеры по профилю: (идентичность профиля, контейнеры).
+    pub containers: Vec<(String, Vec<DiscoveredContainer>)>,
+}
+
+impl Discovered {
+    pub fn containers_of(&self, profile_id: &str) -> &[DiscoveredContainer] {
+        self.containers
+            .iter()
+            .find(|(id, _)| id == profile_id)
+            .map(|(_, list)| list.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub fn profile_by_id(&self, id: &str) -> Option<&DiscoveredProfile> {
+        self.profiles.iter().find(|p| p.id == id)
+    }
+
+    pub fn container_by_id(
+        &self,
+        profile_id: &str,
+        container_id: &str,
+    ) -> Option<&DiscoveredContainer> {
+        self.containers_of(profile_id)
+            .iter()
+            .find(|c| c.id == container_id)
+    }
+
+    /// Все идентичности профилей (включая одиночный Firefox).
+    pub fn profile_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.profiles.iter().map(|p| p.id.clone()).collect();
+        if let Some(single) = &self.single_profile {
+            ids.push(single.clone());
+        }
+        ids
+    }
+}
+
+fn normalize_path(s: &str) -> String {
+    s.trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+/// Корень семейства по имени exe; возвращает семейство и относительный путь корней.
+fn family_root(exe: &str) -> Option<(Family, String, bool)> {
+    // (family, относительный путь от LocalAppData/AppData, is_local)
+    let lower = normalize_exe(exe);
+    let stem = exe_stem(exe);
+    if lower.contains("brave-browser-beta") {
+        return Some((
+            Family::Chromium,
+            r"BraveSoftware\Brave-Browser-Beta\User Data".into(),
+            true,
+        ));
+    }
+    if lower.contains("brave-browser-nightly") {
+        return Some((
+            Family::Chromium,
+            r"BraveSoftware\Brave-Browser-Nightly\User Data".into(),
+            true,
+        ));
+    }
+    match stem.as_str() {
+        "chrome" => Some((Family::Chromium, r"Google\Chrome\User Data".into(), true)),
+        "msedge" => Some((Family::Chromium, r"Microsoft\Edge\User Data".into(), true)),
+        "brave" => Some((
+            Family::Chromium,
+            r"BraveSoftware\Brave-Browser\User Data".into(),
+            true,
+        )),
+        "vivaldi" => Some((Family::Chromium, r"Vivaldi\User Data".into(), true)),
+        "chromium" => Some((Family::Chromium, r"Chromium\User Data".into(), true)),
+        "firefox" => Some((Family::Firefox, r"Mozilla\Firefox".into(), false)),
+        "zen" => Some((Family::Firefox, "zen".into(), false)),
+        _ => None,
+    }
+}
+
+/// Обнаружить профили и контейнеры одного браузера; всё толерантно к отсутствию.
+pub fn discover(browser: &Browser) -> Discovered {
+    let Some((family, rel, is_local)) = family_root(&browser.exe) else {
+        return Discovered::default();
+    };
+    let env_name = if is_local { "LOCALAPPDATA" } else { "APPDATA" };
+    let Ok(base) = std::env::var(env_name) else {
+        return Discovered {
+            family: Some(family),
+            ..Discovered::default()
+        };
+    };
+    let root = PathBuf::from(base).join(rel);
+    match family {
+        Family::Chromium => discover_chromium(&root),
+        Family::Firefox => {
+            let exe_dir = Path::new(&browser.exe)
+                .parent()
+                .map(|p| normalize_path(&p.display().to_string()))
+                .unwrap_or_default();
+            discover_firefox(&root, &exe_dir)
+        }
+    }
+}
+
+fn read_capped(path: &Path, cap: u64) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > cap {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+/// Имя из записи Local State: локальное имя, кроме автоматических «Person N» —
+/// тогда имя аккаунта (gaia), иначе имя папки.
+fn resolve_display_name(entry: &serde_json::Value, dir: &str) -> String {
+    let local = entry.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let gaia = entry
+        .get("gaia_given_name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            entry
+                .get("gaia_name")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+        });
+    if local.is_empty() {
+        gaia.map(str::to_string).unwrap_or_else(|| dir.to_string())
+    } else if local.starts_with("Person ") {
+        gaia.map(str::to_string)
+            .unwrap_or_else(|| local.to_string())
+    } else {
+        local.to_string()
+    }
+}
+
+/// Чистый разбор Local State: (папка, отображаемое имя) в порядке profiles_order.
+pub fn parse_local_state(text: &str, existing_dirs: &HashSet<String>) -> Vec<(String, String)> {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let Some(profile) = root.get("profile") else {
+        return Vec::new();
+    };
+    let Some(info_cache) = profile.get("info_cache").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let excluded = |dir: &str| dir == "Guest Profile" || dir == "System Profile";
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let push = |out: &mut Vec<(String, String)>, seen: &mut HashSet<String>, dir: &str| {
+        if excluded(dir) || !existing_dirs.contains(dir) || !seen.insert(dir.to_string()) {
+            return;
+        }
+        let name = resolve_display_name(&info_cache[dir], dir);
+        out.push((dir.to_string(), name));
+    };
+    if let Some(order) = profile.get("profiles_order").and_then(|v| v.as_array()) {
+        for item in order.iter().filter_map(|v| v.as_str()) {
+            if info_cache.contains_key(item) {
+                push(&mut out, &mut seen, item);
+            }
+        }
+    }
+    for dir in info_cache.keys() {
+        push(&mut out, &mut seen, dir);
+    }
+    out
+}
+
+/// Имя профиля из файла Preferences.
+pub fn parse_preferences_name(text: &str) -> Option<String> {
+    let root: serde_json::Value = serde_json::from_str(text).ok()?;
+    root.get("profile")?
+        .get("name")?
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+}
+
+fn discover_chromium(root: &Path) -> Discovered {
+    let mut discovered = Discovered {
+        family: Some(Family::Chromium),
+        ..Discovered::default()
+    };
+    if !root.is_dir() {
+        return discovered;
+    }
+    let subdirs: Vec<String> = std::fs::read_dir(root)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let existing: HashSet<String> = subdirs.iter().cloned().collect();
+    let mut named: Vec<(String, String)> = Vec::new();
+    if let Some(local_state) = read_capped(&root.join("Local State"), 32 * 1024 * 1024) {
+        named = parse_local_state(&local_state, &existing);
+    }
+    if named.is_empty() {
+        // Фолбэк: скан Preferences в подкаталогах.
+        let mut dirs: Vec<String> = subdirs
+            .iter()
+            .filter(|d| *d != "Guest Profile" && *d != "System Profile")
+            .cloned()
+            .collect();
+        dirs.sort_by(|a, b| {
+            let rank = |d: &str| {
+                if d == "Default" {
+                    0
+                } else if d.starts_with("Profile ") {
+                    1
+                } else {
+                    2
+                }
+            };
+            rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+        });
+        for dir in dirs {
+            if let Some(text) = read_capped(&root.join(&dir).join("Preferences"), 32 * 1024 * 1024)
+                && let Some(name) = parse_preferences_name(&text)
+            {
+                named.push((dir, name));
+            }
+        }
+    }
+    // Picker покажет подстроки только при >1 (build_choices), но список храним всегда:
+    // окно настроек показывает и одиночный профиль.
+    discovered.profiles = named
+        .into_iter()
+        .map(|(dir, name)| DiscoveredProfile {
+            native_default: dir == "Default",
+            id: dir.clone(),
+            path: dir,
+            name,
+        })
+        .collect();
+    discovered
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RawFirefoxProfile {
+    pub name: String,
+    /// Абсолютный путь с исходным регистром (для запуска).
+    pub path: String,
+    /// Нормализованная идентичность (путь в нижнем регистре со слэшами).
+    pub id: String,
+    pub default_flag: bool,
+}
+
+/// Разбор profiles.ini: профили и сырой Default установки (относительный путь как в файле).
+pub fn parse_profiles_ini(
+    text: &str,
+    ini_dir: &Path,
+) -> (Vec<RawFirefoxProfile>, Option<String>, usize) {
+    let mut sections: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            sections.push((line[1..line.len() - 1].trim().to_string(), Vec::new()));
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            if let Some((_, keys)) = sections.last_mut() {
+                keys.push((key.trim().to_lowercase(), value.trim().to_string()));
+            }
+        }
+    }
+    let mut profiles = Vec::new();
+    let mut install_default: Option<String> = None;
+    let mut install_count = 0usize;
+    for (section, keys) in &sections {
+        let get = |k: &str| {
+            keys.iter()
+                .find(|(key, _)| key == k)
+                .map(|(_, v)| v.clone())
+        };
+        let lower = section.to_lowercase();
+        if lower.starts_with("install") {
+            install_count += 1;
+            if install_default.is_none() {
+                install_default = get("default");
+            }
+            continue;
+        }
+        if !lower.starts_with("profile") {
+            continue;
+        }
+        let Some(raw_path) = get("path") else {
+            continue;
+        };
+        let is_relative = get("isrelative").as_deref() == Some("1");
+        let abs = if is_relative || !Path::new(&raw_path).is_absolute() {
+            ini_dir.join(&raw_path)
+        } else {
+            PathBuf::from(&raw_path)
+        };
+        let path = abs.display().to_string();
+        profiles.push(RawFirefoxProfile {
+            name: get("name").unwrap_or_default(),
+            id: normalize_path(&path),
+            path,
+            default_flag: get("default").as_deref() == Some("1"),
+        });
+    }
+    (profiles, install_default, install_count)
+}
+
+fn parse_containers_json(text: &str) -> Vec<DiscoveredContainer> {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let Some(identities) = root.get("identities").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<DiscoveredContainer> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for identity in identities {
+        if identity.get("public").and_then(|v| v.as_bool()) == Some(false) {
+            continue;
+        }
+        let mut name = identity
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if name.is_empty() {
+            if let Some(l10n) = identity.get("l10nId").and_then(|v| v.as_str()) {
+                if let Some(rest) = l10n.strip_prefix("user-context-") {
+                    name = rest.to_string();
+                }
+            }
+        }
+        if name.trim().is_empty() {
+            continue;
+        }
+        let id = match identity.get("userContextId") {
+            Some(v) if v.as_u64().is_some() => v.as_u64().unwrap().to_string(),
+            Some(v) if v.as_str().is_some_and(|s| !s.trim().is_empty()) => {
+                v.as_str().unwrap().to_string()
+            }
+            _ => name.clone(),
+        };
+        if seen.insert(id.clone()) {
+            out.push(DiscoveredContainer { id, name });
+        }
+    }
+    out
+}
+
+fn discover_firefox(root: &Path, exe_dir_normalized: &str) -> Discovered {
+    let mut discovered = Discovered {
+        family: Some(Family::Firefox),
+        ..Discovered::default()
+    };
+    let Some(text) = read_capped(&root.join("profiles.ini"), 4 * 1024 * 1024) else {
+        return discovered;
+    };
+    let (mut profiles, install_default, install_count) = parse_profiles_ini(&text, root);
+    if install_count > 1 {
+        // Сверка установки по compatibility.ini; без совпадений не режем список.
+        let matched: Vec<RawFirefoxProfile> = profiles
+            .iter()
+            .filter(|p| {
+                read_capped(&Path::new(&p.path).join("compatibility.ini"), 64 * 1024)
+                    .and_then(|compat| {
+                        compat.lines().find_map(|line| {
+                            let (k, v) = line.trim().split_once('=')?;
+                            (k.trim().eq_ignore_ascii_case("LastPlatformDir"))
+                                .then(|| normalize_path(v.trim()))
+                        })
+                    })
+                    .is_some_and(|dir| dir == exe_dir_normalized)
+            })
+            .cloned()
+            .collect();
+        if !matched.is_empty() {
+            profiles = matched;
+        }
+    }
+    profiles.retain(|p| Path::new(&p.path).is_dir());
+    if profiles.len() > 1 {
+        let install_id = install_default.as_ref().map(|raw| {
+            let abs = if Path::new(raw).is_absolute() {
+                PathBuf::from(raw)
+            } else {
+                root.join(raw)
+            };
+            normalize_path(&abs.display().to_string())
+        });
+        let native_idx = profiles
+            .iter()
+            .position(|p| Some(&p.id) == install_id.as_ref())
+            .or_else(|| profiles.iter().position(|p| p.default_flag))
+            .unwrap_or(0);
+        discovered.profiles = profiles
+            .iter()
+            .enumerate()
+            .map(|(i, p)| DiscoveredProfile {
+                id: p.id.clone(),
+                name: if p.name.is_empty() {
+                    crate::browsers::exe_stem(&p.path)
+                } else {
+                    p.name.clone()
+                },
+                path: p.path.clone(),
+                native_default: i == native_idx,
+            })
+            .collect();
+        for raw in &profiles {
+            let containers = read_capped(
+                &Path::new(&raw.path).join("containers.json"),
+                4 * 1024 * 1024,
+            )
+            .map(|t| parse_containers_json(&t))
+            .unwrap_or_default();
+            if !containers.is_empty() {
+                discovered.containers.push((raw.id.clone(), containers));
+            }
+        }
+    } else if let Some(only) = profiles.first() {
+        discovered.profiles = vec![DiscoveredProfile {
+            id: only.id.clone(),
+            name: if only.name.is_empty() {
+                crate::browsers::exe_stem(&only.path)
+            } else {
+                only.name.clone()
+            },
+            path: only.path.clone(),
+            native_default: true,
+        }];
+        discovered.single_profile = Some(only.id.clone());
+        let containers = read_capped(
+            &Path::new(&only.path).join("containers.json"),
+            4 * 1024 * 1024,
+        )
+        .map(|t| parse_containers_json(&t))
+        .unwrap_or_default();
+        if !containers.is_empty() {
+            discovered.containers.push((only.id.clone(), containers));
+        }
+    }
+    discovered
+}
+
+/// Экранирование как у .NET `Uri.EscapeDataString`: оставляются только
+/// unreserved-символы RFC 3986, остальное — `%XX` по байтам UTF-8.
+pub fn escape_data_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Трансформ URL контейнера — дословно формат mortenn
+/// (`ext+container:name={Escape(name)}&url={Escape(url)}`); работает только
+/// когда в браузере установлено расширение контейнеров.
+pub fn container_url(url: &str, container_name: &str) -> String {
+    format!(
+        "ext+container:name={}&url={}",
+        escape_data_string(container_name),
+        escape_data_string(url)
+    )
+}
+
+/// Аргументы запуска профиля для argv (без строки аргументов): Chromium —
+/// один элемент с пробелами как есть, Firefox — два элемента `--profile <путь>`.
+pub fn profile_launch_args(family: Family, profile: &DiscoveredProfile) -> Vec<String> {
+    match family {
+        Family::Chromium => vec![format!("--profile-directory={}", profile.id)],
+        Family::Firefox => vec!["--profile".to_string(), profile.path.clone()],
+    }
+}
+
+/// Эффективный профиль по умолчанию: конфиг-default бьёт нативный, нативный — первый.
+pub fn effective_default_profile<'a>(
+    disc: &'a Discovered,
+    prefs: Option<&BrowserProfiles>,
+) -> Option<&'a DiscoveredProfile> {
+    if let Some(wanted) = prefs.and_then(|p| p.default.as_deref())
+        && let Some(found) = disc.profile_by_id(wanted)
+    {
+        return Some(found);
+    }
+    disc.profiles
+        .iter()
+        .find(|p| p.native_default)
+        .or_else(|| disc.profiles.first())
+}
+
+/// Эффективный контейнер профиля: конфиг-default контейнера этого профиля.
+pub fn effective_default_container<'a>(
+    disc: &'a Discovered,
+    prefs: Option<&BrowserProfiles>,
+    profile_id: &str,
+) -> Option<&'a DiscoveredContainer> {
+    let wanted = prefs?
+        .default_containers
+        .iter()
+        .find(|(p, _)| p == profile_id)?;
+    disc.container_by_id(profile_id, &wanted.1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChoiceKind {
+    Browser,
+    Profile,
+    Container,
+}
+
+/// Один видимый выбор окна выбора: строка браузера, профиль или контейнер.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    pub browser: usize,
+    pub kind: ChoiceKind,
+    pub profile: Option<String>,
+    pub container: Option<String>,
+    /// Передавать явный аргумент профиля при запуске (подстрока/контейнер или конфиг-default).
+    pub explicit: bool,
+}
+
+fn visible_containers<'a>(
+    disc: &'a Discovered,
+    prefs: Option<&BrowserProfiles>,
+    profile_id: &str,
+) -> Vec<&'a DiscoveredContainer> {
+    disc.containers_of(profile_id)
+        .iter()
+        .filter(|c| {
+            !prefs.is_none_or(|p| {
+                p.hidden_containers
+                    .iter()
+                    .any(|(prof, cont)| prof == profile_id && cont == &c.id)
+            })
+        })
+        .collect()
+}
+
+/// Плоский список видимых выборов для picker из браузеров, обнаружения и настроек.
+pub fn build_choices(
+    browsers: &[Browser],
+    discovered: &HashMap<String, Discovered>,
+    settings: &Settings,
+) -> Vec<Choice> {
+    let empty = Discovered::default();
+    let mut choices = Vec::new();
+    for (idx, browser) in browsers.iter().enumerate() {
+        let norm = normalize_exe(&browser.exe);
+        let disc = discovered.get(&norm).unwrap_or(&empty);
+        let prefs = settings.profiles_for(&norm);
+        let eff_profile = effective_default_profile(disc, prefs);
+        let eff_profile_id = eff_profile.map(|p| p.id.clone()).or_else(|| {
+            if disc.profiles.is_empty() {
+                disc.single_profile.clone()
+            } else {
+                None
+            }
+        });
+        let eff_container = eff_profile_id
+            .as_deref()
+            .and_then(|pid| effective_default_container(disc, prefs, pid).map(|c| c.id.clone()));
+        let browser_has_profile_rows = disc.profiles.len() > 1;
+        let single_containers = match &disc.single_profile {
+            Some(single) if disc.profiles.len() <= 1 => visible_containers(disc, prefs, single),
+            _ => Vec::new(),
+        };
+        choices.push(Choice {
+            browser: idx,
+            kind: ChoiceKind::Browser,
+            profile: eff_profile_id.clone(),
+            container: eff_container,
+            explicit: prefs.and_then(|p| p.default.as_deref()).is_some(),
+        });
+        let expanded = prefs.is_some_and(|p| p.expanded);
+        if browser_has_profile_rows && expanded {
+            let visible: Vec<&DiscoveredProfile> = disc
+                .profiles
+                .iter()
+                .filter(|p| !prefs.is_none_or(|pr| pr.hidden.contains(&p.id)))
+                .collect();
+            if visible.len() > 1 || !visible.is_empty() {
+                for profile in visible {
+                    let p_container =
+                        effective_default_container(disc, prefs, &profile.id).map(|c| c.id.clone());
+                    choices.push(Choice {
+                        browser: idx,
+                        kind: ChoiceKind::Profile,
+                        profile: Some(profile.id.clone()),
+                        container: p_container,
+                        explicit: true,
+                    });
+                    let profile_expanded =
+                        prefs.is_none_or(|pr| pr.expanded_profiles.contains(&profile.id));
+                    if profile_expanded {
+                        for cont in visible_containers(disc, prefs, &profile.id) {
+                            choices.push(Choice {
+                                browser: idx,
+                                kind: ChoiceKind::Container,
+                                profile: Some(profile.id.clone()),
+                                container: Some(cont.id.clone()),
+                                explicit: true,
+                            });
+                        }
+                    }
+                }
+            }
+        } else if !single_containers.is_empty() && expanded {
+            let single = disc.single_profile.clone().unwrap_or_default();
+            for cont in single_containers {
+                choices.push(Choice {
+                    browser: idx,
+                    kind: ChoiceKind::Container,
+                    profile: Some(single.clone()),
+                    container: Some(cont.id.clone()),
+                    explicit: false,
+                });
+            }
+        }
+    }
+    choices
+}
+
+/// Итог резолва запуска для одного выбора.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedLaunch {
+    pub args: Vec<String>,
+    pub container_name: Option<String>,
+}
+
+/// Аргументы и трансформ URL для выбора picker. Неизвестный профиль — пустой результат.
+pub fn resolve_choice(choice: &Choice, disc: &Discovered) -> ResolvedLaunch {
+    let mut args = Vec::new();
+    if choice.explicit
+        && let Some(pid) = &choice.profile
+        && let Some(profile) = disc.profile_by_id(pid)
+        && let Some(family) = disc.family
+    {
+        args = profile_launch_args(family, profile);
+    }
+    let container_name = choice.container.as_ref().and_then(|cid| {
+        let pid = choice.profile.as_deref().unwrap_or("");
+        disc.container_by_id(pid, cid).map(|c| c.name.clone())
+    });
+    ResolvedLaunch {
+        args,
+        container_name,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleResolve {
+    Launch,
+    MissingProfile,
+}
+
+/// Запуск по правилу: профиль из правила обязан существовать в обнаружении
+/// (иначе вызывающий уходит в picker); без профиля — эффективный default.
+pub fn resolve_rule(
+    rule: &crate::rules::Rule,
+    disc: &Discovered,
+    prefs: Option<&BrowserProfiles>,
+) -> (RuleResolve, ResolvedLaunch) {
+    match &rule.profile {
+        Some(pr) => {
+            let profile = disc.profile_by_id(&pr.profile);
+            let is_single = disc.single_profile.as_deref() == Some(pr.profile.as_str());
+            if profile.is_none() && !is_single {
+                return (RuleResolve::MissingProfile, ResolvedLaunch::default());
+            }
+            let mut container_name = None;
+            if let Some(cid) = &pr.container {
+                match disc.container_by_id(&pr.profile, cid) {
+                    Some(cont) => container_name = Some(cont.name.clone()),
+                    None => {
+                        return (RuleResolve::MissingProfile, ResolvedLaunch::default());
+                    }
+                }
+            }
+            let args = match (profile, disc.family) {
+                (Some(p), Some(family)) => profile_launch_args(family, p),
+                _ => Vec::new(),
+            };
+            (
+                RuleResolve::Launch,
+                ResolvedLaunch {
+                    args,
+                    container_name,
+                },
+            )
+        }
+        None => {
+            let eff = effective_default_profile(disc, prefs);
+            let args = if prefs.and_then(|p| p.default.as_deref()).is_some() {
+                match (eff, disc.family) {
+                    (Some(p), Some(family)) => profile_launch_args(family, p),
+                    _ => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            let eff_id = eff
+                .map(|p| p.id.clone())
+                .or_else(|| disc.single_profile.clone());
+            let container_name = eff_id.as_deref().and_then(|pid| {
+                effective_default_container(disc, prefs, pid).map(|c| c.name.clone())
+            });
+            (
+                RuleResolve::Launch,
+                ResolvedLaunch {
+                    args,
+                    container_name,
+                },
+            )
+        }
+    }
+}
+
+impl Default for ResolvedLaunch {
+    fn default() -> Self {
+        ResolvedLaunch {
+            args: Vec::new(),
+            container_name: None,
+        }
+    }
+}
+
+/// Какой профиль запомнить в правило из выбора picker: явная подстрока/контейнер —
+/// выбранное; строка браузера — только если задан конфиг-default профиля или контейнера.
+pub fn stored_profile_ref(
+    choice: &Choice,
+    disc: &Discovered,
+    prefs: Option<&BrowserProfiles>,
+) -> Option<ProfileRef> {
+    match choice.kind {
+        ChoiceKind::Profile | ChoiceKind::Container => Some(ProfileRef {
+            profile: choice.profile.clone()?,
+            container: choice.container.clone(),
+        }),
+        ChoiceKind::Browser => {
+            let eff = effective_default_profile(disc, prefs)?;
+            let container = effective_default_container(disc, prefs, &eff.id)
+                .map(|c| c.id.clone())
+                .or_else(|| choice.container.clone());
+            if prefs.and_then(|p| p.default.as_deref()).is_some() || container.is_some() {
+                Some(ProfileRef {
+                    profile: eff.id.clone(),
+                    container,
+                })
+            } else {
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn dirs(names: &[&str]) -> HashSet<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn local_state_order_names_and_exclusions() {
+        let text = r#"{"profile":{"profiles_order":["Profile 2","Default","Profile 1","Guest Profile"],"info_cache":{
+            "Default":{"name":"Person 1","gaia_given_name":"Ada"},
+            "Profile 1":{"name":"Work"},
+            "Profile 2":{"name":"Personal"},
+            "Guest Profile":{"name":"Guest"},
+            "Profile 9":{"name":"Gone"}
+        }}}"#;
+        let out = parse_local_state(
+            text,
+            &dirs(&["Default", "Profile 1", "Profile 2", "Guest Profile"]),
+        );
+        assert_eq!(
+            out,
+            vec![
+                ("Profile 2".to_string(), "Personal".to_string()),
+                ("Default".to_string(), "Ada".to_string()),
+                ("Profile 1".to_string(), "Work".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn preferences_name_parsed_and_missing_skipped() {
+        assert_eq!(
+            parse_preferences_name(r#"{"profile":{"name":"Work"}}"#).as_deref(),
+            Some("Work")
+        );
+        assert_eq!(parse_preferences_name(r#"{"profile":{}}"#), None);
+        assert_eq!(parse_preferences_name("not json"), None);
+    }
+
+    #[test]
+    fn profiles_ini_relative_install_and_default_flag() {
+        let text = "[Profile0]\nName=Main\nIsRelative=1\nPath=Profiles/abc.default\nDefault=1\n\n[Profile1]\nName=Alt\nIsRelative=0\nPath=D:\\FF\\alt\n\n[Install1]\nDefault=Profiles/xyz.default\n";
+        let (profiles, install_default, installs) = parse_profiles_ini(text, Path::new(r"C:\FF"));
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(
+            profiles[0].path.replace('/', "\\"),
+            r"C:\FF\Profiles\abc.default"
+        );
+        assert_eq!(install_default.as_deref(), Some("Profiles/xyz.default"));
+        assert_eq!(installs, 1);
+        assert!(profiles[0].default_flag);
+    }
+
+    #[test]
+    fn containers_parse_skips_private_and_dedupes() {
+        let text = r#"{"identities":[
+            {"userContextId":1,"name":"Finance","public":true},
+            {"userContextId":2,"name":"Secret","public":false},
+            {"userContextId":1,"name":"Finance again","public":true},
+            {"l10nId":"user-context-shopping","public":true}
+        ]}"#;
+        let out = parse_containers_json(text);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].id, "1");
+        assert_eq!(out[0].name, "Finance");
+        assert_eq!(out[1].name, "shopping");
+    }
+
+    #[test]
+    fn escape_and_container_url_match_mortenn_format() {
+        assert_eq!(escape_data_string("R&D x/y"), "R%26D%20x%2Fy");
+        assert_eq!(
+            container_url("https://example.com/a?b=1&c=2", "R&D"),
+            "ext+container:name=R%26D&url=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1%26c%3D2"
+        );
+    }
+
+    fn disc_chromium() -> Discovered {
+        Discovered {
+            family: Some(Family::Chromium),
+            profiles: vec![
+                DiscoveredProfile {
+                    id: "Default".into(),
+                    name: "Main".into(),
+                    path: "Default".into(),
+                    native_default: true,
+                },
+                DiscoveredProfile {
+                    id: "Profile 1".into(),
+                    name: "Work".into(),
+                    path: "Profile 1".into(),
+                    native_default: false,
+                },
+            ],
+            single_profile: None,
+            containers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn choices_collapsed_single_and_expanded_hidden_filtered() {
+        let browsers = vec![Browser {
+            name: "Chrome".into(),
+            exe: r"C:\X\chrome.exe".into(),
+            arg_template: vec![],
+            is_default: false,
+            exists: true,
+        }];
+        let disc = disc_chromium();
+        let mut map = HashMap::new();
+        map.insert(normalize_exe(&browsers[0].exe), disc);
+        let settings = Settings::default();
+        let collapsed = build_choices(&browsers, &map, &settings);
+        assert_eq!(collapsed.len(), 1);
+        assert_eq!(collapsed[0].kind, ChoiceKind::Browser);
+
+        let mut expanded_settings = Settings::default();
+        expanded_settings
+            .profiles_for_mut(&normalize_exe(&browsers[0].exe))
+            .expanded = true;
+        expanded_settings
+            .profiles_for_mut(&normalize_exe(&browsers[0].exe))
+            .hidden = vec!["Profile 1".to_string()];
+        let expanded = build_choices(&browsers, &map, &expanded_settings);
+        // Профиль 1 скрыт: только браузер + Default-подстрока.
+        assert_eq!(expanded.len(), 2);
+        assert_eq!(expanded[1].kind, ChoiceKind::Profile);
+    }
+
+    #[test]
+    fn resolve_rule_missing_profile_and_container_transform() {
+        let disc = disc_chromium();
+        let prefs = BrowserProfiles {
+            browser: "x".into(),
+            ..BrowserProfiles::default()
+        };
+        let missing = crate::rules::Rule {
+            pattern: "a.com".into(),
+            target: "x".into(),
+            enabled: true,
+            profile: Some(crate::rules::ProfileRef {
+                profile: "Profile 9".into(),
+                container: None,
+            }),
+        };
+        assert_eq!(
+            resolve_rule(&missing, &disc, Some(&prefs)).0,
+            RuleResolve::MissingProfile
+        );
+
+        let ok = crate::rules::Rule {
+            pattern: "a.com".into(),
+            target: "x".into(),
+            enabled: true,
+            profile: Some(crate::rules::ProfileRef {
+                profile: "Profile 1".into(),
+                container: None,
+            }),
+        };
+        let (status, resolved) = resolve_rule(&ok, &disc, Some(&prefs));
+        assert_eq!(status, RuleResolve::Launch);
+        assert_eq!(resolved.args, vec!["--profile-directory=Profile 1"]);
+    }
+
+    #[test]
+    fn stored_ref_only_when_explicit_or_configured() {
+        let disc = disc_chromium();
+        let prefs = BrowserProfiles::default();
+        let browser_choice = Choice {
+            browser: 0,
+            kind: ChoiceKind::Browser,
+            profile: Some("Default".to_string()),
+            container: None,
+            explicit: false,
+        };
+        assert_eq!(
+            stored_profile_ref(&browser_choice, &disc, Some(&prefs)),
+            None
+        );
+        let profile_choice = Choice {
+            browser: 0,
+            kind: ChoiceKind::Profile,
+            profile: Some("Profile 1".to_string()),
+            container: None,
+            explicit: true,
+        };
+        assert_eq!(
+            stored_profile_ref(&profile_choice, &disc, Some(&prefs))
+                .unwrap()
+                .profile,
+            "Profile 1"
+        );
+    }
+
+    #[test]
+    fn launch_args_per_family() {
+        let chromium = DiscoveredProfile {
+            id: "Profile 1".into(),
+            name: "Work".into(),
+            path: "Profile 1".into(),
+            native_default: false,
+        };
+        assert_eq!(
+            profile_launch_args(Family::Chromium, &chromium),
+            vec!["--profile-directory=Profile 1".to_string()]
+        );
+        let firefox = DiscoveredProfile {
+            id: r"c:\ff\p1".into(),
+            name: "Main".into(),
+            path: r"C:\FF\P1".into(),
+            native_default: true,
+        };
+        assert_eq!(
+            profile_launch_args(Family::Firefox, &firefox),
+            vec!["--profile".to_string(), r"C:\FF\P1".to_string()]
+        );
+    }
+}

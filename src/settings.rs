@@ -52,6 +52,10 @@ const STRINGS: &[(&str, &str)] = &[
         "The browser will stay out of the list until you refresh it.",
     ),
     ("Открыть", "Open"),
+    ("Профиль", "Profile"),
+    ("Контейнер", "Container"),
+    ("Основной", "Default profile"),
+    ("Сделать основным", "Make default"),
     ("Введите адрес", "Enter an address"),
     ("Неверный адрес", "Invalid address"),
     ("Добавить браузер…", "Add a browser…"),
@@ -168,6 +172,10 @@ enum RowAction {
     EditRule(usize),
     DeleteRule(usize),
     ToggleRule(usize),
+    SetDefaultProfile(String, String),
+    ToggleProfileHidden(String, String),
+    SetDefaultContainer(String, String, String),
+    ToggleContainerHidden(String, String, String),
 }
 
 enum DeleteKind {
@@ -195,6 +203,12 @@ struct RuleEditor {
     pattern: String,
     /// Выбор селекта: 0 — пусто, дальше по списку всех браузеров.
     choice: usize,
+    /// Выбор профиля: 0 — по умолчанию браузера, дальше профили выбранного.
+    profile_choice: usize,
+    /// Выбор контейнера: 0 — без контейнера, дальше контейнеры выбранного профиля.
+    container_choice: usize,
+    /// Нормализованный exe прошлого выбранного браузера (сброс выборов при смене).
+    last_browser: String,
     editing: Option<usize>,
 }
 
@@ -220,6 +234,7 @@ pub struct SettingsApp {
     icons: crate::exe_icons::IconCache,
     /// Текстура точной дельты программы для About; внешний `None` — ещё не грузили.
     program_icon: Option<Option<egui::TextureHandle>>,
+    discovered: std::collections::HashMap<String, crate::profiles::Discovered>,
 }
 
 impl SettingsApp {
@@ -233,6 +248,15 @@ impl SettingsApp {
         crate::accent::install(&cc.egui_ctx, config.theme.to_kit());
         anvil_ui::lang::set_language(&cc.egui_ctx, lang);
         let rows = Self::build_rows(crate::registry::discover(), &config);
+        let discovered: std::collections::HashMap<String, crate::profiles::Discovered> = rows
+            .iter()
+            .map(|r| {
+                (
+                    normalize_exe(&r.browser.exe),
+                    crate::profiles::discover(&r.browser),
+                )
+            })
+            .collect();
         SettingsApp {
             config,
             lang,
@@ -251,6 +275,7 @@ impl SettingsApp {
             last_height,
             icons: crate::exe_icons::IconCache::default(),
             program_icon: None,
+            discovered,
         }
     }
 
@@ -279,6 +304,7 @@ impl SettingsApp {
             last_height: HEIGHT,
             icons: crate::exe_icons::IconCache::default(),
             program_icon: None,
+            discovered: crate::picker::demo_discovered(),
         }
     }
 
@@ -414,7 +440,45 @@ impl SettingsApp {
             }
             RowAction::Refresh => {
                 let browsers = crate::config::rescan(self.found_now(), &mut self.config);
+                self.discovered = if self.shots.is_some() {
+                    crate::picker::demo_discovered()
+                } else {
+                    browsers
+                        .iter()
+                        .map(|b| (normalize_exe(&b.exe), crate::profiles::discover(b)))
+                        .collect()
+                };
+                crate::config::prune_profile_prefs(&mut self.config, &self.discovered);
                 self.rows = Self::rows_from_effective(browsers, &self.config);
+                self.save();
+            }
+            RowAction::SetDefaultProfile(norm, id) => {
+                self.config.profiles_for_mut(&norm).default = Some(id);
+                self.save();
+            }
+            RowAction::ToggleProfileHidden(norm, id) => {
+                let prefs = self.config.profiles_for_mut(&norm);
+                if prefs.hidden.iter().any(|x| *x == id) {
+                    prefs.hidden.retain(|x| *x != id);
+                } else {
+                    prefs.hidden.push(id);
+                }
+                self.save();
+            }
+            RowAction::SetDefaultContainer(norm, profile, container) => {
+                let prefs = self.config.profiles_for_mut(&norm);
+                prefs.default_containers.retain(|(p, _)| p != &profile);
+                prefs.default_containers.push((profile, container));
+                self.save();
+            }
+            RowAction::ToggleContainerHidden(norm, profile, container) => {
+                let prefs = self.config.profiles_for_mut(&norm);
+                let key = (profile, container);
+                if prefs.hidden_containers.contains(&key) {
+                    prefs.hidden_containers.retain(|x| *x != key);
+                } else {
+                    prefs.hidden_containers.push(key);
+                }
                 self.save();
             }
             RowAction::Register => {
@@ -435,6 +499,9 @@ impl SettingsApp {
                 self.rule_editor = Some(RuleEditor {
                     pattern: String::new(),
                     choice: 0,
+                    profile_choice: 0,
+                    container_choice: 0,
+                    last_browser: String::new(),
                     editing: None,
                 });
             }
@@ -445,9 +512,28 @@ impl SettingsApp {
                         .iter()
                         .position(|r| normalize_exe(&r.browser.exe) == rule.target)
                         .map_or(0, |pos| pos + 1);
+                    let (mut profile_choice, mut container_choice) = (0usize, 0usize);
+                    if let (Some(pr), Some(disc)) =
+                        (&rule.profile, self.discovered.get(&rule.target))
+                    {
+                        if let Some(pos) = disc.profiles.iter().position(|p| p.id == pr.profile) {
+                            profile_choice = pos + 1;
+                        }
+                        if let Some(cid) = &pr.container
+                            && let Some(cpos) = disc
+                                .containers_of(&pr.profile)
+                                .iter()
+                                .position(|c| &c.id == cid)
+                        {
+                            container_choice = cpos + 1;
+                        }
+                    }
                     self.rule_editor = Some(RuleEditor {
                         pattern: rule.pattern.clone(),
                         choice,
+                        profile_choice,
+                        container_choice,
+                        last_browser: rule.target.clone(),
                         editing: Some(i),
                     });
                 }
@@ -523,6 +609,9 @@ impl SettingsApp {
                     self.rule_editor = Some(RuleEditor {
                         pattern: String::new(),
                         choice: 0,
+                        profile_choice: 0,
+                        container_choice: 0,
+                        last_browser: String::new(),
                         editing: None,
                     });
                 }
@@ -880,6 +969,59 @@ impl SettingsApp {
             options.iter().map(|(i, s)| (*i, s.as_str())).collect();
         let parsed = classify(&editor.pattern);
         let no_browser = editor.choice == 0;
+        let selected_norm = if editor.choice > 0 {
+            self.rows
+                .get(editor.choice - 1)
+                .map(|r| normalize_exe(&r.browser.exe))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if editor.last_browser != selected_norm {
+            editor.profile_choice = 0;
+            editor.container_choice = 0;
+            editor.last_browser = selected_norm.clone();
+        }
+        let disc = self.discovered.get(&selected_norm).cloned();
+        let profile_options: Vec<(usize, String)> = {
+            let mut v = vec![(0usize, text(self.lang, "По умолчанию").to_string())];
+            if let Some(d) = &disc {
+                for (i, profile) in d.profiles.iter().enumerate() {
+                    v.push((i + 1, profile.name.clone()));
+                }
+            }
+            v
+        };
+        let profile_option_refs: Vec<(usize, &str)> = profile_options
+            .iter()
+            .map(|(i, s)| (*i, s.as_str()))
+            .collect();
+        if editor.profile_choice >= profile_options.len() {
+            editor.profile_choice = 0;
+        }
+        let container_profile_id: Option<String> = if editor.profile_choice > 0 {
+            disc.as_ref()
+                .and_then(|d| d.profiles.get(editor.profile_choice - 1))
+                .map(|pr| pr.id.clone())
+        } else {
+            disc.as_ref().and_then(|d| d.single_profile.clone())
+        };
+        let container_options: Vec<(usize, String)> = {
+            let mut v = vec![(0usize, text(self.lang, "По умолчанию").to_string())];
+            if let (Some(d), Some(pid)) = (&disc, &container_profile_id) {
+                for (i, cont) in d.containers_of(pid).iter().enumerate() {
+                    v.push((i + 1, cont.name.clone()));
+                }
+            }
+            v
+        };
+        let container_option_refs: Vec<(usize, &str)> = container_options
+            .iter()
+            .map(|(i, s)| (*i, s.as_str()))
+            .collect();
+        if editor.container_choice >= container_options.len() {
+            editor.container_choice = 0;
+        }
         let title = if editor.editing.is_some() {
             text(self.lang, "Изменить правило").to_string()
         } else {
@@ -912,8 +1054,8 @@ impl SettingsApp {
                 });
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical()
-                    .max_height(172.0)
-                    .min_scrolled_height(172.0)
+                    .max_height(116.0)
+                    .min_scrolled_height(116.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.label(RichText::new(text(self.lang, "Шаблон")).color(p.text));
@@ -947,22 +1089,43 @@ impl SettingsApp {
                                 }
                             },
                         }
-                        ui.add_space(8.0);
-                        ui.label(RichText::new(text(self.lang, "Браузер")).color(p.text));
-                        ui.add_space(4.0);
-                        let width = ui.available_width();
-                        let sel_resp = widgets::select(ui, &mut editor.choice, &option_refs, width);
-                        let _ = sel_resp.changed();
-                        if no_browser {
-                            ui.painter().rect(
-                                sel_resp.rect,
-                                anvil_ui::theme::radius::CONTROL,
-                                egui::Color32::TRANSPARENT,
-                                Stroke::new(1.0, p.danger),
-                                egui::StrokeKind::Inside,
-                            );
-                        }
                     });
+                ui.add_space(8.0);
+                anvil_ui::chrome::setting_row(ui, text(self.lang, "Браузер"), |ui| {
+                    let sel_resp = widgets::select(ui, &mut editor.choice, &option_refs, 210.0);
+                    let _ = sel_resp.changed();
+                    if no_browser {
+                        ui.painter().rect(
+                            sel_resp.rect,
+                            anvil_ui::theme::radius::CONTROL,
+                            egui::Color32::TRANSPARENT,
+                            Stroke::new(1.0, p.danger),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                });
+                if profile_options.len() > 1 {
+                    anvil_ui::chrome::setting_row(ui, text(self.lang, "Профиль"), |ui| {
+                        let _ = widgets::select(
+                            ui,
+                            &mut editor.profile_choice,
+                            &profile_option_refs,
+                            210.0,
+                        )
+                        .changed();
+                    });
+                }
+                if container_options.len() > 1 {
+                    anvil_ui::chrome::setting_row(ui, text(self.lang, "Контейнер"), |ui| {
+                        let _ = widgets::select(
+                            ui,
+                            &mut editor.container_choice,
+                            &container_option_refs,
+                            210.0,
+                        )
+                        .changed();
+                    });
+                }
                 // Ошибка выбора браузера закреплена под прокруткой: видна без скролла.
                 ui.add_space(4.0);
                 if no_browser {
@@ -1000,6 +1163,24 @@ impl SettingsApp {
         if save {
             let target_idx = editor.choice - 1;
             if let Some(row) = self.rows.get(target_idx) {
+                let profile_ref = match (&disc, &container_profile_id) {
+                    (Some(d), Some(pid))
+                        if editor.profile_choice > 0 || editor.container_choice > 0 =>
+                    {
+                        let container = if editor.container_choice > 0 {
+                            d.containers_of(pid)
+                                .get(editor.container_choice - 1)
+                                .map(|c| c.id.clone())
+                        } else {
+                            None
+                        };
+                        Some(crate::rules::ProfileRef {
+                            profile: pid.clone(),
+                            container,
+                        })
+                    }
+                    _ => None,
+                };
                 let rule = Rule {
                     pattern: normalize_pattern_text(&editor.pattern),
                     target: normalize_exe(&row.browser.exe),
@@ -1007,6 +1188,7 @@ impl SettingsApp {
                         Some(i) => self.config.rules.get(i).is_none_or(|r| r.enabled),
                         None => true,
                     },
+                    profile: profile_ref,
                 };
                 match editor.editing {
                     Some(i) => {
@@ -1107,6 +1289,7 @@ impl SettingsApp {
                         self.config.removed.push(norm.clone());
                     }
                     self.config.set_hidden(&norm, false);
+                    self.config.profiles.retain(|pr| pr.browser != norm);
                     self.rebuild_rows();
                     self.record_and_save_order();
                 }
@@ -1199,6 +1382,88 @@ impl SettingsApp {
         // Закрытие — Esc/щелчком мимо (Modal); крестика у макета About кита нет.
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.about_open = false;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn container_rows(
+        &self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        action: &mut Option<RowAction>,
+        norm: &str,
+        disc: &crate::profiles::Discovered,
+        prefs: Option<&crate::config::BrowserProfiles>,
+        profile_id: &str,
+        indent: f32,
+    ) {
+        let lang = self.lang;
+        let eff_container = crate::profiles::effective_default_container(disc, prefs, profile_id)
+            .map(|c| c.id.clone());
+        for cont in disc.containers_of(profile_id) {
+            let hidden = prefs.is_some_and(|pr| {
+                pr.hidden_containers
+                    .iter()
+                    .any(|(prof, cid)| prof == profile_id && cid == &cont.id)
+            });
+            egui::Frame::new()
+                .fill(p.card)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(anvil_ui::theme::radius::CARD)
+                .inner_margin(Margin {
+                    left: indent as i8,
+                    right: 10,
+                    top: 6,
+                    bottom: 6,
+                })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            let name_color = if hidden { p.faint } else { p.text };
+                            ui.label(
+                                RichText::new(truncate(&cont.name, 28))
+                                    .size(14.0)
+                                    .color(name_color),
+                            )
+                            .on_hover_text(cont.name.clone());
+                            let path_color = if hidden { Some(p.faint) } else { None };
+                            widgets::mono(ui, &truncate(&cont.id, 30), path_color)
+                                .on_hover_text(cont.id.clone());
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let mut show = !hidden;
+                            let toggle = widgets::toggle(ui, &mut show, "");
+                            toggle
+                                .on_hover_text(text(lang, "Показать в окне выбора"))
+                                .clicked()
+                                .then(|| {
+                                    *action = Some(RowAction::ToggleContainerHidden(
+                                        norm.to_string(),
+                                        profile_id.to_string(),
+                                        cont.id.clone(),
+                                    ))
+                                });
+                            let is_default = eff_container.as_deref() == Some(cont.id.as_str());
+                            if ui
+                                .add(egui::RadioButton::new(is_default, ""))
+                                .on_hover_text(text(lang, "Сделать основным"))
+                                .clicked()
+                            {
+                                *action = Some(RowAction::SetDefaultContainer(
+                                    norm.to_string(),
+                                    profile_id.to_string(),
+                                    cont.id.clone(),
+                                ));
+                            }
+                            if is_default {
+                                widgets::badge(ui, text(lang, "Основной"), Tone::Accent);
+                            } else if hidden {
+                                widgets::badge(ui, text(lang, "Выключен"), Tone::Neutral);
+                            }
+                        });
+                    });
+                });
+            ui.add_space(4.0);
         }
     }
 
@@ -1338,6 +1603,124 @@ impl SettingsApp {
                 .response
                 .rect;
             let _ = rect;
+            if let Some(disc) = self.discovered.get(&norm) {
+                let prefs = self.config.profiles_for(&norm);
+                let eff_default_id =
+                    crate::profiles::effective_default_profile(disc, prefs).map(|pr| pr.id.clone());
+                for prof in disc.profiles.clone() {
+                    let prof_hidden =
+                        prefs.is_some_and(|pr| pr.hidden.iter().any(|x| *x == prof.id));
+                    let is_default = eff_default_id.as_deref() == Some(prof.id.as_str());
+                    egui::Frame::new()
+                        .fill(p.card)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(anvil_ui::theme::radius::CARD)
+                        .inner_margin(Margin {
+                            left: 46,
+                            right: 10,
+                            top: 6,
+                            bottom: 6,
+                        })
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    let name_color = if prof_hidden { p.faint } else { p.text };
+                                    ui.label(
+                                        RichText::new(truncate(&prof.name, 28))
+                                            .size(14.0)
+                                            .color(name_color),
+                                    )
+                                    .on_hover_text(prof.name.clone());
+                                    let path_color = if prof_hidden { Some(p.faint) } else { None };
+                                    let mono_text = truncate(&prof.id, 30);
+                                    widgets::mono(ui, &mono_text, path_color)
+                                        .on_hover_text(prof.id.clone());
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let mut show = !prof_hidden;
+                                    let toggle = widgets::toggle(ui, &mut show, "");
+                                    toggle
+                                        .on_hover_text(text(lang, "Показать в окне выбора"))
+                                        .clicked()
+                                        .then(|| {
+                                            action = Some(RowAction::ToggleProfileHidden(
+                                                norm.clone(),
+                                                prof.id.clone(),
+                                            ))
+                                        });
+                                    if ui
+                                        .add(egui::RadioButton::new(is_default, ""))
+                                        .on_hover_text(text(lang, "Сделать основным"))
+                                        .clicked()
+                                    {
+                                        action = Some(RowAction::SetDefaultProfile(
+                                            norm.clone(),
+                                            prof.id.clone(),
+                                        ));
+                                    }
+                                    if is_default {
+                                        widgets::badge(ui, text(lang, "Основной"), Tone::Accent);
+                                    } else if prof_hidden {
+                                        widgets::badge(ui, text(lang, "Выключен"), Tone::Neutral);
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(4.0);
+                    self.container_rows(ui, p, &mut action, &norm, disc, prefs, &prof.id, 82.0);
+                }
+                if disc.profiles.len() <= 1
+                    && let Some(single) = disc.single_profile.clone()
+                {
+                    let single_hidden =
+                        prefs.is_some_and(|pr| pr.hidden.iter().any(|x| *x == single));
+                    let single_name = disc
+                        .profiles
+                        .first()
+                        .map(|pr| pr.name.clone())
+                        .unwrap_or_else(|| single.clone());
+                    egui::Frame::new()
+                        .fill(p.card)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(anvil_ui::theme::radius::CARD)
+                        .inner_margin(Margin {
+                            left: 46,
+                            right: 10,
+                            top: 6,
+                            bottom: 6,
+                        })
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    let name_color = if single_hidden { p.faint } else { p.text };
+                                    ui.label(
+                                        RichText::new(truncate(&single_name, 28))
+                                            .size(14.0)
+                                            .color(name_color),
+                                    )
+                                    .on_hover_text(single_name.clone());
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let mut show = !single_hidden;
+                                    let toggle = widgets::toggle(ui, &mut show, "");
+                                    toggle
+                                        .on_hover_text(text(lang, "Показать в окне выбора"))
+                                        .clicked()
+                                        .then(|| {
+                                            action = Some(RowAction::ToggleProfileHidden(
+                                                norm.clone(),
+                                                single.clone(),
+                                            ))
+                                        });
+                                    ui.add(egui::RadioButton::new(true, ""));
+                                    widgets::badge(ui, text(lang, "Основной"), Tone::Accent);
+                                });
+                            });
+                        });
+                    ui.add_space(4.0);
+                    self.container_rows(ui, p, &mut action, &norm, disc, prefs, &single, 82.0);
+                }
+            }
             ui.add_space(4.0);
         }
         ui.add_space(4.0);
@@ -1433,7 +1816,7 @@ impl SettingsApp {
             let (browser_name, badge_label, badge_tone) = match &target {
                 Some(browser) => {
                     let (label, tone) = Self::status(browser, lang);
-                    (browser.name.clone(), label, tone)
+                    (self.rule_target_label(rule), label, tone)
                 }
                 None => (
                     exe_stem(&rule.target),
@@ -1548,6 +1931,31 @@ impl SettingsApp {
         });
     }
 
+    /// «Браузер · Профиль · Контейнер» для правила (имя браузера, если цель не найдена — stem exe).
+    fn rule_target_label(&self, rule: &crate::rules::Rule) -> String {
+        let browser_name = self
+            .find_row(&rule.target)
+            .map(|b| b.name.clone())
+            .unwrap_or_else(|| exe_stem(&rule.target));
+        let Some(pr) = &rule.profile else {
+            return browser_name;
+        };
+        let disc = self.discovered.get(&rule.target);
+        let profile_name = disc
+            .and_then(|d| d.profile_by_id(&pr.profile))
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| pr.profile.clone());
+        let mut label = format!("{browser_name} · {profile_name}");
+        if let Some(cid) = &pr.container {
+            let container_name = disc
+                .and_then(|d| d.container_by_id(&pr.profile, cid))
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| cid.clone());
+            label.push_str(&format!(" · {container_name}"));
+        }
+        label
+    }
+
     fn test_result(&self) -> String {
         let lang = self.lang;
         let url = match normalize_test_url(&self.test_url) {
@@ -1562,7 +1970,7 @@ impl SettingsApp {
             Some(found) => match self.find_row(&found.rule.target) {
                 Some(browser) if browser.exists => fill2(
                     text(lang, "Откроется: {} — правило {}"),
-                    &browser.name,
+                    &self.rule_target_label(found.rule),
                     &found.rule.pattern,
                 ),
                 _ => fill1(
@@ -1694,23 +2102,39 @@ fn demo_config() -> Settings {
                 pattern: "ru.youtube.com".to_string(),
                 target: norm(0),
                 enabled: true,
+                profile: Some(crate::rules::ProfileRef {
+                    profile: "Default".to_string(),
+                    container: None,
+                }),
             },
             Rule {
                 pattern: "us.youtube.com".to_string(),
                 target: offline.clone(),
                 enabled: true,
+                profile: None,
             },
             Rule {
                 pattern: "youtube.com".to_string(),
                 target: norm(2),
                 enabled: true,
+                profile: None,
             },
             Rule {
                 pattern: "*.com".to_string(),
                 target: norm(1),
                 enabled: true,
+                profile: None,
             },
         ],
+        profiles: vec![crate::config::BrowserProfiles {
+            browser: norm(0),
+            default: Some("Default".to_string()),
+            hidden: vec!["Profile 3".to_string()],
+            expanded: true,
+            expanded_profiles: Vec::new(),
+            default_containers: Vec::new(),
+            hidden_containers: Vec::new(),
+        }],
         ..Settings::default()
     };
     settings.set_hidden(&norm(2), true);

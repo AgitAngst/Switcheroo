@@ -20,6 +20,7 @@ mod browsers;
 mod config;
 mod exe_icons;
 mod picker;
+mod profiles;
 mod registry;
 mod rules;
 mod settings;
@@ -88,10 +89,26 @@ fn run_url(url: String) -> ExitCode {
                 .find(|b| browsers::normalize_exe(&b.exe) == target_norm)
             {
                 if browser.exists {
-                    match browsers::launch(browser, &url, &browsers::current_env()) {
-                        Ok(_child) => return ExitCode::SUCCESS,
-                        Err(err) => {
-                            eprintln!("switcheroo: rule launch failed: {err}");
+                    let disc = profiles::discover(browser);
+                    let prefs = config.profiles_for(target_norm).cloned();
+                    let (status, resolved) =
+                        profiles::resolve_rule(hit.rule, &disc, prefs.as_ref());
+                    if status == profiles::RuleResolve::Launch {
+                        let transformed = resolved
+                            .container_name
+                            .as_ref()
+                            .map(|name| profiles::container_url(&url, name));
+                        match browsers::launch_choice(
+                            browser,
+                            &url,
+                            &resolved.args,
+                            transformed.as_deref(),
+                            &browsers::current_env(),
+                        ) {
+                            Ok(_child) => return ExitCode::SUCCESS,
+                            Err(err) => {
+                                eprintln!("switcheroo: rule launch failed: {err}");
+                            }
                         }
                     }
                 }
