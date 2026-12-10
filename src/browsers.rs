@@ -307,6 +307,34 @@ pub fn build_browsers(
     browsers
 }
 
+/// Переключатель шаблона, берущий URL следующим отдельным аргументом:
+/// `--single-argument %1` у Chromium-семейства и `-url %1` у Firefox.
+/// Дополнительные аргументы нельзя ставить между таким переключателем и URL —
+/// браузер возьмёт их за адрес (флаг профиля Chromium открывает как поиск).
+fn is_url_value_switch(arg: &str) -> bool {
+    arg.eq_ignore_ascii_case("--single-argument") || arg.eq_ignore_ascii_case("-url")
+}
+
+/// Индекс вставки дополнительных аргументов в уже развёрнутый [`launch_args`]:
+/// перед аргументом с плейсхолдером URL (`%1`/`%s`, в т.ч. внутри большего
+/// аргумента), а если перед ним стоит URL-переключатель (`--single-argument`,
+/// `-url`) — перед ним же. Без плейсхолдера URL дописан последним аргументом,
+/// вставка — перед ним.
+pub(crate) fn extra_args_insert_index(template: &[String], args_len: usize) -> usize {
+    match template
+        .iter()
+        .position(|a| a.contains("%1") || a.contains("%s"))
+    {
+        Some(mut idx) => {
+            while idx > 0 && is_url_value_switch(&template[idx - 1]) {
+                idx -= 1;
+            }
+            idx.min(args_len)
+        }
+        None => args_len.saturating_sub(1),
+    }
+}
+
 /// Запуск выбора: дополнительные аргументы профиля вставляются перед итоговым
 /// URL-аргументом; `transformed_url` — уже трансформированный адрес
 /// (контейнер), иначе подставляется исходный.
@@ -326,11 +354,7 @@ pub fn launch_choice(
     let effective = transformed_url.unwrap_or(url);
     let mut args = launch_args(&template, effective);
     if !extra_args.is_empty() {
-        let at = if args.last().is_some_and(|a| a == effective) {
-            args.len() - 1
-        } else {
-            args.len()
-        };
+        let at = extra_args_insert_index(&template, args.len());
         for (i, extra) in extra_args.iter().enumerate() {
             args.insert(at + i, extra.clone());
         }
@@ -577,6 +601,66 @@ mod tests {
         assert_eq!(
             browsers[0].arg_template[0],
             r"--home=C:\Users\X\AppData\Local"
+        );
+    }
+
+    #[test]
+    fn extra_args_insert_before_url_bearing_arg() {
+        // Голый плейсхолдер последним: перед ним (прежнее поведение).
+        assert_eq!(extra_args_insert_index(&["%1".into()], 1), 0);
+        // --single-argument %1 (Chromium): перед переключателем, иначе флаг
+        // профиля встанет на место URL, который переключатель берёт следующим.
+        assert_eq!(
+            extra_args_insert_index(&["--single-argument".into(), "%1".into()], 2),
+            0
+        );
+        assert_eq!(
+            extra_args_insert_index(&["--single-argument".into(), "%s".into()], 2),
+            0
+        );
+        // -osint -url %1 (Firefox): перед -url, после -osint.
+        assert_eq!(
+            extra_args_insert_index(&["-osint".into(), "-url".into(), "%1".into()], 3),
+            1
+        );
+        // Плейсхолдер внутри большего аргумента: перед этим аргументом.
+        assert_eq!(extra_args_insert_index(&["--url=%1".into()], 1), 0);
+        assert_eq!(
+            extra_args_insert_index(&["--flag".into(), "--url=%1".into()], 2),
+            1
+        );
+        // Хвостовой флаг после плейсхолдера: вставка всё равно перед URL-аргументом.
+        assert_eq!(
+            extra_args_insert_index(&["%1".into(), "--flag".into()], 2),
+            0
+        );
+        // Без плейсхолдера: URL дописан последним — вставка перед ним.
+        assert_eq!(extra_args_insert_index(&[], 1), 0);
+        assert_eq!(extra_args_insert_index(&["--flag".into()], 2), 1);
+    }
+
+    #[test]
+    fn launch_args_place_extra_before_single_argument_switch() {
+        // Составная проверка порядка profile -> privacy -> URL на Chromium-шаблоне:
+        // launch_args + вставка по extra_args_insert_index дают ровно этот порядок.
+        let template = vec!["--single-argument".to_string(), "%1".to_string()];
+        let mut args = launch_args(&template, "https://example.com/");
+        let extra = [
+            "--profile-directory=Profile 2".to_string(),
+            "--incognito".to_string(),
+        ];
+        let at = extra_args_insert_index(&template, args.len());
+        for (i, e) in extra.iter().enumerate() {
+            args.insert(at + i, e.clone());
+        }
+        assert_eq!(
+            args,
+            [
+                "--profile-directory=Profile 2",
+                "--incognito",
+                "--single-argument",
+                "https://example.com/"
+            ]
         );
     }
 }
