@@ -665,9 +665,9 @@ pub fn run_picker(
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo")
             .with_inner_size([WIDTH, window_height(browsers.len())])
-            .with_min_inner_size([360.0, 180.0])
+            .with_min_inner_size([WIDTH, 180.0])
             .with_max_inner_size([WIDTH, 720.0])
-            .with_resizable(false),
+            .with_resizable(true),
         centered: true,
         persist_window: false,
         ..Default::default()

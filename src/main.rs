@@ -57,6 +57,16 @@ fn list_browsers() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Окно настроек; адрес из тест-кнопки «Открыть» маршрутизируется тем же путём,
+/// что и ссылка из аргументов.
+fn open_settings() -> ExitCode {
+    match settings::run_settings(config::Settings::load()) {
+        Ok(Some(url)) => run_url(url),
+        Ok(None) => ExitCode::SUCCESS,
+        Err(code) => code,
+    }
+}
+
 /// Ссылка: правила решают до окна выбора. Совпало и exe существует — прямой
 /// запуск без окна; ошибка запуска — окно выбора с предвыбором браузера правила
 /// (если он виден в списке), недоступный браузер или отсутствие совпадения —
@@ -159,12 +169,12 @@ fn main() -> ExitCode {
     }
 
     if has_flag(&args, "--settings") {
-        return settings::run_settings(config::Settings::load());
+        return open_settings();
     }
 
     match pick_url(&args) {
         Some(url) => run_url(url),
-        None => settings::run_settings(config::Settings::load()),
+        None => open_settings(),
     }
 }
 
