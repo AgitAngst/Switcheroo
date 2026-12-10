@@ -539,6 +539,7 @@ fn text_field(
     };
     let mut edit = TextEdit::singleline(value)
         .id(id)
+        .margin(Margin::ZERO)
         .frame(egui::Frame::NONE)
         .desired_width(ui.available_width())
         .hint_text(RichText::new(hint.to_string()).color(p.faint));
@@ -552,8 +553,8 @@ fn text_field(
         .inner_margin(Margin {
             left: 8,
             right: 8,
-            top: 4,
-            bottom: 4,
+            top: 3,
+            bottom: 3,
         })
         .show(ui, |ui| ui.add(edit))
         .inner
@@ -660,51 +661,54 @@ impl SettingsApp {
                         }
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 egui::ScrollArea::vertical()
-                    .max_height(222.0)
-                    .min_scrolled_height(222.0)
+                    .max_height(216.0)
+                    .min_scrolled_height(216.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                ui.label(RichText::new(text(self.lang, "Имя")).color(p.text));
-                ui.add_space(4.0);
-                text_field(ui, "sw-editor-name", &mut editor.name, false, false, "");
-                ui.add_space(12.0);
-                ui.label(RichText::new(text(self.lang, "Команда")).color(p.text));
-                ui.add_space(4.0);
-                text_field(
-                    ui,
-                    "sw-editor-command",
-                    &mut editor.command,
-                    true,
-                    error.is_some(),
-                    r"C:\Tools\browser.exe",
-                );
-                match error {
-                    Some(BrowserEditorError::EmptyCommand) => {
+                        ui.label(RichText::new(text(self.lang, "Имя")).color(p.text));
+                        ui.add_space(2.0);
+                        text_field(ui, "sw-editor-name", &mut editor.name, false, false, "");
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(text(self.lang, "Команда")).color(p.text));
+                        ui.add_space(2.0);
+                        text_field(
+                            ui,
+                            "sw-editor-command",
+                            &mut editor.command,
+                            true,
+                            error.is_some(),
+                            r"C:\Tools\browser.exe",
+                        );
+                        match error {
+                            Some(BrowserEditorError::EmptyCommand) => {
+                                ui.add_space(4.0);
+                                error_line(ui, p, text(self.lang, "Укажите команду"));
+                            }
+                            Some(BrowserEditorError::Duplicate) => {
+                                ui.add_space(4.0);
+                                error_line(ui, p, text(self.lang, "Такая запись уже есть"));
+                            }
+                            None => {
+                                ui.add_space(4.0);
+                                let _ =
+                                    ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+                            }
+                        }
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(text(self.lang, "Аргументы")).color(p.text));
+                        ui.add_space(2.0);
+                        text_field(
+                            ui,
+                            "sw-editor-args",
+                            &mut editor.args,
+                            true,
+                            false,
+                            "--single-argument %1",
+                        );
                         ui.add_space(4.0);
-                        error_line(ui, p, text(self.lang, "Укажите команду"));
-                    }
-                    Some(BrowserEditorError::Duplicate) => {
-                        ui.add_space(4.0);
-                        error_line(ui, p, text(self.lang, "Такая запись уже есть"));
-                    }
-                    None => {
-                        ui.add_space(4.0);
-                        let _ = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
-                    }
-                }
-                ui.add_space(8.0);
-                ui.label(RichText::new(text(self.lang, "Аргументы")).color(p.text));
-                ui.add_space(4.0);
-                text_field(
-                    ui,
-                    "sw-editor-args",
-                    &mut editor.args,
-                    true,
-                    false,
-                    "--single-argument %1",
-                );
+                    });
                 ui.add_space(4.0);
                 widgets::note(
                     ui,
@@ -713,8 +717,7 @@ impl SettingsApp {
                         "%1 подставит ссылку; без него ссылка добавится последним аргументом.",
                     ),
                 );
-                    });
-                ui.add_space(16.0);
+                ui.add_space(8.0);
                 let (primary, cancel) = dialog_buttons(
                     ui,
                     ctx,
