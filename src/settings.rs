@@ -253,7 +253,12 @@ impl SettingsApp {
             .map(|r| {
                 (
                     normalize_exe(&r.browser.exe),
-                    crate::profiles::discover(&r.browser),
+                    // Свои записи профилей не имеют (P5), даже с известным именем exe.
+                    if r.custom {
+                        crate::profiles::Discovered::default()
+                    } else {
+                        crate::profiles::discover(&r.browser)
+                    },
                 )
             })
             .collect();
@@ -443,9 +448,23 @@ impl SettingsApp {
                 self.discovered = if self.shots.is_some() {
                     crate::picker::demo_discovered()
                 } else {
+                    let custom_norms: std::collections::HashSet<String> = self
+                        .config
+                        .custom
+                        .iter()
+                        .map(|c| normalize_exe(&c.command))
+                        .collect();
                     browsers
                         .iter()
-                        .map(|b| (normalize_exe(&b.exe), crate::profiles::discover(b)))
+                        .map(|b| {
+                            let norm = normalize_exe(&b.exe);
+                            let disc = if custom_norms.contains(&norm) {
+                                crate::profiles::Discovered::default()
+                            } else {
+                                crate::profiles::discover(b)
+                            };
+                            (norm, disc)
+                        })
                         .collect()
                 };
                 crate::config::prune_profile_prefs(&mut self.config, &self.discovered);
