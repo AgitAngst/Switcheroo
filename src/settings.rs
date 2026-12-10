@@ -14,6 +14,7 @@ use eframe::egui::{
     self, Align, CornerRadius, CursorIcon, FontId, Key, Layout, Margin, Modal, RichText, Sense,
     Stroke, TextEdit, Vec2,
 };
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 const WIDTH: f32 = 440.0;
@@ -108,6 +109,24 @@ const STRINGS: &[(&str, &str)] = &[
     ("Путь не найден", "Path not found"),
     ("По умолчанию", "Default"),
     ("Выберите браузер", "Choose a browser"),
+    ("Данные", "Data"),
+    ("Экспорт настроек", "Export settings"),
+    ("Сохранено: {}", "Saved: {}"),
+    ("Импорт", "Import"),
+    ("Импорт настроек?", "Import settings?"),
+    (
+        "Текущие настройки будут заменены резервной копией {}",
+        "Current settings will be replaced by the backup {}",
+    ),
+    ("Сбросить настройки", "Reset settings"),
+    ("Сбросить настройки?", "Reset settings?"),
+    (
+        "Все настройки будут заменены значениями по умолчанию.",
+        "All settings will be replaced with the defaults.",
+    ),
+    ("Настройки импортированы", "Settings imported"),
+    ("Настройки сброшены", "Settings reset"),
+    ("Резервных копий нет", "No backups"),
 ];
 
 fn text(lang: Lang, key: &str) -> &str {
@@ -203,6 +222,11 @@ enum DeleteKind {
     },
 }
 
+enum DataConfirm {
+    Import { path: PathBuf },
+    Reset,
+}
+
 struct BrowserEditor {
     name: String,
     command: String,
@@ -238,6 +262,12 @@ pub struct SettingsApp {
     shots: Option<Shots>,
     /// Итог регистрации обработчика: пусто — строка ещё не занималась.
     register_result: Option<Result<(), String>>,
+    /// Резервные копии активного файла для селекта секции «Данные».
+    backup_files: Vec<PathBuf>,
+    backup_choice: usize,
+    /// Итог действий «Данные»: пусто — строка ещё не занималась.
+    data_result: Option<Result<String, String>>,
+    data_confirm: Option<DataConfirm>,
     /// Исход окна наружу: адрес из тест-кнопки «Открыть».
     outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     close_after_test: bool,
@@ -289,6 +319,13 @@ impl SettingsApp {
             persist: true,
             shots: None,
             register_result: None,
+            backup_files: match crate::config::settings_path() {
+                Some(path) => crate::config::list_backups(&path),
+                None => Vec::new(),
+            },
+            backup_choice: 0,
+            data_result: None,
+            data_confirm: None,
             outcome,
             close_after_test: false,
             last_height,
@@ -319,6 +356,11 @@ impl SettingsApp {
             persist: false,
             shots: Some(shots),
             register_result: None,
+            // Снимки настоящих резервных копий не показывают и не трогают.
+            backup_files: Vec::new(),
+            backup_choice: 0,
+            data_result: None,
+            data_confirm: None,
             outcome: std::sync::Arc::new(std::sync::Mutex::new(None)),
             close_after_test: false,
             last_height: HEIGHT,
@@ -376,6 +418,88 @@ impl SettingsApp {
         let browsers: Vec<Browser> = self.rows.iter().map(|r| r.browser.clone()).collect();
         self.config.record_order(&browsers);
         self.save();
+    }
+
+    fn refresh_backups(&mut self) {
+        self.backup_files = match crate::config::settings_path() {
+            Some(path) => crate::config::list_backups(&path),
+            None => Vec::new(),
+        };
+        if self.backup_choice >= self.backup_files.len() {
+            self.backup_choice = 0;
+        }
+    }
+
+    /// Применить только что импортированные или сброшенные настройки к окну:
+    /// тема и язык — инсталлом, строки и профили пересобираются; редакторы,
+    /// ссылающиеся на старую конфигурацию, закрываются.
+    fn apply_reloaded_config(&mut self, ctx: &egui::Context, config: Settings) {
+        self.config = config;
+        self.lang = self.config.language.to_kit();
+        crate::accent::install(ctx, self.config.theme.to_kit());
+        anvil_ui::lang::set_language(ctx, self.lang);
+        self.browser_editor = None;
+        self.rule_editor = None;
+        self.delete_confirm = None;
+        self.expanded_browsers.clear();
+        self.rebuild_rows();
+        self.discovered = if self.shots.is_some() {
+            crate::picker::demo_discovered()
+        } else {
+            self.rows
+                .iter()
+                .map(|r| {
+                    let norm = normalize_exe(&r.browser.exe);
+                    let disc = if r.custom {
+                        crate::profiles::Discovered::default()
+                    } else {
+                        crate::profiles::discover(&r.browser)
+                    };
+                    (norm, disc)
+                })
+                .collect()
+        };
+    }
+
+    fn export_settings(&mut self) {
+        self.data_result = None;
+        if !self.persist {
+            return;
+        }
+        // Копия — побайтовая копия файла; перед ней текущее состояние на диске.
+        self.save();
+        let Some(active) = crate::config::settings_path() else {
+            self.data_result = Some(Err("settings path is unavailable".to_string()));
+            return;
+        };
+        match crate::config::export_settings_copy(&active, &crate::config::backup_stamp_now()) {
+            Ok(path) => {
+                let filename = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.refresh_backups();
+                if let Some(pos) = self.backup_files.iter().position(|p| p == &path) {
+                    self.backup_choice = pos;
+                }
+                self.data_result = Some(Ok(fill1(text(self.lang, "Сохранено: {}"), &filename)));
+            }
+            Err(err) => self.data_result = Some(Err(err)),
+        }
+    }
+
+    fn request_import(&mut self) {
+        self.data_result = None;
+        if !self.persist {
+            return;
+        }
+        let Some(chosen) = self.backup_files.get(self.backup_choice).cloned() else {
+            return;
+        };
+        match crate::config::validate_settings_file(&chosen) {
+            Ok(_) => self.data_confirm = Some(DataConfirm::Import { path: chosen }),
+            Err(err) => self.data_result = Some(Err(err)),
+        }
     }
 
     fn find_row(&self, norm_exe: &str) -> Option<&Browser> {
@@ -1346,6 +1470,108 @@ impl SettingsApp {
         }
     }
 
+    /// Подтверждение импорта (опасное) и сброса настроек.
+    fn data_confirm_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(kind) = &self.data_confirm else {
+            return;
+        };
+        let (heading, primary_label, import_name) = match kind {
+            DataConfirm::Import { path } => (
+                text(self.lang, "Импорт настроек?").to_string(),
+                text(self.lang, "Импорт").to_string(),
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
+            DataConfirm::Reset => (
+                text(self.lang, "Сбросить настройки?").to_string(),
+                text(self.lang, "Сбросить настройки").to_string(),
+                String::new(),
+            ),
+        };
+        let is_import = matches!(kind, DataConfirm::Import { .. });
+        let mut open = true;
+        let mut confirmed = false;
+        let modal = Modal::new(egui::Id::new("switcheroo-data-confirm"))
+            .frame(modal_frame(ctx))
+            .backdrop_color(egui::Color32::from_black_alpha(if p.dark {
+                150
+            } else {
+                90
+            }))
+            .show(ctx, |ui| {
+                ui.set_width(DIALOG_CONTENT_W);
+                ui.label(
+                    RichText::new(&heading)
+                        .font(anvil_ui::semibold(17.0))
+                        .color(p.text),
+                );
+                ui.add_space(8.0);
+                if is_import {
+                    widgets::note(
+                        ui,
+                        fill1(
+                            text(
+                                self.lang,
+                                "Текущие настройки будут заменены резервной копией {}",
+                            ),
+                            &import_name,
+                        ),
+                    );
+                } else {
+                    widgets::note(
+                        ui,
+                        text(
+                            self.lang,
+                            "Все настройки будут заменены значениями по умолчанию.",
+                        ),
+                    );
+                }
+                ui.add_space(8.0);
+                let (primary, cancel) =
+                    dialog_buttons(ui, ctx, &primary_label, true, widgets::Kind::Danger);
+                if primary {
+                    confirmed = true;
+                    open = false;
+                }
+                if cancel {
+                    open = false;
+                }
+            });
+        if modal.should_close() {
+            open = false;
+        }
+        if confirmed {
+            let active = crate::config::settings_path();
+            let outcome: Result<Settings, String> = match (self.data_confirm.take(), &active) {
+                (Some(DataConfirm::Import { path }), Some(active)) => {
+                    crate::config::import_settings_file(active, &path)
+                }
+                (Some(DataConfirm::Reset), Some(active)) => {
+                    crate::config::reset_settings_file(active)
+                }
+                _ => Err("settings path is unavailable".to_string()),
+            };
+            match outcome {
+                Ok(config) => {
+                    let imported = is_import;
+                    self.apply_reloaded_config(ctx, config);
+                    let message = if imported {
+                        text(self.lang, "Настройки импортированы")
+                    } else {
+                        text(self.lang, "Настройки сброшены")
+                    };
+                    self.data_result = Some(Ok(message.to_string()));
+                }
+                Err(err) => self.data_result = Some(Err(err)),
+            }
+        } else if open {
+            // Подтверждение остаётся открытым.
+        } else {
+            self.data_confirm = None;
+        }
+    }
+
     fn about_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
         if !self.about_open {
             return;
@@ -2091,7 +2317,97 @@ impl SettingsApp {
             anvil_ui::lang::set_language(&ctx, self.lang);
             self.save();
         }
-        let _ = lang;
+        ui.add_space(18.0);
+        widgets::section_label(ui, text(lang, "Данные"));
+        ui.add_space(6.0);
+        let mut export_clicked = false;
+        let mut import_clicked = false;
+        let mut reset_clicked = false;
+        if widgets::button(
+            ui,
+            widgets::Kind::Secondary,
+            None,
+            text(lang, "Экспорт настроек"),
+        )
+        .clicked()
+        {
+            export_clicked = true;
+        }
+        ui.add_space(6.0);
+        let has_backups = !self.backup_files.is_empty();
+        let options: Vec<(usize, String)> = if has_backups {
+            self.backup_files
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    (
+                        i,
+                        p.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    )
+                })
+                .collect()
+        } else {
+            vec![(0, text(lang, "Резервных копий нет").to_string())]
+        };
+        let option_refs: Vec<(usize, &str)> =
+            options.iter().map(|(i, s)| (*i, s.as_str())).collect();
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(has_backups, |ui| {
+                let _ = widgets::select(ui, &mut self.backup_choice, &option_refs, 252.0).changed();
+            });
+            ui.add_enabled_ui(has_backups, |ui| {
+                if widgets::button(ui, widgets::Kind::Secondary, None, text(lang, "Импорт"))
+                    .clicked()
+                {
+                    import_clicked = true;
+                }
+            });
+        });
+        ui.add_space(6.0);
+        match &self.data_result {
+            Some(Ok(message)) => {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    anvil_ui::icons::paint(ui.painter(), rect, Icon::Check, p.success);
+                    ui.add_space(5.0);
+                    ui.label(RichText::new(message.clone()).size(13.0).color(p.success));
+                });
+            }
+            Some(Err(err)) => {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    anvil_ui::icons::paint(ui.painter(), rect, Icon::Warning, p.danger);
+                    ui.add_space(5.0);
+                    widgets::mono(ui, err, Some(p.danger));
+                });
+            }
+            None => {
+                let _ = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+            }
+        }
+        ui.add_space(10.0);
+        if widgets::button(
+            ui,
+            widgets::Kind::Danger,
+            None,
+            text(lang, "Сбросить настройки"),
+        )
+        .clicked()
+        {
+            reset_clicked = true;
+        }
+        if export_clicked {
+            self.export_settings();
+        }
+        if import_clicked {
+            self.request_import();
+        }
+        if reset_clicked && self.persist {
+            self.data_result = None;
+            self.data_confirm = Some(DataConfirm::Reset);
+        }
 
         ui.add_space(18.0);
         let (rect, resp) =
@@ -2237,6 +2553,7 @@ impl eframe::App for SettingsApp {
         self.browser_editor_dialog(&ctx, &p);
         self.rule_editor_dialog(&ctx, &p);
         self.delete_dialog(&ctx, &p);
+        self.data_confirm_dialog(&ctx, &p);
         self.about_dialog(&ctx, &p);
         if self.close_after_test {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
