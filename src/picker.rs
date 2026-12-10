@@ -36,6 +36,7 @@ const STRINGS: &[(&str, &str)] = &[
         "Стрелки — выбор, Enter — открыть, Esc — отмена",
         "Arrow keys to choose, Enter to open, Esc to cancel",
     ),
+    ("Запоминать для этого сайта", "Remember this site"),
 ];
 
 fn text(lang: Lang, key: &str) -> &str {
@@ -57,16 +58,31 @@ pub(crate) fn truncate(s: &str, max: usize) -> String {
     format!("{cut}…")
 }
 
+/// Строка «Запоминать для этого сайта» видна, только когда есть браузеры и у ссылки
+/// хост из двух и больше меток (localhost и пустой хост не запоминаются; IPv4 — 4 метки).
+pub(crate) fn remember_visible(url: &str, rows: usize) -> bool {
+    if rows == 0 {
+        return false;
+    }
+    crate::rules::host_of(url)
+        .split('.')
+        .filter(|label| !label.is_empty())
+        .count()
+        >= 2
+}
+
 /// Высота окна по числу строк списка: шапка и подвал фиксированы, список
-/// выше потолка уходит в прокрутку.
-fn window_height(rows: usize) -> f32 {
+/// выше потолка уходит в прокрутку. Видимая строка запоминания добавляет 30 px
+/// всегда (отмечена она или нет — превью-подсказки в настоящем окне нет).
+fn window_height(rows: usize, remember_row: bool) -> f32 {
     if rows == 0 {
         // Пустое состояние выше формулы списка: заголовок + empty-state набора.
         return 224.0;
     }
     let visible = rows.min(8) as f32;
     let list = visible * ROW_H + (visible - 1.0).max(0.0) * 4.0;
-    (64.0 + list + 42.0).clamp(200.0, MAX_WINDOW_H)
+    let remember_extra = if remember_row { 30.0 } else { 0.0 };
+    (64.0 + list + 42.0 + remember_extra).clamp(200.0, MAX_WINDOW_H)
 }
 
 /// Высота блока ошибки запуска по длине текста: моноширинная строка в окне
@@ -226,9 +242,10 @@ impl Shots {
             }
         }
         let size = match scene {
-            Scene::Empty => [WIDTH, window_height(0)],
-            Scene::List => [WIDTH, window_height(3)],
-            Scene::Error => [WIDTH, window_height(3) + 132.0],
+            Scene::Empty => [WIDTH, window_height(0, false)],
+            // Демо-ссылка снимков — example.com: строка запоминания видима.
+            Scene::List => [WIDTH, window_height(3, true)],
+            Scene::Error => [WIDTH, window_height(3, true) + 132.0],
             Scene::Settings => [WIDTH, 420.0],
         };
         Some(Shots {
@@ -253,6 +270,9 @@ struct PickerApp {
     pending_scroll: bool,
     shots: Option<Shots>,
     icons: crate::exe_icons::IconCache,
+    config: crate::config::Settings,
+    remember: bool,
+    remember_visible_flag: bool,
 }
 
 /// Одна строка списка выбора: браузер и его извлечённый значок (если есть).
@@ -272,12 +292,13 @@ impl PickerApp {
         cc: &eframe::CreationContext<'_>,
         url: String,
         browsers: Vec<Browser>,
-        theme: ThemeChoice,
-        lang: Lang,
+        config: crate::config::Settings,
         selected: usize,
     ) -> PickerApp {
-        anvil_ui::install(&cc.egui_ctx, Accent::BLUE, theme);
+        let lang = config.language.to_kit();
+        anvil_ui::install(&cc.egui_ctx, Accent::BLUE, config.theme.to_kit());
         anvil_ui::lang::set_language(&cc.egui_ctx, lang);
+        let remember_visible_flag = remember_visible(&url, browsers.len());
         let selected = if browsers.is_empty() {
             0
         } else {
@@ -292,6 +313,9 @@ impl PickerApp {
             pending_scroll: false,
             shots: None,
             icons: crate::exe_icons::IconCache::default(),
+            config,
+            remember: false,
+            remember_visible_flag,
         }
     }
 
@@ -299,7 +323,15 @@ impl PickerApp {
     fn shots(cc: &eframe::CreationContext<'_>, shots: Shots) -> PickerApp {
         anvil_ui::install(&cc.egui_ctx, Accent::BLUE, ThemeChoice::Dark);
         anvil_ui::motion::set_reduced(&cc.egui_ctx, true);
+        let demo_url = "https://example.com/some/long/path?query=1";
+        let remember_visible_flag = remember_visible(demo_url, 3);
         PickerApp {
+            config: crate::config::Settings {
+                language: crate::config::LangCfg::Ru,
+                ..crate::config::Settings::default()
+            },
+            remember: false,
+            remember_visible_flag,
             icons: crate::exe_icons::IconCache::default(),
             url: "https://example.com/some/long/path?query=1".to_string(),
             browsers: demo_browsers(),
@@ -317,11 +349,22 @@ impl PickerApp {
         };
         self.selected = idx;
         match launch(&browser, &self.url, &current_env()) {
-            Ok(_child) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Ok(_child) => {
+                // Запоминаем только после успешного запуска; ошибка сохранения
+                // не отменяет уже открытый браузер — только журнал в stderr.
+                if self.remember && self.remember_visible_flag {
+                    let host = crate::rules::host_of(&self.url);
+                    crate::config::upsert_rule(&mut self.config, &host, &browser.exe);
+                    if let Err(err) = self.config.save() {
+                        eprintln!("switcheroo: could not save remembered rule: {err}");
+                    }
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close)
+            }
             Err(e) => {
                 let message = e.to_string();
                 // Окно растёт под блок ошибки, а не сжимает список.
-                let h = (window_height(self.browsers.len())
+                let h = (window_height(self.browsers.len(), self.remember_visible_flag)
                     + error_block_height(&browser.name, &message))
                 .min(720.0);
                 self.error = Some((browser.name.clone(), message));
@@ -564,9 +607,15 @@ impl eframe::App for PickerApp {
                         text(lang, "Установите браузер и запустите Switcheroo снова."),
                     );
                 } else {
-                    let reserve = self.error.as_ref().map_or(36.0, |(name, message)| {
-                        error_block_height(name, message) + 16.0
-                    });
+                    let remember_reserve = if self.remember_visible_flag {
+                        30.0
+                    } else {
+                        0.0
+                    };
+                    let reserve = remember_reserve
+                        + self.error.as_ref().map_or(36.0, |(name, message)| {
+                            error_block_height(name, message) + 16.0
+                        });
                     let show_height = (ui.available_height() - reserve).max(60.0);
                     let row_icons: Vec<Option<egui::TextureHandle>> = self
                         .browsers
@@ -600,6 +649,16 @@ impl eframe::App for PickerApp {
                                 ui.add_space(4.0);
                             }
                         });
+                }
+
+                if self.remember_visible_flag && !self.browsers.is_empty() {
+                    ui.add_space(6.0);
+                    ui.add(egui::Checkbox::new(
+                        &mut self.remember,
+                        RichText::new(text(lang, "Запоминать для этого сайта"))
+                            .size(14.0)
+                            .color(p.text),
+                    ));
                 }
 
                 if let Some((name, message)) = &self.error.clone() {
@@ -669,7 +728,7 @@ impl eframe::App for PickerApp {
                 self.error = None;
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
                     WIDTH,
-                    window_height(self.browsers.len()),
+                    window_height(self.browsers.len(), self.remember_visible_flag),
                 )));
             }
             None => {}
@@ -681,20 +740,20 @@ impl eframe::App for PickerApp {
     }
 }
 
-/// Обычный запуск окна выбора по ссылке. Тема и язык — из настроек
+/// Обычный запуск окна выбора по ссылке. Тема, язык и запоминание — из настроек
 /// (по умолчанию системные из `Settings::default`), `selected` — preselect
 /// строки правила при fallback после ошибки прямого запуска.
 pub fn run_picker(
     url: String,
     browsers: Vec<Browser>,
-    theme: ThemeChoice,
-    lang: Lang,
+    config: crate::config::Settings,
     selected: usize,
 ) -> ExitCode {
+    let remember_row = remember_visible(&url, browsers.len());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo")
-            .with_inner_size([WIDTH, window_height(browsers.len())])
+            .with_inner_size([WIDTH, window_height(browsers.len(), remember_row)])
             .with_min_inner_size([WIDTH, 180.0])
             .with_max_inner_size([WIDTH, 720.0])
             .with_resizable(true),
@@ -707,7 +766,7 @@ pub fn run_picker(
         options,
         Box::new(move |cc| {
             Ok(Box::new(PickerApp::new(
-                cc, url, browsers, theme, lang, selected,
+                cc, url, browsers, config, selected,
             )))
         }),
     ) {
@@ -805,6 +864,22 @@ mod tests {
                 "нет перевода для «{key}»"
             );
         }
+    }
+
+    #[test]
+    fn remember_row_adds_thirty_px_when_visible() {
+        assert_eq!(window_height(3, false), 276.0);
+        assert_eq!(window_height(3, true), 306.0);
+        assert_eq!(window_height(0, true), 224.0);
+    }
+
+    #[test]
+    fn remember_visible_needs_domain_host_and_browsers() {
+        assert!(remember_visible("https://example.com/page", 3));
+        assert!(remember_visible("https://ru.youtube.com/watch", 1));
+        assert!(remember_visible("http://127.0.0.1:8080/", 2));
+        assert!(!remember_visible("http://localhost:3000/", 3));
+        assert!(!remember_visible("https://example.com/", 0));
     }
 
     #[test]
