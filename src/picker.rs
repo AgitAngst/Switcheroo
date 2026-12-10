@@ -1364,39 +1364,38 @@ impl PickerApp {
         self.error = None;
         let host = crate::rules::host_of(&url);
         let mut preselect_browser: Option<usize> = None;
-        if let Some(hit) = crate::rules::best_rule(&host, &self.config.rules) {
-            if let Some(bi) = self
+        if let Some(hit) = crate::rules::best_rule(&host, &self.config.rules)
+            && let Some(bi) = self
                 .browsers
                 .iter()
                 .position(|b| crate::browsers::normalize_exe(&b.exe) == hit.rule.target)
-            {
-                preselect_browser = Some(bi);
-                let browser = self.browsers[bi].clone();
-                if browser.exists {
-                    let norm = crate::browsers::normalize_exe(&browser.exe);
-                    let disc = self.discovered.get(&norm).cloned().unwrap_or_default();
-                    let prefs = self.config.profiles_for(&norm).cloned();
-                    let (status, resolved) =
-                        crate::profiles::resolve_rule(hit.rule, &disc, prefs.as_ref());
-                    if status == crate::profiles::RuleResolve::Launch {
-                        let transformed = resolved
-                            .container_name
-                            .as_ref()
-                            .map(|name| crate::profiles::container_url(&url, name));
-                        match crate::browsers::launch_choice(
-                            &browser,
-                            &url,
-                            &resolved.args,
-                            transformed.as_deref(),
-                            &current_env(),
-                        ) {
-                            Ok(_child) => {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                                return true;
-                            }
-                            Err(err) => {
-                                eprintln!("switcheroo: rule launch failed: {err}");
-                            }
+        {
+            preselect_browser = Some(bi);
+            let browser = self.browsers[bi].clone();
+            if browser.exists {
+                let norm = crate::browsers::normalize_exe(&browser.exe);
+                let disc = self.discovered.get(&norm).cloned().unwrap_or_default();
+                let prefs = self.config.profiles_for(&norm).cloned();
+                let (status, resolved) =
+                    crate::profiles::resolve_rule(hit.rule, &disc, prefs.as_ref());
+                if status == crate::profiles::RuleResolve::Launch {
+                    let transformed = resolved
+                        .container_name
+                        .as_ref()
+                        .map(|name| crate::profiles::container_url(&url, name));
+                    match crate::browsers::launch_choice(
+                        &browser,
+                        &url,
+                        &resolved.args,
+                        transformed.as_deref(),
+                        &current_env(),
+                    ) {
+                        Ok(_child) => {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            return true;
+                        }
+                        Err(err) => {
+                            eprintln!("switcheroo: rule launch failed: {err}");
                         }
                     }
                 }
