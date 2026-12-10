@@ -21,6 +21,7 @@ mod browsers;
 mod config;
 mod doctor;
 mod exe_icons;
+mod ipc;
 mod picker;
 mod profiles;
 mod registry;
@@ -69,10 +70,17 @@ fn list_browsers() -> ExitCode {
 /// что и ссылка из аргументов.
 /// GUI-режимы — один экземпляр на процесс: второй запуск поднимает существующее
 /// окно и завершается с кодом 1, не открывая второго окна. CLI/снимки сюда не доходят.
-fn acquire_or_exit() -> Result<(), ExitCode> {
+fn acquire_or_exit_for(url: Option<&str>) -> Result<(), ExitCode> {
     match single_instance::acquire_global() {
         Ok(()) => Ok(()),
         Err(single_instance::AlreadyRunning) => {
+            // URL пересылается работающему экземпляру по именованному каналу;
+            // успех отправки — завершение с кодом 0 без второго окна.
+            if let Some(u) = url
+                && ipc::send_url(u)
+            {
+                return Err(ExitCode::SUCCESS);
+            }
             single_instance::foreground_existing_window();
             eprintln!("switcheroo: already running");
             Err(ExitCode::from(1))
@@ -80,8 +88,8 @@ fn acquire_or_exit() -> Result<(), ExitCode> {
     }
 }
 
-fn open_settings() -> ExitCode {
-    if let Err(code) = acquire_or_exit() {
+fn open_settings(forward_url: Option<&str>) -> ExitCode {
+    if let Err(code) = acquire_or_exit_for(forward_url) {
         return code;
     }
     match settings::run_settings(config::Settings::load()) {
@@ -116,7 +124,7 @@ fn route_for_action(action: rules::RuleAction) -> UrlRoute {
 /// без окна и без открытия; «Показать выбор» сразу ведёт в окно с предвыбором
 /// точного выбора правила (недоступный профиль/контейнер — строка браузера).
 fn run_url(url: String) -> ExitCode {
-    if let Err(code) = acquire_or_exit() {
+    if let Err(code) = acquire_or_exit_for(Some(&url)) {
         return code;
     }
     let config = config::Settings::load();
@@ -268,12 +276,12 @@ fn main() -> ExitCode {
     }
 
     if has_flag(&args, "--settings") {
-        return open_settings();
+        return open_settings(pick_url(&args).as_deref());
     }
 
     match pick_url(&args) {
         Some(url) => run_url(url),
-        None => open_settings(),
+        None => open_settings(None),
     }
 }
 

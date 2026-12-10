@@ -24,13 +24,17 @@ serde_json = "1"
 # Чтение реестра браузеров и регистрация обработчика http/https (HKCU).
 winreg = "0.52"
 # Настоящие значки браузеров из exe (SHGetFileInfo + GDI), мьютекс единственного
-# экземпляра (Security/Threading) и снимок процессов picker (ToolHelp): фичи
-# разрешены владельцем 10.12.2026 по своим задачам каждая.
+# экземпляра (Security/Threading), снимок процессов picker (ToolHelp) и
+# именованный канал пересылки URL (Storage/Pipes/IO): фичи разрешены владельцем
+# 10.12.2026 по своим задачам каждая.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

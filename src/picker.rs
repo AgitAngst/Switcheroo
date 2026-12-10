@@ -1353,11 +1353,84 @@ impl PickerApp {
     }
 }
 
+impl PickerApp {
+    /// Принятый по IPC адрес: сброс запоминания и поиска, правило решает как
+    /// в run_url — совпало и доступно → прямой запуск и закрытие (`true`),
+    /// иначе новый URL с предвыбором браузера правила и пересчётом высоты.
+    fn apply_incoming_url(&mut self, ctx: &egui::Context, url: String) -> bool {
+        self.url = url.clone();
+        self.remember = false;
+        self.remember_visible_flag = remember_visible(&url, self.browsers.len());
+        self.error = None;
+        self.search_query.clear();
+        self.search_active = false;
+        ctx.memory_mut(|m| m.surrender_focus(search_id()));
+        let host = crate::rules::host_of(&url);
+        let mut preselect_browser: Option<usize> = None;
+        if let Some(hit) = crate::rules::best_rule(&host, &self.config.rules)
+            && let Some(bi) = self
+                .browsers
+                .iter()
+                .position(|b| crate::browsers::normalize_exe(&b.exe) == hit.rule.target)
+        {
+            preselect_browser = Some(bi);
+            let browser = self.browsers[bi].clone();
+            if browser.exists {
+                let norm = crate::browsers::normalize_exe(&browser.exe);
+                let disc = self.discovered.get(&norm).cloned().unwrap_or_default();
+                let prefs = self.config.profiles_for(&norm).cloned();
+                let (status, resolved) =
+                    crate::profiles::resolve_rule(hit.rule, &disc, prefs.as_ref());
+                if status == crate::profiles::RuleResolve::Launch {
+                    let transformed = resolved
+                        .container_name
+                        .as_ref()
+                        .map(|name| crate::profiles::container_url(&url, name));
+                    match crate::browsers::launch_choice(
+                        &browser,
+                        &url,
+                        &resolved.args,
+                        transformed.as_deref(),
+                        &current_env(),
+                    ) {
+                        Ok(_child) => {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            return true;
+                        }
+                        Err(err) => {
+                            eprintln!("switcheroo: rule launch failed: {err}");
+                        }
+                    }
+                }
+            }
+        }
+        self.selected = preselect_browser
+            .and_then(|bi| {
+                self.choices
+                    .iter()
+                    .position(|c| c.browser == bi && c.kind == crate::profiles::ChoiceKind::Browser)
+            })
+            .unwrap_or(0);
+        self.apply_height(ctx, false);
+        false
+    }
+}
+
 impl eframe::App for PickerApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.shots.is_some() {
             let _ = self.shoot_step(ctx);
         } else {
+            // Принятые по каналу адреса обрабатываются по очереди; последний
+            // определяет финальное состояние, прямой запуск закрывает окно.
+            for url in crate::ipc::drain_incoming() {
+                if self.apply_incoming_url(ctx, url) {
+                    break;
+                }
+            }
+            if crate::ipc::server_alive() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
             self.handle_keys(ctx);
         }
     }
@@ -1723,6 +1796,7 @@ pub fn run_picker_with_preselect(
     selected: usize,
     preselect: Option<crate::profiles::Choice>,
 ) -> ExitCode {
+    crate::ipc::start_server_once();
     let remember_row = remember_visible(&url, browsers.len());
     let custom_norms: std::collections::HashSet<String> = config
         .custom
@@ -1998,12 +2072,20 @@ mod tests {
         let mut expanded_browsers = std::collections::HashSet::new();
         expanded_browsers.insert(crate::browsers::normalize_exe(&browsers[0].exe));
         expanded_browsers.insert(crate::browsers::normalize_exe(&browsers[1].exe));
+        // Контейнеры в выборах — только при сессионно развёрнутом профиле (D4):
+        // основной профиль Firefox развёрнут, чтобы поиск нашёл его контейнер.
+        let mut expanded_profiles = std::collections::HashSet::new();
+        expanded_profiles.insert(format!(
+            "{}|{}",
+            crate::browsers::normalize_exe(&browsers[1].exe),
+            normalize_path_for_demo(r"c:\fake\firefox\main.default-release")
+        ));
         let choices = crate::profiles::build_choices(
             &browsers,
             &discovered,
             &demo_picker_config(),
             &expanded_browsers,
-            &std::collections::HashSet::new(),
+            &expanded_profiles,
         );
         let kinds = |q: &str| {
             filtered_indices(&choices, &browsers, &discovered, q)
