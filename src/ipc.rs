@@ -7,7 +7,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub const PIPE_NAME: &str = r"\\.\pipe\SwitcherooSingleInstance-v1";
 #[cfg(any(windows, test))]
 pub const MAX_FRAME: usize = 8192;
