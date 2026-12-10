@@ -1,0 +1,349 @@
+//! Правила «сайт → браузер»: чистый матчер без окна и реестра.
+//!
+//! Семантика (решение владельца 10.12.2026, отчёт §12): шаблон нормализуется
+//! (нижний регистр, порт и завершающая точка отбрасываются); голый шаблон из
+//! двух и больше меток и `*.<суффикс из 2+ меток>` — домен (хост и все
+//! поддомены); `*.<одна метка>` — зона (любой хост с этим окончанием). Побеждает
+//! большее число меток, при равенстве — точное совпадение хоста, при полном
+//! равенстве — более раннее правило в списке; выключенные не участвуют.
+
+use serde::{Deserialize, Serialize};
+
+/// Одно правило из настроек: шаблон, целевой браузер (нормализованный exe), включённость.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rule {
+    pub pattern: String,
+    pub target: String,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+/// Ошибка разбора шаблона для подсветки поля в диалоге.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatternError {
+    Empty,
+    Invalid,
+}
+
+/// Разобранный шаблон: домен (хост и поддомены) или зона (одна метка после `*.`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pattern {
+    Domain { suffix: String, labels: usize },
+    Zone { suffix: String },
+}
+
+impl Pattern {
+    /// Число меток суффикса — главная ось приоритета (зона всегда ниже домена).
+    fn labels(&self) -> usize {
+        match self {
+            Pattern::Domain { labels, .. } => *labels,
+            Pattern::Zone { .. } => 1,
+        }
+    }
+
+    fn suffix(&self) -> &str {
+        match self {
+            Pattern::Domain { suffix, .. } | Pattern::Zone { suffix } => suffix,
+        }
+    }
+}
+
+/// Подсказка интерпретации под полем шаблона в диалоге правила.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Hint {
+    DomainAllSubdomains,
+    Zone(String),
+}
+
+pub fn hint(pattern: &Pattern) -> Hint {
+    match pattern {
+        Pattern::Domain { .. } => Hint::DomainAllSubdomains,
+        Pattern::Zone { suffix } => Hint::Zone(suffix.clone()),
+    }
+}
+
+/// Нормализованный вид шаблона для хранения и показа: нижний регистр, без порта
+/// и завершающих точек; звёздочка-префикс сохраняется как введена (после нормализации).
+pub fn normalize_pattern_text(raw: &str) -> String {
+    let mut p = raw.trim().to_lowercase();
+    if let Some(at) = p.find(':') {
+        p.truncate(at);
+    }
+    while p.ends_with('.') {
+        p.pop();
+    }
+    p
+}
+
+fn labels_valid(labels: &[&str]) -> bool {
+    !labels.is_empty()
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.chars()
+                    .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+        })
+}
+
+/// Разобрать шаблон пользователя; ошибки — для строк под полем.
+pub fn classify(raw: &str) -> Result<Pattern, PatternError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(PatternError::Empty);
+    }
+    if trimmed.chars().any(|c| c.is_whitespace())
+        || trimmed.contains("://")
+        || trimmed.contains('/')
+    {
+        return Err(PatternError::Invalid);
+    }
+    let p = normalize_pattern_text(trimmed);
+    if p.is_empty() || p.starts_with('.') {
+        return Err(PatternError::Invalid);
+    }
+    let (wildcard, suffix) = if let Some(rest) = p.strip_prefix("*.") {
+        if rest.contains('*') {
+            return Err(PatternError::Invalid);
+        }
+        (true, rest.to_string())
+    } else if p.contains('*') {
+        return Err(PatternError::Invalid);
+    } else {
+        (false, p.clone())
+    };
+    let labels: Vec<&str> = suffix.split('.').collect();
+    if !labels_valid(&labels) {
+        return Err(PatternError::Invalid);
+    }
+    if wildcard {
+        if labels.len() == 1 {
+            return Ok(Pattern::Zone { suffix });
+        }
+        return Ok(Pattern::Domain {
+            labels: labels.len(),
+            suffix,
+        });
+    }
+    if labels.len() == 1 {
+        return Err(PatternError::Invalid);
+    }
+    Ok(Pattern::Domain {
+        labels: labels.len(),
+        suffix,
+    })
+}
+
+/// Хост из текста адреса: схема, путь, порт и завершающая точка отбрасываются,
+/// регистр нижний. Голый хост без схемы тоже разбирается.
+pub fn host_of(text: &str) -> String {
+    let mut s = text.trim().to_lowercase();
+    if let Some(at) = s.find("://") {
+        s = s[at + 3..].to_string();
+    }
+    let end = s.find(['/', '?', '#']).unwrap_or(s.len());
+    s.truncate(end);
+    if let Some(at) = s.find(':') {
+        s.truncate(at);
+    }
+    while s.ends_with('.') {
+        s.pop();
+    }
+    s
+}
+
+/// Совпадение одного шаблона с хостом: (метки, точно ли хост равен суффиксу).
+fn score(host: &str, pattern: &Pattern) -> Option<(usize, bool)> {
+    let suffix = pattern.suffix();
+    match pattern {
+        Pattern::Domain { .. } => {
+            if host == suffix {
+                Some((pattern.labels(), true))
+            } else if host.ends_with(&format!(".{suffix}")) {
+                Some((pattern.labels(), false))
+            } else {
+                None
+            }
+        }
+        Pattern::Zone { .. } => {
+            if host.ends_with(&format!(".{suffix}")) {
+                Some((1, false))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Результат поиска: правило и факт точного совпадения хоста с суффиксом.
+#[derive(Debug, Clone, Copy)]
+pub struct Match<'a> {
+    pub rule: &'a Rule,
+}
+
+/// Лучшее включённое правило для хоста: больше меток, затем точный хост, затем раньше в списке.
+pub fn best_rule<'a>(host: &str, rules: &'a [Rule]) -> Option<Match<'a>> {
+    let mut best: Option<((usize, bool), &Rule)> = None;
+    for rule in rules {
+        if !rule.enabled {
+            continue;
+        }
+        let Ok(pattern) = classify(&rule.pattern) else {
+            continue;
+        };
+        let Some(found) = score(host, &pattern) else {
+            continue;
+        };
+        let replace = match best {
+            None => true,
+            Some((current, _)) => found > current,
+        };
+        if replace {
+            best = Some((found, rule));
+        }
+    }
+    best.map(|(_, rule)| Match { rule })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(pattern: &str) -> Rule {
+        Rule {
+            pattern: pattern.to_string(),
+            target: "target".to_string(),
+            enabled: true,
+        }
+    }
+
+    fn best<'a>(host: &str, rules: &'a [Rule]) -> Option<&'a str> {
+        best_rule(host, rules).map(|m| m.rule.pattern.as_str())
+    }
+
+    #[test]
+    fn normalization_case_port_trailing_dot() {
+        assert_eq!(
+            host_of("HTTPS://RU.YouTube.COM:8443/watch?v=1"),
+            "ru.youtube.com"
+        );
+        assert_eq!(host_of("https://youtube.com./"), "youtube.com");
+        assert_eq!(host_of("www.youtube.com/path"), "www.youtube.com");
+        assert_eq!(
+            classify("YouTube.COM.").unwrap(),
+            classify("youtube.com").unwrap()
+        );
+        assert_eq!(
+            classify("youtube.com:8443").unwrap(),
+            classify("youtube.com").unwrap()
+        );
+    }
+
+    #[test]
+    fn three_label_bare_pattern_covers_host_and_subdomains() {
+        let parsed = classify("ru.youtube.com").unwrap();
+        assert_eq!(hint(&parsed), Hint::DomainAllSubdomains);
+        let rules = [rule("ru.youtube.com")];
+        assert_eq!(best("ru.youtube.com", &rules), Some("ru.youtube.com"));
+        assert_eq!(best("deep.ru.youtube.com", &rules), Some("ru.youtube.com"));
+    }
+
+    #[test]
+    fn more_labels_beats_shorter_and_zone() {
+        let rules = [rule("*.com"), rule("youtube.com"), rule("ru.youtube.com")];
+        assert_eq!(best("ru.youtube.com", &rules), Some("ru.youtube.com"));
+        assert_eq!(best("www.youtube.com", &rules), Some("youtube.com"));
+        assert_eq!(best("example.com", &rules), Some("*.com"));
+    }
+
+    #[test]
+    fn zone_does_not_match_bare_tld() {
+        let rules = [rule("*.com")];
+        assert_eq!(best("com", &rules), None);
+        assert_eq!(best("example.com", &rules), Some("*.com"));
+    }
+
+    #[test]
+    fn wildcard_domain_normalizes_to_bare_domain() {
+        assert_eq!(
+            classify("*.youtube.com").unwrap(),
+            classify("youtube.com").unwrap()
+        );
+        let rules = [rule("*.youtube.com")];
+        assert_eq!(best("youtube.com", &rules), Some("*.youtube.com"));
+        assert_eq!(best("m.youtube.com", &rules), Some("*.youtube.com"));
+    }
+
+    #[test]
+    fn suffix_domain_two_labels() {
+        let rules = [rule("*.co.uk")];
+        assert_eq!(classify("*.co.uk").unwrap().labels(), 2);
+        assert_eq!(best("bbc.co.uk", &rules), Some("*.co.uk"));
+        assert_eq!(best("co.uk", &rules), Some("*.co.uk"));
+        assert_eq!(best("example.com", &rules), None);
+    }
+
+    #[test]
+    fn label_boundary_is_required() {
+        let rules = [rule("youtube.com")];
+        assert_eq!(best("evil-youtube.com", &rules), None);
+        assert_eq!(best("youtube.com.evil.com", &rules), None);
+        let with_zone = [rule("youtube.com"), rule("*.com")];
+        assert_eq!(best("youtube.com.evil.com", &with_zone), Some("*.com"));
+    }
+
+    #[test]
+    fn tie_goes_to_first_rule() {
+        let mut first = rule("youtube.com");
+        first.target = "first".to_string();
+        let mut second = rule("*.youtube.com");
+        second.target = "second".to_string();
+        let rules = [first, second];
+        let hit = best_rule("youtube.com", &rules).unwrap();
+        assert_eq!(hit.rule.target, "first");
+    }
+
+    #[test]
+    fn disabled_rule_is_skipped() {
+        let mut off = rule("ru.youtube.com");
+        off.enabled = false;
+        let rules = [off, rule("youtube.com")];
+        assert_eq!(best("ru.youtube.com", &rules), Some("youtube.com"));
+    }
+
+    #[test]
+    fn invalid_patterns() {
+        for bad in [
+            "",
+            "   ",
+            "you tube.com",
+            "https://youtube.com",
+            "youtube.com/path",
+            ".youtube.com",
+            "youtube..com",
+            "*youtube.com",
+            "*.*.com",
+            "you*.com",
+            "com",
+            "*.",
+            "youtube.com:bad/x",
+        ] {
+            assert!(
+                classify(bad).is_err(),
+                "{bad:?} должен быть недопустим: {:?}",
+                classify(bad)
+            );
+        }
+        assert_eq!(classify(""), Err(PatternError::Empty));
+        assert_eq!(classify("  "), Err(PatternError::Empty));
+        assert_eq!(classify("com"), Err(PatternError::Invalid));
+    }
+
+    #[test]
+    fn unparsable_stored_rule_never_matches() {
+        let rules = [rule("not a host"), rule("youtube.com")];
+        assert_eq!(best("youtube.com", &rules), Some("youtube.com"));
+    }
+}

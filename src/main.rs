@@ -1,10 +1,11 @@
 //! Switcheroo — выбор браузера для Windows.
 //!
-//! По ссылке первым позиционным аргументом показывает окно выбора браузера;
-//! `--version`/`-V` печатают версию, без ссылки — `Usage` и код 2 (как в
-//! заглушке 0.1.0). Регистрация обработчиком http/https — `--register` /
+//! По ссылке первым позиционным аргументом показывает окно выбора браузера
+//! (или сразу открывает браузер по правилу из настроек). Без ссылки и по
+//! флагу `--settings` открывает окно настроек. `--version`/`-V` печатают
+//! версию. Регистрация обработчиком http/https — `--register` /
 //! `--unregister` (только HKCU), список найденных браузеров без окна —
-//! `--list-browsers`, снимки окна для проверки вида — `--screenshot`.
+//! `--list-browsers`, снимки окон для проверки вида — `--screenshot`.
 
 // В релизе не поднимаем окно консоли: программу зовёт Windows как обработчик
 // ссылок, и окно консоли при этом лишнее. Отладочная сборка консоль держит —
@@ -15,8 +16,11 @@
 // регистрации в registry.rs, blanket-allow на весь крейт не держим.
 
 mod browsers;
+mod config;
 mod picker;
 mod registry;
+mod rules;
+mod settings;
 
 use std::env;
 use std::process::ExitCode;
@@ -51,6 +55,55 @@ fn list_browsers() -> ExitCode {
         );
     }
     ExitCode::SUCCESS
+}
+
+/// Ссылка: правила решают до окна выбора. Совпало и exe существует — прямой
+/// запуск без окна; ошибка запуска — окно выбора с предвыбором браузера правила
+/// (если он виден в списке), недоступный браузер или отсутствие совпадения —
+/// окно выбора как раньше.
+fn run_url(url: String) -> ExitCode {
+    let config = config::Settings::load();
+    let found = registry::discover();
+    let full = config::effective_browsers(found.clone(), &config, true);
+    let picked = config::effective_browsers(found, &config, false);
+    let lower = url.to_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        let host = rules::host_of(&url);
+        if let Some(hit) = rules::best_rule(&host, &config.rules) {
+            let target_norm = hit.rule.target.as_str();
+            if let Some(browser) = full
+                .iter()
+                .find(|b| browsers::normalize_exe(&b.exe) == target_norm)
+            {
+                if browser.exists {
+                    match browsers::launch(browser, &url, &browsers::current_env()) {
+                        Ok(_child) => return ExitCode::SUCCESS,
+                        Err(err) => {
+                            eprintln!("switcheroo: rule launch failed: {err}");
+                        }
+                    }
+                }
+                let selected = picked
+                    .iter()
+                    .position(|b| browsers::normalize_exe(&b.exe) == target_norm)
+                    .unwrap_or(0);
+                return picker::run_picker(
+                    url,
+                    picked,
+                    config.theme.to_kit(),
+                    config.language.to_kit(),
+                    selected,
+                );
+            }
+        }
+    }
+    picker::run_picker(
+        url,
+        picked,
+        config.theme.to_kit(),
+        config.language.to_kit(),
+        0,
+    )
 }
 
 fn main() -> ExitCode {
@@ -105,12 +158,13 @@ fn main() -> ExitCode {
         return picker::run_screenshots(shots);
     }
 
+    if has_flag(&args, "--settings") {
+        return settings::run_settings(config::Settings::load());
+    }
+
     match pick_url(&args) {
-        Some(url) => picker::run_picker(url, registry::discover()),
-        None => {
-            eprintln!("Usage: switcheroo <url>");
-            ExitCode::from(2)
-        }
+        Some(url) => run_url(url),
+        None => settings::run_settings(config::Settings::load()),
     }
 }
 

@@ -58,7 +58,7 @@ pub fn normalize_exe(exe: &str) -> String {
 }
 
 /// Имя файла exe без расширения и каталога, в нижнем регистре.
-fn exe_stem(exe: &str) -> String {
+pub(crate) fn exe_stem(exe: &str) -> String {
     let file = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
     match file.rsplit_once('.') {
         Some((stem, _ext)) if !stem.is_empty() => stem.to_lowercase(),
@@ -68,7 +68,7 @@ fn exe_stem(exe: &str) -> String {
 
 /// Токены командной строки с учётом двойных кавычек: кавычки снимаются,
 /// `\"` внутри кавычек — литеральная кавычка.
-fn tokenize(rest: &str) -> Vec<String> {
+pub(crate) fn tokenize(rest: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut token = String::new();
     let mut in_quotes = false;
