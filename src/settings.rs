@@ -816,8 +816,8 @@ impl SettingsApp {
                 });
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical()
-                    .max_height(166.0)
-                    .min_scrolled_height(166.0)
+                    .max_height(172.0)
+                    .min_scrolled_height(172.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.label(RichText::new(text(self.lang, "Шаблон")).color(p.text));
@@ -866,14 +866,14 @@ impl SettingsApp {
                                 egui::StrokeKind::Inside,
                             );
                         }
-                        if no_browser {
-                            ui.add_space(4.0);
-                            error_line(ui, p, text(self.lang, "Укажите браузер"));
-                        } else {
-                            ui.add_space(4.0);
-                            let _ = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
-                        }
                     });
+                // Ошибка выбора браузера закреплена под прокруткой: видна без скролла.
+                ui.add_space(4.0);
+                if no_browser {
+                    error_line(ui, p, text(self.lang, "Укажите браузер"));
+                } else {
+                    let _ = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+                }
                 ui.add_space(16.0);
                 let enabled = parsed.is_ok() && !no_browser;
                 let (primary, cancel) = dialog_buttons(
