@@ -2663,6 +2663,18 @@ impl eframe::App for SettingsApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.shots.is_some() {
             let _ = self.run_shot_step(ctx);
+        } else {
+            // Принятый по каналу адрес — тот же исход, что у тест-кнопки «Открыть»:
+            // окно закрывается, main маршрутизирует адрес после настроек.
+            // Несколько адресов подряд: побеждает последний.
+            let incoming = crate::ipc::drain_incoming();
+            if let Some(last) = incoming.last() {
+                *self.outcome.lock().unwrap() = Some(last.clone());
+                self.close_after_test = true;
+            }
+            if crate::ipc::server_alive() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
         }
     }
 
@@ -2729,6 +2741,7 @@ impl eframe::App for SettingsApp {
 pub fn run_settings(config: Settings) -> Result<Option<String>, ExitCode> {
     // Убрать следы прошлого самообновления (`.old-<метка>` рядом с exe).
     anvil_update::cleanup();
+    crate::ipc::start_server_once();
     let initial_h = config.settings_window_height();
     let outcome: std::sync::Arc<std::sync::Mutex<Option<String>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
