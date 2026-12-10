@@ -49,7 +49,7 @@ fn text(lang: Lang, key: &str) -> &str {
 }
 
 /// Обрезать строку до `max` символов многоточием (полная — в подсказке).
-fn truncate(s: &str, max: usize) -> String {
+pub(crate) fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
     }
@@ -79,7 +79,7 @@ fn error_block_height(name: &str, message: &str) -> f32 {
 }
 
 /// Выдуманные браузеры для сцен снимков: никаких настоящих имён и путей.
-fn demo_browsers() -> Vec<Browser> {
+pub(crate) fn demo_browsers() -> Vec<Browser> {
     vec![
         Browser {
             name: "Example Browser".to_string(),
@@ -106,10 +106,11 @@ fn demo_browsers() -> Vec<Browser> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scene {
+pub(crate) enum Scene {
     List,
     Empty,
     Error,
+    Settings,
 }
 
 impl Scene {
@@ -117,6 +118,7 @@ impl Scene {
         match s {
             "empty" => Scene::Empty,
             "error" => Scene::Error,
+            "settings" => Scene::Settings,
             _ => Scene::List,
         }
     }
@@ -126,33 +128,43 @@ impl Scene {
             Scene::List => "list",
             Scene::Empty => "empty",
             Scene::Error => "error",
+            Scene::Settings => "settings",
         }
     }
 }
 
 #[derive(Debug, Clone)]
-struct ShotItem {
-    scene: Scene,
-    lang: Lang,
-    dark: bool,
-    path: PathBuf,
+pub(crate) struct ShotItem {
+    pub(crate) scene: Scene,
+    pub(crate) lang: Lang,
+    pub(crate) dark: bool,
+    pub(crate) path: PathBuf,
+    /// Начальная вкладка сцены настроек: 0 — браузеры, 1 — правила, 2 — настройки.
+    pub(crate) tab: usize,
 }
 
 /// Очередь снимков `--screenshot`: сцена, язык, тёмная ли тема, куда сохранить.
 pub struct Shots {
-    size: [f32; 2],
-    persist_path: PathBuf,
-    queue: VecDeque<ShotItem>,
-    frame: u32,
-    asked: bool,
+    pub(crate) size: [f32; 2],
+    pub(crate) persist_path: PathBuf,
+    pub(crate) queue: VecDeque<ShotItem>,
+    pub(crate) frame: u32,
+    pub(crate) asked: bool,
     /// Хоть один снимок не записался — код выхода снимков будет 1.
-    failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Shots {
-    /// `--screenshot <png|папка> [--theme light|dark] [--lang ru|en] [--scene list|empty|error]`.
+    pub(crate) fn scene(&self) -> Scene {
+        self.queue.front().map_or(Scene::List, |item| item.scene)
+    }
+}
+
+impl Shots {
+    /// `--screenshot <png|папка> [--theme light|dark] [--lang ru|en]
+    /// [--scene list|empty|error|settings] [--tab browsers|rules|program]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
-    /// четыре сочетания.
+    /// четыре сочетания. `--tab` задаёт начальную вкладку сцены настроек.
     pub fn from_args(args: &[String]) -> Option<Shots> {
         let value = |name: &str| {
             args.iter()
@@ -164,6 +176,11 @@ impl Shots {
         };
         let out = PathBuf::from(value("--screenshot")?);
         let scene = Scene::parse(value("--scene").as_deref().unwrap_or("list"));
+        let tab = match value("--tab").as_deref() {
+            Some("rules") => 1,
+            Some("program") => 2,
+            _ => 0,
+        };
         let single_file = out
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("png"));
@@ -194,6 +211,7 @@ impl Shots {
                     lang,
                     dark,
                     path,
+                    tab,
                 });
             }
         }
@@ -201,6 +219,7 @@ impl Shots {
             Scene::Empty => [WIDTH, window_height(0)],
             Scene::List => [WIDTH, window_height(3)],
             Scene::Error => [WIDTH, window_height(3) + 132.0],
+            Scene::Settings => [WIDTH, 420.0],
         };
         Some(Shots {
             size,
@@ -232,14 +251,25 @@ enum UiAction {
 }
 
 impl PickerApp {
-    fn new(cc: &eframe::CreationContext<'_>, url: String, browsers: Vec<Browser>) -> PickerApp {
-        let lang = anvil_ui::lang::system_language();
-        anvil_ui::install(&cc.egui_ctx, Accent::BLUE, ThemeChoice::System);
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        url: String,
+        browsers: Vec<Browser>,
+        theme: ThemeChoice,
+        lang: Lang,
+        selected: usize,
+    ) -> PickerApp {
+        anvil_ui::install(&cc.egui_ctx, Accent::BLUE, theme);
         anvil_ui::lang::set_language(&cc.egui_ctx, lang);
+        let selected = if browsers.is_empty() {
+            0
+        } else {
+            selected.min(browsers.len() - 1)
+        };
         PickerApp {
             url,
             browsers,
-            selected: 0,
+            selected,
             lang,
             error: None,
             pending_scroll: false,
@@ -337,6 +367,11 @@ impl PickerApp {
                         "Example Browser".to_string(),
                         "The system cannot find the file specified. (os error 2)".to_string(),
                     ));
+                }
+                // Сцена настроек сюда не попадает: её обслуживает модуль настроек.
+                Scene::Settings => {
+                    self.browsers = demo_browsers();
+                    self.error = None;
                 }
             }
             self.selected = 0;
@@ -606,8 +641,16 @@ impl eframe::App for PickerApp {
     }
 }
 
-/// Обычный запуск окна выбора по ссылке.
-pub fn run_picker(url: String, browsers: Vec<Browser>) -> ExitCode {
+/// Обычный запуск окна выбора по ссылке. Тема и язык — из настроек
+/// (по умолчанию системные из `Settings::default`), `selected` — preselect
+/// строки правила при fallback после ошибки прямого запуска.
+pub fn run_picker(
+    url: String,
+    browsers: Vec<Browser>,
+    theme: ThemeChoice,
+    lang: Lang,
+    selected: usize,
+) -> ExitCode {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo")
@@ -622,7 +665,11 @@ pub fn run_picker(url: String, browsers: Vec<Browser>) -> ExitCode {
     match eframe::run_native(
         "Switcheroo",
         options,
-        Box::new(move |cc| Ok(Box::new(PickerApp::new(cc, url, browsers)))),
+        Box::new(move |cc| {
+            Ok(Box::new(PickerApp::new(
+                cc, url, browsers, theme, lang, selected,
+            )))
+        }),
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -633,7 +680,11 @@ pub fn run_picker(url: String, browsers: Vec<Browser>) -> ExitCode {
 }
 
 /// Запуск окна для снимков `--screenshot` (выдуманные браузеры).
+/// Сцена настроек уходит в модуль настроек с той же очередью.
 pub fn run_screenshots(shots: Shots) -> ExitCode {
+    if shots.scene() == Scene::Settings {
+        return crate::settings::run_screenshots(shots);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo screenshots")
