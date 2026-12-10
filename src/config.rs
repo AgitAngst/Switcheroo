@@ -326,8 +326,10 @@ mod tests {
             browser("Alpha", r"C:\X\alpha.exe", false),
             browser("Charlie", r"C:\X\charlie.exe", false),
         ];
-        let mut settings = Settings::default();
-        settings.browser_order = vec![normalize_exe(r"C:\X\alpha.exe")];
+        let settings = Settings {
+            browser_order: vec![normalize_exe(r"C:\X\alpha.exe")],
+            ..Settings::default()
+        };
         let out = effective_browsers(found, &settings, true);
         let names: Vec<&str> = out.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names, ["Alpha", "Bravo", "Charlie"]);
@@ -356,24 +358,26 @@ mod tests {
     #[test]
     fn custom_merged_and_deduped_against_found() {
         let found = vec![browser("Alpha", r"C:\X\alpha.exe", false)];
-        let mut settings = Settings::default();
-        settings.custom = vec![
-            CustomEntry {
-                name: "Mine".to_string(),
-                command: r"C:\Tools\mine.exe".to_string(),
-                args: vec!["%1".to_string()],
-            },
-            CustomEntry {
-                name: "Duplicate".to_string(),
-                command: r"c:\x\ALPHA.exe".to_string(),
-                args: vec![],
-            },
-            CustomEntry {
-                name: String::new(),
-                command: r"C:\Tools\unnamed.exe".to_string(),
-                args: vec![],
-            },
-        ];
+        let settings = Settings {
+            custom: vec![
+                CustomEntry {
+                    name: "Mine".to_string(),
+                    command: r"C:\Tools\mine.exe".to_string(),
+                    args: vec!["%1".to_string()],
+                },
+                CustomEntry {
+                    name: "Duplicate".to_string(),
+                    command: r"c:\x\ALPHA.exe".to_string(),
+                    args: vec![],
+                },
+                CustomEntry {
+                    name: String::new(),
+                    command: r"C:\Tools\unnamed.exe".to_string(),
+                    args: vec![],
+                },
+            ],
+            ..Settings::default()
+        };
         let out = effective_browsers(found, &settings, true);
         let names: Vec<&str> = out.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names, ["Alpha", "Mine", "unnamed"]);

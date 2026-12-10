@@ -767,7 +767,7 @@ impl SettingsApp {
                 ui.add_space(6.0);
                 ui.label(RichText::new(text(self.lang, "Шаблон")).color(p.text));
                 ui.add_space(4.0);
-                let pattern_err = matches!(parsed, Err(_));
+                let pattern_err = parsed.is_err();
                 text_field(
                     ui,
                     "sw-rule-pattern",
@@ -844,7 +844,7 @@ impl SettingsApp {
                     pattern: normalize_pattern_text(&editor.pattern),
                     target: normalize_exe(&row.browser.exe),
                     enabled: match editor.editing {
-                        Some(i) => self.config.rules.get(i).map_or(true, |r| r.enabled),
+                        Some(i) => self.config.rules.get(i).is_none_or(|r| r.enabled),
                         None => true,
                     },
                 };
@@ -936,13 +936,11 @@ impl SettingsApp {
                     self.rebuild_rows();
                     self.record_and_save_order();
                 }
-                Some(DeleteKind::Rule { index, .. }) => {
-                    if index < self.config.rules.len() {
-                        self.config.rules.remove(index);
-                        self.save();
-                    }
+                Some(DeleteKind::Rule { index, .. }) if index < self.config.rules.len() => {
+                    self.config.rules.remove(index);
+                    self.save();
                 }
-                None => {}
+                Some(DeleteKind::Rule { .. }) | None => {}
             }
         } else if open {
             // Подтверждение остаётся открытым.
@@ -1384,7 +1382,7 @@ trait ClonedBrowser {
 
 impl ClonedBrowser for Option<&Browser> {
     fn cloned_browser(&self) -> Option<Browser> {
-        self.map(|b| b.clone())
+        self.cloned()
     }
 }
 
