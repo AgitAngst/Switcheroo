@@ -27,6 +27,7 @@ mod registry;
 mod rules;
 mod running;
 mod settings;
+mod updates;
 
 use std::env;
 use std::process::ExitCode;

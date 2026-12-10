@@ -279,6 +279,13 @@ pub struct SettingsApp {
     discovered: std::collections::HashMap<String, crate::profiles::Discovered>,
     /// Сессионная развёрнутость групп профилей: старт — всё свёрнуто (решение владельца).
     expanded_browsers: std::collections::HashSet<String>,
+    /// Проверяльщик обновлений кита; сеть — в его фоновых потоках. Живёт только
+    /// в окне настроек: окно выбора обновлений не проверяет никогда.
+    updater: anvil_update::Updater,
+    /// Старт текущей проверки обновлений (для журнала живого прогона).
+    check_started: Option<std::time::Instant>,
+    /// Исход текущей проверки уже записан в журнал.
+    check_logged: bool,
 }
 
 impl SettingsApp {
@@ -306,6 +313,11 @@ impl SettingsApp {
                 )
             })
             .collect();
+        let check_started = if config.check_updates {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         SettingsApp {
             config,
             lang,
@@ -333,6 +345,12 @@ impl SettingsApp {
             program_icon: None,
             discovered,
             expanded_browsers: std::collections::HashSet::new(),
+            updater: anvil_update::Updater::new(
+                crate::updates::updater_config(),
+                cc.egui_ctx.clone(),
+            ),
+            check_started,
+            check_logged: false,
         }
     }
 
@@ -368,6 +386,10 @@ impl SettingsApp {
             program_icon: None,
             discovered: crate::picker::demo_discovered(),
             expanded_browsers: std::collections::HashSet::new(),
+            // Снимки сети не касаются: проверяльщик создан, но проверка не запускается.
+            updater: anvil_update::Updater::with_repaint(crate::updates::updater_config(), || {}),
+            check_started: None,
+            check_logged: false,
         }
     }
 
@@ -805,6 +827,41 @@ impl SettingsApp {
         }
         ctx.request_repaint();
         true
+    }
+}
+
+impl SettingsApp {
+    /// Авто-проверка при открытии окна настроек (если включена) и журнал её
+    /// исхода. Звать в каждом кадре: кит дёшево отклоняет лишнее — повторная
+    /// проверка при открытой программе не чаще раза в сутки (`last_check`),
+    /// то есть одно открытие окна настроек даёт не больше одной проверки.
+    /// В снимковом запуске проверки нет.
+    fn poll_updater(&mut self) {
+        if self.shots.is_some() {
+            return;
+        }
+        let common = crate::updates::common_settings(&self.config);
+        self.updater.auto(&common);
+        if !self.check_logged
+            && let Some(started) = self.check_started
+        {
+            let state = self.updater.state();
+            let outcome = match &state {
+                anvil_update::State::UpToDate => Some("up-to-date".to_string()),
+                anvil_update::State::Available(update) => {
+                    Some(format!("update-available v{}", update.version))
+                }
+                anvil_update::State::Failed { error, .. } => Some(format!("error: {error}")),
+                _ => None,
+            };
+            if let Some(outcome) = outcome {
+                eprintln!(
+                    "switcheroo: update check finished in {} ms ({outcome})",
+                    started.elapsed().as_millis()
+                );
+                self.check_logged = true;
+            }
+        }
     }
 }
 
@@ -1590,6 +1647,7 @@ impl SettingsApp {
             }));
         }
         let program_icon = self.program_icon.as_ref().and_then(|o| o.as_ref());
+        let mut check_clicked = false;
         let mut open = true;
         let modal = Modal::new(egui::Id::new("switcheroo-about"))
             .frame(modal_frame(ctx))
@@ -1633,6 +1691,25 @@ impl SettingsApp {
                         ))
                         .color(p.text),
                     );
+                    ui.add_space(12.0);
+                    // Проверка обновлений тем же путём, что авто-проверка при
+                    // открытии настроек; в снимковом запуске сеть не трогаем.
+                    ui.add_enabled_ui(self.shots.is_none(), |ui| {
+                        if widgets::button(
+                            ui,
+                            widgets::Kind::Secondary,
+                            Some(Icon::Refresh),
+                            anvil_ui::lang::tr(ctx, "Проверить обновления"),
+                        )
+                        .clicked()
+                        {
+                            check_clicked = true;
+                        }
+                    });
+                    if let Some(status) = anvil_update::ui::about_status(ctx, &self.updater) {
+                        ui.add_space(4.0);
+                        widgets::note(ui, &status);
+                    }
                     ui.add_space(10.0);
                     ui.label(
                         RichText::new(anvil_ui::lang::tr(ctx, "Часть семьи Anvil"))
@@ -1644,6 +1721,15 @@ impl SettingsApp {
             });
         if modal.should_close() {
             self.about_open = false;
+        }
+        if check_clicked && self.shots.is_none() {
+            self.check_started = Some(std::time::Instant::now());
+            self.check_logged = false;
+            self.updater.check(
+                self.config.prerelease,
+                self.config.skip_version.as_deref(),
+                true,
+            );
         }
         // Закрытие — Esc/щелчком мимо (Modal); крестика у макета About кита нет.
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -2267,54 +2353,28 @@ impl SettingsApp {
     fn program_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let ctx = ui.ctx().clone();
         let lang = self.lang;
-        // Отклонение от кита: `common_settings` включает секцию обновлений;
-        // по решению владельца (D6 — позже) здесь только «Оформление».
-        widgets::section_label(ui, anvil_ui::lang::tr(&ctx, "Оформление"));
-        ui.add_space(2.0);
-        let mut kit_theme = self.config.theme.to_kit();
-        let mut kit_lang = self.config.language;
-        let mut changed = false;
-        anvil_ui::chrome::setting_row(ui, anvil_ui::lang::tr(&ctx, "Тема"), |ui| {
-            let resp = widgets::segmented(
-                ui,
-                &mut kit_theme,
-                &[
-                    (
-                        ThemeChoice::System,
-                        Some(Icon::Monitor),
-                        anvil_ui::lang::tr(&ctx, "Система"),
-                    ),
-                    (
-                        ThemeChoice::Light,
-                        Some(Icon::Sun),
-                        anvil_ui::lang::tr(&ctx, "Светлая"),
-                    ),
-                    (
-                        ThemeChoice::Dark,
-                        Some(Icon::Moon),
-                        anvil_ui::lang::tr(&ctx, "Тёмная"),
-                    ),
-                ],
-            );
-            changed = changed || resp.changed();
-        });
-        anvil_ui::chrome::setting_row(ui, anvil_ui::lang::tr(&ctx, "Язык"), |ui| {
-            let resp = widgets::segmented(
-                ui,
-                &mut kit_lang,
-                &[
-                    (LangCfg::Ru, None, "Русский"),
-                    (LangCfg::En, None, "English"),
-                ],
-            );
-            changed = changed || resp.changed();
-        });
-        if changed {
-            self.config.theme = ThemeCfg::from_kit(kit_theme);
-            anvil_ui::theme::choose(&ctx, kit_theme);
-            self.config.language = kit_lang;
-            self.lang = kit_lang.to_kit();
-            anvil_ui::lang::set_language(&ctx, self.lang);
+        let mut common = crate::updates::common_settings(&self.config);
+        // Баннер обновлений кита — первым в теле вкладки (STYLE §7: единственный
+        // допустимый способ сказать об обновлении — баннер в начале основной
+        // области). «Пропустить» пишет `skip_version` в CommonSettings кита;
+        // возвращённый `true` — повод сохранить настройки.
+        let mut dirty = anvil_update::ui::banner(ui, &self.updater, &mut common);
+        // Тихая строка исхода проверки: ошибка сети/API видна только здесь,
+        // одной строкой под баннером; модалок и тостов нет.
+        if let Some(line) =
+            crate::updates::check_status_line(&self.updater.state(), self.lang == Lang::Ru)
+        {
+            widgets::note(ui, &line);
+            ui.add_space(6.0);
+        }
+        // «Оформление» + «Обновления» целиком из кита: возвращает `true` при
+        // изменении (тему и язык кит применяет сам).
+        if anvil_ui::chrome::common_settings(ui, &mut common) {
+            dirty = true;
+        }
+        if dirty {
+            crate::updates::apply_common_settings(&mut self.config, &common);
+            self.lang = self.config.language.to_kit();
             self.save();
         }
         ui.add_space(18.0);
@@ -2524,6 +2584,7 @@ impl eframe::App for SettingsApp {
             self.last_height = rect.height();
         }
         let p = Palette::of_ctx(&ctx);
+        self.poll_updater();
         ui.painter()
             .rect_filled(ui.max_rect(), CornerRadius::ZERO, p.bg);
         let lang = self.lang;
@@ -2576,6 +2637,8 @@ impl eframe::App for SettingsApp {
 /// `Ok(Some(url))` — из тест-строки «Открыть» запрошен адрес для маршрутизации;
 /// `Ok(None)` — обычное закрытие без адреса.
 pub fn run_settings(config: Settings) -> Result<Option<String>, ExitCode> {
+    // Убрать следы прошлого самообновления (`.old-<метка>` рядом с exe).
+    anvil_update::cleanup();
     let initial_h = config.settings_window_height();
     let outcome: std::sync::Arc<std::sync::Mutex<Option<String>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
