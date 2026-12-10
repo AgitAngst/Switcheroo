@@ -15,6 +15,7 @@
 // браузеров и регистрации там нет — мёртвое там помечено точечно у констант
 // регистрации в registry.rs, blanket-allow на весь крейт не держим.
 
+mod accent;
 mod browsers;
 mod config;
 mod exe_icons;
