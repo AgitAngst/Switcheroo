@@ -33,8 +33,8 @@ const STRINGS: &[(&str, &str)] = &[
     ("Повторить", "Retry"),
     ("Выбрать другой", "Choose another"),
     (
-        "Стрелки — выбор, Enter — открыть, Esc — отмена",
-        "Arrow keys to choose, Enter to open, Esc to cancel",
+        "Стрелки — выбор, Enter или 1–9 — открыть, Alt+1–9 — приватно, Ctrl+C — копировать, F1 — закрепить, Esc — отмена",
+        "Arrows to choose, Enter or 1–9 to open, Alt+1–9 for private, Ctrl+C to copy, F1 to pin, Esc to cancel",
     ),
     ("Запоминать для этого сайта", "Remember this site"),
     ("Профили", "Profiles"),
@@ -93,10 +93,31 @@ pub(crate) fn remember_visible(url: &str, rows: usize) -> bool {
         >= 2
 }
 
+/// Подсказка внизу в окне 440 (412 с полями) при шрифте 12.5 держит консервативно
+/// около 60 символов в строке; длинная подсказка клавиш занимает две строки.
+const HINT_CHARS_PER_LINE: usize = 60;
+const HINT_LINE_H: f32 = 17.0;
+
+fn hint_lines_for(s: &str) -> usize {
+    s.chars().count().div_ceil(HINT_CHARS_PER_LINE).max(1)
+}
+
+fn hint_lines(lang: Lang) -> usize {
+    hint_lines_for(text(
+        lang,
+        "Стрелки — выбор, Enter или 1–9 — открыть, Alt+1–9 — приватно, Ctrl+C — копировать, F1 — закрепить, Esc — отмена",
+    ))
+}
+
+/// Подвал окна: одна строка подсказки — 42 px, каждая следующая строка +17.
+fn footer_height(lang: Lang) -> f32 {
+    42.0 + (hint_lines(lang).saturating_sub(1) as f32) * HINT_LINE_H
+}
+
 /// Высота окна по видимым выборам: браузер 54, подстрока профиля/контейнера 40,
 /// зазор 4; шапка и подвал фиксированы, список выше потолка уходит в прокрутку.
 /// Видимая строка запоминания добавляет 30 px всегда (отмечена она или нет).
-fn choices_height(choices: &[crate::profiles::Choice], remember_row: bool) -> f32 {
+fn choices_height(choices: &[crate::profiles::Choice], remember_row: bool, lang: Lang) -> f32 {
     if choices.is_empty() {
         // Пустое состояние выше формулы списка: заголовок + empty-state набора.
         return 224.0;
@@ -111,7 +132,33 @@ fn choices_height(choices: &[crate::profiles::Choice], remember_row: bool) -> f3
         .sum::<f32>()
         + ((choices.len().min(8) - 1) as f32 * 4.0);
     let remember_extra = if remember_row { 30.0 } else { 0.0 };
-    (64.0 + list + 42.0 + remember_extra).clamp(200.0, MAX_WINDOW_H)
+    (64.0 + list + footer_height(lang) + remember_extra).clamp(200.0, MAX_WINDOW_H)
+}
+
+/// Цифры 1–9 главного ряда: N запускает N-й видимый выбор плоского списка.
+const DIGIT_KEYS: [(Key, usize); 9] = [
+    (Key::Num1, 1),
+    (Key::Num2, 2),
+    (Key::Num3, 3),
+    (Key::Num4, 4),
+    (Key::Num5, 5),
+    (Key::Num6, 6),
+    (Key::Num7, 7),
+    (Key::Num8, 8),
+    (Key::Num9, 9),
+];
+
+fn key_digit(key: Key) -> Option<usize> {
+    DIGIT_KEYS.iter().find(|(k, _)| *k == key).map(|(_, d)| *d)
+}
+
+/// Индекс выбора для цифры 1–9: только существующие видимые выборы (первых 9).
+fn digit_choice_index(digit: usize, choices_len: usize) -> Option<usize> {
+    if !(1..=9).contains(&digit) {
+        return None;
+    }
+    let idx = digit - 1;
+    (idx < choices_len).then_some(idx)
 }
 
 /// Демо-обнаружение профилей для снимков: выдуманные Example (Chromium, 3 профиля)
@@ -382,11 +429,17 @@ impl Shots {
                 });
             }
         }
+        // Высота снимков — по самому высокому языку очереди (подсказка в обоих
+        // языках занимает две строки, но считаем без предположений).
+        let shots_list_h = [Lang::Ru, Lang::En]
+            .iter()
+            .map(|&lang| choices_height(&demo_choices(), true, lang))
+            .fold(0.0, f32::max);
         let size = match scene {
-            Scene::Empty => [WIDTH, choices_height(&[], false)],
+            Scene::Empty => [WIDTH, choices_height(&[], false, Lang::Ru)],
             // Демо-ссылка снимков — example.com: строка запоминания видима, Example развёрнут.
-            Scene::List => [WIDTH, choices_height(&demo_choices(), true)],
-            Scene::Error => [WIDTH, choices_height(&demo_choices(), true) + 132.0],
+            Scene::List => [WIDTH, shots_list_h],
+            Scene::Error => [WIDTH, shots_list_h + 132.0],
             Scene::Settings => [WIDTH, 420.0],
         };
         Some(Shots {
@@ -419,6 +472,10 @@ struct PickerApp {
     /// Сессионная развёрнутость: picker всегда стартует свёрнутым (решение владельца 10.12.2026).
     expanded_browsers: std::collections::HashSet<String>,
     expanded_profiles: std::collections::HashSet<String>,
+    /// Запущен ли браузер (один снимок процессов на показ); кадр не переснимает.
+    running: Vec<bool>,
+    /// Закреплено поверх всех окон (F1); только сессия показа, старт — не закреплено.
+    pinned: bool,
 }
 
 /// Одна строка списка выбора: браузер и его извлечённый значок (если есть).
@@ -458,6 +515,12 @@ impl PickerApp {
             .iter()
             .position(|c| c.browser == selected && c.kind == crate::profiles::ChoiceKind::Browser)
             .unwrap_or(0);
+        // Один снимок процессов на показ окна (не на кадр): как кэш значков.
+        let running_names = crate::running::snapshot_running_names();
+        let running = crate::running::running_flags(
+            &browsers.iter().map(|b| b.exe.clone()).collect::<Vec<_>>(),
+            &running_names,
+        );
         PickerApp {
             url,
             browsers,
@@ -474,6 +537,8 @@ impl PickerApp {
             remember_visible_flag,
             expanded_browsers: std::collections::HashSet::new(),
             expanded_profiles: std::collections::HashSet::new(),
+            running,
+            pinned: false,
         }
     }
 
@@ -506,6 +571,8 @@ impl PickerApp {
             &std::collections::HashSet::new(),
             &std::collections::HashSet::new(),
         );
+        // Снимки детерминированы: живой снимок процессов там не нужен.
+        let running = vec![false; demo_list.len()];
         PickerApp {
             config,
             remember: false,
@@ -522,10 +589,16 @@ impl PickerApp {
             error: None,
             pending_scroll: false,
             shots: Some(shots),
+            running,
+            pinned: false,
         }
     }
 
     fn confirm(&mut self, ctx: &egui::Context, idx: usize) {
+        self.confirm_with(ctx, idx, false);
+    }
+
+    fn confirm_with(&mut self, ctx: &egui::Context, idx: usize, privacy: bool) {
         let Some(choice) = self.choices.get(idx).cloned() else {
             return;
         };
@@ -535,7 +608,20 @@ impl PickerApp {
         self.selected = idx;
         let norm = crate::browsers::normalize_exe(&browser.exe);
         let disc = self.discovered.get(&norm).cloned().unwrap_or_default();
-        let resolved = crate::profiles::resolve_choice(&choice, &disc);
+        // Приватность Alt+цифра: аргументы профиля и приватный флаг — оба перед ссылкой;
+        // у неизвестного/`своего` браузера приватного флага нет, запуск обычный.
+        let is_custom = self
+            .config
+            .custom
+            .iter()
+            .any(|c| crate::browsers::normalize_exe(&c.command) == norm);
+        let resolved = crate::profiles::resolve_choice_privacy(
+            &choice,
+            &disc,
+            &browser.exe,
+            is_custom,
+            privacy,
+        );
         let transformed = resolved
             .container_name
             .as_ref()
@@ -565,7 +651,7 @@ impl PickerApp {
             Err(e) => {
                 let message = e.to_string();
                 // Окно растёт под блок ошибки, а не сжимает список.
-                let h = (choices_height(&self.choices, self.remember_visible_flag)
+                let h = (choices_height(&self.choices, self.remember_visible_flag, self.lang)
                     + error_block_height(&browser.name, &message))
                 .min(720.0);
                 self.error = Some((browser.name.clone(), message));
@@ -649,6 +735,7 @@ impl PickerApp {
                 &self.expanded_profiles,
             );
             self.selected = 0;
+            self.running = vec![false; self.browsers.len()];
             self.lang = item.lang;
             ctx.set_theme(if item.dark {
                 egui::Theme::Dark
@@ -670,18 +757,53 @@ impl PickerApp {
         // consume_key: клавиши не доходят до фокуса egui — Tab не уводит фокус
         // на кнопки мимо нашего выбора, а Enter не срабатывает и у нас, и на
         // сфокусированной кнопке «Повторить»/«Выбрать другой» (двойной запуск).
-        let (escape, down, up, enter) = ctx.input_mut(|i| {
-            (
-                i.consume_key(egui::Modifiers::NONE, Key::Escape),
-                i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)
-                    || i.consume_key(egui::Modifiers::NONE, Key::Tab),
-                i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)
-                    || i.consume_key(egui::Modifiers::SHIFT, Key::Tab),
-                i.consume_key(egui::Modifiers::NONE, Key::Enter),
-            )
+        // Alt+цифры съедаем раньше голых цифр, чтобы Alt-вариант не ушёл обычным.
+        let (escape, down, up, enter, f1, copy, digit, alt_digit) = ctx.input_mut(|i| {
+            let escape = i.consume_key(egui::Modifiers::NONE, Key::Escape);
+            let down = i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)
+                || i.consume_key(egui::Modifiers::NONE, Key::Tab);
+            let up = i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)
+                || i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
+            let enter = i.consume_key(egui::Modifiers::NONE, Key::Enter);
+            // F1 потребляем: иначе egui покажет свою справку.
+            let f1 = i.consume_key(egui::Modifiers::NONE, Key::F1);
+            let copy = i.consume_key(egui::Modifiers::CTRL, Key::C)
+                || i.consume_key(egui::Modifiers::COMMAND, Key::C);
+            let mut alt_digit = None;
+            for (key, _) in DIGIT_KEYS {
+                if i.consume_key(egui::Modifiers::ALT, key) {
+                    alt_digit = key_digit(key);
+                    break;
+                }
+            }
+            let mut digit = None;
+            if alt_digit.is_none() {
+                for (key, _) in DIGIT_KEYS {
+                    if i.consume_key(egui::Modifiers::NONE, key) {
+                        digit = key_digit(key);
+                        break;
+                    }
+                }
+            }
+            (escape, down, up, enter, f1, copy, digit, alt_digit)
         });
         if escape {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if f1 {
+            // Закрепление только на сессию показа; старт окна — не закреплено.
+            self.pinned = !self.pinned;
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.pinned {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            }));
+            return;
+        }
+        if copy {
+            // Молча, без визуального подтверждения (как mortenn CopyUrl).
+            ctx.copy_text(self.url.clone());
             return;
         }
         if self.choices.is_empty() {
@@ -697,6 +819,19 @@ impl PickerApp {
         }
         if enter {
             self.confirm(ctx, self.selected);
+            return;
+        }
+        // Цифры не зависят от стрелочного выбора: N — N-й видимый выбор.
+        if let Some(digit) = digit
+            && let Some(idx) = digit_choice_index(digit, self.choices.len())
+        {
+            self.confirm(ctx, idx);
+            return;
+        }
+        if let Some(digit) = alt_digit
+            && let Some(idx) = digit_choice_index(digit, self.choices.len())
+        {
+            self.confirm_with(ctx, idx, true);
         }
     }
 
@@ -724,6 +859,7 @@ impl PickerApp {
         row: PickerRow<'_>,
         idx: usize,
         selected: bool,
+        running: bool,
         lang: Lang,
         scroll_into_view: bool,
         action: &mut Option<UiAction>,
@@ -761,7 +897,9 @@ impl PickerApp {
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
                     ui.add_space(4.0);
-                    let name_label = if selected {
+                    // Полужирное имя — выбранная строка и запущенный браузер (невыбранный
+                    // запущенный тоже): running пришёл из одного снимка на показ.
+                    let name_label = if selected || running {
                         RichText::new(truncate(&browser.name, 24)).font(anvil_ui::semibold(14.0))
                     } else {
                         RichText::new(truncate(&browser.name, 24)).size(14.0)
@@ -914,10 +1052,16 @@ impl eframe::App for PickerApp {
                     } else {
                         0.0
                     };
+                    // Резерв под то, что под списком: подсказка (подвал минус нижнее поле
+                    // кадра и верхний отступ) или блок ошибки вместо неё; иначе
+                    // двухстрочная подсказка уползёт за окно.
                     let reserve = remember_reserve
-                        + self.error.as_ref().map_or(36.0, |(name, message)| {
-                            error_block_height(name, message) + 16.0
-                        });
+                        + self
+                            .error
+                            .as_ref()
+                            .map_or(footer_height(lang) - 6.0, |(name, message)| {
+                                error_block_height(name, message) + 16.0
+                            });
                     let show_height = (ui.available_height() - reserve).max(60.0);
                     let row_icons: Vec<Option<egui::TextureHandle>> = self
                         .browsers
@@ -967,6 +1111,7 @@ impl eframe::App for PickerApp {
                                             PickerRow { browser, icon },
                                             idx,
                                             idx == self.selected,
+                                            self.running.get(choice.browser).copied().unwrap_or(false),
                                             lang,
                                             self.pending_scroll,
                                             &mut action,
@@ -1124,10 +1269,16 @@ impl eframe::App for PickerApp {
                         });
                 } else if !self.browsers.is_empty() {
                     ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(text(lang, "Стрелки — выбор, Enter — открыть, Esc — отмена"))
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(text(
+                                lang,
+                                "Стрелки — выбор, Enter или 1–9 — открыть, Alt+1–9 — приватно, Ctrl+C — копировать, F1 — закрепить, Esc — отмена",
+                            ))
                             .size(12.5)
                             .color(p.weak),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Wrap),
                     );
                 }
             });
@@ -1149,14 +1300,14 @@ impl eframe::App for PickerApp {
                 self.rebuild_choices();
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
                     WIDTH,
-                    choices_height(&self.choices, self.remember_visible_flag),
+                    choices_height(&self.choices, self.remember_visible_flag, self.lang),
                 )));
             }
             Some(UiAction::ChooseOther) => {
                 self.error = None;
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
                     WIDTH,
-                    choices_height(&self.choices, self.remember_visible_flag),
+                    choices_height(&self.choices, self.remember_visible_flag, self.lang),
                 )));
             }
             None => {}
@@ -1206,7 +1357,10 @@ pub fn run_picker(
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo")
-            .with_inner_size([WIDTH, choices_height(&initial_choices, remember_row)])
+            .with_inner_size([
+                WIDTH,
+                choices_height(&initial_choices, remember_row, config.language.to_kit()),
+            ])
             .with_min_inner_size([WIDTH, 180.0])
             .with_max_inner_size([WIDTH, 720.0])
             .with_resizable(true),
@@ -1338,9 +1492,68 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(choices_height(&browsers_only(3), false), 276.0);
-        assert_eq!(choices_height(&browsers_only(3), true), 306.0);
-        assert_eq!(choices_height(&[], true), 224.0);
+        // Подсказка клавиш в обоих языках — две строки: подвал 42 + 17.
+        assert_eq!(hint_lines(Lang::Ru), 2);
+        assert_eq!(hint_lines(Lang::En), 2);
+        assert_eq!(choices_height(&browsers_only(3), false, Lang::Ru), 293.0);
+        assert_eq!(choices_height(&browsers_only(3), true, Lang::Ru), 323.0);
+        assert_eq!(choices_height(&browsers_only(3), false, Lang::En), 293.0);
+        assert_eq!(choices_height(&[], true, Lang::Ru), 224.0);
+    }
+
+    #[test]
+    fn expanded_choices_height_is_exact() {
+        // Развёрнутый вид: браузер + 2 профиля под ним + ещё 2 браузера.
+        let choice = |browser, kind| crate::profiles::Choice {
+            browser,
+            kind,
+            profile: None,
+            container: None,
+            explicit: false,
+        };
+        use crate::profiles::ChoiceKind;
+        let expanded = vec![
+            choice(0, ChoiceKind::Browser),
+            choice(0, ChoiceKind::Profile),
+            choice(0, ChoiceKind::Profile),
+            choice(1, ChoiceKind::Browser),
+            choice(2, ChoiceKind::Browser),
+        ];
+        // Список: 54+40+40+54+54 + 4×4 зазора = 258; окно 64+258+59(+30).
+        assert_eq!(choices_height(&expanded, false, Lang::Ru), 381.0);
+        assert_eq!(choices_height(&expanded, true, Lang::Ru), 411.0);
+    }
+
+    #[test]
+    fn digit_keys_map_to_visible_choices_capped_at_nine() {
+        assert_eq!(key_digit(Key::Num1), Some(1));
+        assert_eq!(key_digit(Key::Num5), Some(5));
+        assert_eq!(key_digit(Key::Num9), Some(9));
+        assert_eq!(key_digit(Key::Enter), None);
+        // Плоский список из 12 выборов (браузеры+профили): цифра 9 — девятый.
+        let flat: Vec<crate::profiles::Choice> = (0..12)
+            .map(|i| crate::profiles::Choice {
+                browser: i % 3,
+                kind: if i % 3 == 0 {
+                    crate::profiles::ChoiceKind::Browser
+                } else {
+                    crate::profiles::ChoiceKind::Profile
+                },
+                profile: None,
+                container: None,
+                explicit: false,
+            })
+            .collect();
+        assert_eq!(digit_choice_index(1, flat.len()), Some(0));
+        assert_eq!(digit_choice_index(9, flat.len()), Some(8));
+        assert_eq!(
+            flat[digit_choice_index(9, flat.len()).unwrap()].browser,
+            8 % 3
+        );
+        // За пределами видимых и вне 1..=9 — ничего.
+        assert_eq!(digit_choice_index(4, 3), None);
+        assert_eq!(digit_choice_index(0, 12), None);
+        assert_eq!(digit_choice_index(10, 12), None);
     }
 
     #[test]
