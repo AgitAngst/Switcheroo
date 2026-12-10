@@ -473,12 +473,23 @@ impl SettingsApp {
     }
 
     /// Применить только что импортированные или сброшенные настройки к окну:
-    /// тема и язык — инсталлом, строки и профили пересобираются; редакторы,
-    /// ссылающиеся на старую конфигурацию, закрываются.
+    /// внешний вид — тем же путём, что свежий старт (`install_with_appearance`:
+    /// MAGENTA, HC-override по теме, масштаб текста), язык — инсталлом,
+    /// строки и профили пересобираются; редакторы, ссылающиеся на старую
+    /// конфигурацию, закрываются. В снимковом режиме масштаб и override
+    /// не трогаем (остаёмся на 1.0), как в стартовом конструкторе снимков.
     fn apply_reloaded_config(&mut self, ctx: &egui::Context, config: Settings) {
         self.config = config;
         self.lang = self.config.language.to_kit();
-        crate::accent::install(ctx, self.config.theme.to_kit());
+        if self.shots.is_some() {
+            crate::accent::install(ctx, self.config.theme.to_kit());
+        } else {
+            crate::accent::install_with_appearance(
+                ctx,
+                self.config.theme,
+                self.config.font_scale_pct(),
+            );
+        }
         anvil_ui::lang::set_language(ctx, self.lang);
         self.browser_editor = None;
         self.rule_editor = None;

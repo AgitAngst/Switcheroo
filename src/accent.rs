@@ -197,19 +197,41 @@ pub(crate) fn apply_theme(ctx: &eframe::egui::Context, theme: crate::config::The
     }
 }
 
+/// Чистый план внешнего вида из конфигурации: нужен ли HC-override и
+/// какой масштаб текста поставить. Тестируется без egui-контекста.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct AppearancePlan {
+    pub override_hc: bool,
+    pub zoom: f32,
+}
+
+pub(crate) fn appearance_plan(
+    theme: crate::config::ThemeCfg,
+    font_scale_pct: u8,
+) -> AppearancePlan {
+    AppearancePlan {
+        override_hc: theme == crate::config::ThemeCfg::HighContrastSystem,
+        zoom: f32::from(font_scale_pct) / 100.0,
+    }
+}
+
 /// Полная установка окна: MAGENTA-акцент, тема из настроек (HC — override
-/// после install), масштаб текста. Снимковые запуски сюда не ходят
-/// (остаются на голом `install` и масштабе 1.0).
+/// после install, иначе override явно снят), масштаб текста. Единственный
+/// путь для реальных окон — старт и переприменение после импорта/сброса;
+/// снимковые запуски сюда не ходят (остаются на голом `install` и 1.0).
 pub(crate) fn install_with_appearance(
     ctx: &eframe::egui::Context,
     theme: crate::config::ThemeCfg,
     font_scale_pct: u8,
 ) {
+    let plan = appearance_plan(theme, font_scale_pct);
     install(ctx, theme.to_kit());
-    if theme == crate::config::ThemeCfg::HighContrastSystem {
+    if plan.override_hc {
         apply_hc_override(ctx);
+    } else {
+        anvil_ui::theme::set_palette_override(ctx, None);
     }
-    ctx.set_zoom_factor(f32::from(font_scale_pct) / 100.0);
+    ctx.set_zoom_factor(plan.zoom);
 }
 
 #[cfg(test)]
@@ -342,5 +364,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn appearance_plan_hc_only_for_high_contrast_theme() {
+        use crate::config::ThemeCfg;
+        for theme in [ThemeCfg::System, ThemeCfg::Light, ThemeCfg::Dark] {
+            assert!(
+                !appearance_plan(theme, 100).override_hc,
+                "{theme:?} не должен включать override"
+            );
+        }
+        assert!(appearance_plan(ThemeCfg::HighContrastSystem, 100).override_hc);
+    }
+
+    #[test]
+    fn appearance_plan_zoom_from_clamped_scale() {
+        use crate::config::ThemeCfg;
+        assert_eq!(appearance_plan(ThemeCfg::System, 100).zoom, 1.0);
+        assert_eq!(appearance_plan(ThemeCfg::Dark, 125).zoom, 1.25);
+        assert_eq!(appearance_plan(ThemeCfg::Light, 150).zoom, 1.5);
+        assert_eq!(appearance_plan(ThemeCfg::HighContrastSystem, 150).zoom, 1.5);
     }
 }
