@@ -447,8 +447,10 @@ mod tests {
 
     #[test]
     fn removed_excluded_everywhere_hidden_only_from_picker() {
-        let mut settings = Settings::default();
-        settings.removed = vec![normalize_exe(r"C:\X\alpha.exe")];
+        let mut settings = Settings {
+            removed: vec![normalize_exe(r"C:\X\alpha.exe")],
+            ..Settings::default()
+        };
         settings.set_hidden(&normalize_exe(r"C:\X\bravo.exe"), true);
         let full: Vec<String> = effective_browsers(two_found(), &settings, true)
             .into_iter()
@@ -464,12 +466,14 @@ mod tests {
 
     #[test]
     fn rescan_restores_deleted_visible_at_end() {
-        let mut settings = Settings::default();
-        settings.browser_order = vec![
-            normalize_exe(r"C:\X\alpha.exe"),
-            normalize_exe(r"C:\X\bravo.exe"),
-        ];
-        settings.removed = vec![normalize_exe(r"C:\X\alpha.exe")];
+        let mut settings = Settings {
+            browser_order: vec![
+                normalize_exe(r"C:\X\alpha.exe"),
+                normalize_exe(r"C:\X\bravo.exe"),
+            ],
+            removed: vec![normalize_exe(r"C:\X\alpha.exe")],
+            ..Settings::default()
+        };
         settings.set_hidden(&normalize_exe(r"C:\X\alpha.exe"), true);
         let rows = rescan(two_found(), &mut settings);
         let names: Vec<&str> = rows.iter().map(|b| b.name.as_str()).collect();
@@ -505,8 +509,10 @@ mod tests {
 
     #[test]
     fn double_rescan_is_idempotent() {
-        let mut settings = Settings::default();
-        settings.removed = vec![normalize_exe(r"C:\X\alpha.exe")];
+        let mut settings = Settings {
+            removed: vec![normalize_exe(r"C:\X\alpha.exe")],
+            ..Settings::default()
+        };
         let first_rows = rescan(two_found(), &mut settings);
         let first_settings = settings.clone();
         let second_rows = rescan(two_found(), &mut settings);
