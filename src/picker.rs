@@ -1354,14 +1354,17 @@ impl PickerApp {
 }
 
 impl PickerApp {
-    /// Принятый по IPC адрес: сброс запоминания, правило решает как в run_url —
-    /// совпало и доступно → прямой запуск и закрытие (`true`), иначе новый URL
-    /// с предвыбором браузера правила и пересчётом высоты.
+    /// Принятый по IPC адрес: сброс запоминания и поиска, правило решает как
+    /// в run_url — совпало и доступно → прямой запуск и закрытие (`true`),
+    /// иначе новый URL с предвыбором браузера правила и пересчётом высоты.
     fn apply_incoming_url(&mut self, ctx: &egui::Context, url: String) -> bool {
         self.url = url.clone();
         self.remember = false;
         self.remember_visible_flag = remember_visible(&url, self.browsers.len());
         self.error = None;
+        self.search_query.clear();
+        self.search_active = false;
+        ctx.memory_mut(|m| m.surrender_focus(search_id()));
         let host = crate::rules::host_of(&url);
         let mut preselect_browser: Option<usize> = None;
         if let Some(hit) = crate::rules::best_rule(&host, &self.config.rules)
@@ -1408,10 +1411,7 @@ impl PickerApp {
                     .position(|c| c.browser == bi && c.kind == crate::profiles::ChoiceKind::Browser)
             })
             .unwrap_or(0);
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
-            WIDTH,
-            choices_height(&self.choices, self.remember_visible_flag, self.lang),
-        )));
+        self.apply_height(ctx, false);
         false
     }
 }
@@ -2072,12 +2072,20 @@ mod tests {
         let mut expanded_browsers = std::collections::HashSet::new();
         expanded_browsers.insert(crate::browsers::normalize_exe(&browsers[0].exe));
         expanded_browsers.insert(crate::browsers::normalize_exe(&browsers[1].exe));
+        // Контейнеры в выборах — только при сессионно развёрнутом профиле (D4):
+        // основной профиль Firefox развёрнут, чтобы поиск нашёл его контейнер.
+        let mut expanded_profiles = std::collections::HashSet::new();
+        expanded_profiles.insert(format!(
+            "{}|{}",
+            crate::browsers::normalize_exe(&browsers[1].exe),
+            normalize_path_for_demo(r"c:\fake\firefox\main.default-release")
+        ));
         let choices = crate::profiles::build_choices(
             &browsers,
             &discovered,
             &demo_picker_config(),
             &expanded_browsers,
-            &std::collections::HashSet::new(),
+            &expanded_profiles,
         );
         let kinds = |q: &str| {
             filtered_indices(&choices, &browsers, &discovered, q)
