@@ -1,4 +1,7 @@
-//! Настройки программы: один JSON-файл в `%LOCALAPPDATA%\Switcheroo\settings.json`.
+//! Настройки программы: один JSON-файл. Активный путь — `settings.json` рядом
+//! с exe, если такой файл есть (портативный режим), иначе
+//! `%LOCALAPPDATA%\Switcheroo\settings.json`; без переменной окружения —
+//! рядом с exe. Автоматического переноса между путями нет.
 //!
 //! Загрузка терпимая: нет файла или битый JSON — значения по умолчанию
 //! (системные тема и язык, без порядка, скрытых, своих записей и правил).
@@ -156,21 +159,160 @@ impl Default for Settings {
     }
 }
 
-/// Куда сохранять: `%LOCALAPPDATA%\Switcheroo\settings.json`; без переменной
-/// окружения — рядом с exe (запасной путь для нестандартных запусков).
-pub fn settings_path() -> Option<PathBuf> {
-    if let Ok(local) = std::env::var("LOCALAPPDATA")
-        && !local.trim().is_empty()
-    {
-        return Some(
-            PathBuf::from(local)
-                .join("Switcheroo")
-                .join("settings.json"),
-        );
+/// Активный путь настроек по каталогу exe и `%LOCALAPPDATA%`: файл рядом с
+/// exe выигрывает, если существует (портативный режим); иначе путь в
+/// LOCALAPPDATA; без переменной (или пустой) — рядом с exe.
+pub fn resolve_settings_path(exe_dir: &Path, local_app_data: Option<PathBuf>) -> PathBuf {
+    let beside = exe_dir.join("settings.json");
+    if beside.exists() {
+        return beside;
     }
-    std::env::current_exe()
+    if let Some(local) = local_app_data.filter(|p| !p.as_os_str().is_empty()) {
+        return local.join("Switcheroo").join("settings.json");
+    }
+    beside
+}
+
+/// Куда сохранять: активный путь (см. `resolve_settings_path`).
+pub fn settings_path() -> Option<PathBuf> {
+    let local = std::env::var("LOCALAPPDATA")
         .ok()
-        .map(|exe| exe.with_file_name("settings.json"))
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from);
+    match std::env::current_exe() {
+        Ok(exe) => exe
+            .parent()
+            .map(|dir| resolve_settings_path(dir, local.clone())),
+        Err(_) => local.map(|l| l.join("Switcheroo").join("settings.json")),
+    }
+}
+
+/// Каталог резервных копий рядом с активным файлом настроек.
+pub fn backups_dir(active_path: &Path) -> PathBuf {
+    match active_path.parent() {
+        Some(parent) => parent.join("backups"),
+        None => PathBuf::from("backups"),
+    }
+}
+
+/// Метка времени имени копии `YYYYMMDD-HHMMSS` по секундам от Unix-эпохи (UTC).
+pub fn backup_stamp(epoch_secs: u64) -> String {
+    let days = (epoch_secs / 86_400) as i64;
+    let secs = epoch_secs % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
+}
+
+/// Текущая метка времени имени копии (UTC).
+pub fn backup_stamp_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    backup_stamp(secs)
+}
+
+/// Дата по дням от 1970-01-01 (алгоритм Говарда Хайннана).
+fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    if month <= 2 {
+        year += 1;
+    }
+    (year, month, day)
+}
+
+/// Свободный путь копии с меткой; занятое имя получает суффикс `-2`, `-3`, …
+fn unique_backup_path(dir: &Path, stamp: &str) -> PathBuf {
+    let mut candidate = dir.join(format!("settings-{stamp}.json"));
+    let mut n = 2u32;
+    while candidate.exists() {
+        candidate = dir.join(format!("settings-{stamp}-{n}.json"));
+        n += 1;
+    }
+    candidate
+}
+
+/// Экспорт: побайтовая копия активного файла в `backups/` рядом с ним.
+pub fn export_settings_copy(active_path: &Path, stamp: &str) -> Result<PathBuf, String> {
+    let dir = backups_dir(active_path);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let target = unique_backup_path(&dir, stamp);
+    std::fs::copy(active_path, &target).map_err(|e| e.to_string())?;
+    Ok(target)
+}
+
+/// Резервные копии из `backups/` рядом с активным файлом, новые — первыми
+/// (имена с меткой времени сортируются хронологически).
+pub fn list_backups(active_path: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(backups_dir(active_path)) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        })
+        .collect();
+    found.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    found
+}
+
+/// Строгая проверка файла настроек: разбор полностью, без запасных значений.
+pub fn validate_settings_file(path: &Path) -> Result<Settings, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+/// Импорт: строгая проверка выбранной копии, затем атомарная замена активного
+/// файла её байтами. При ошибке проверки активный файл не тронут.
+pub fn import_settings_file(active_path: &Path, chosen: &Path) -> Result<Settings, String> {
+    let parsed = validate_settings_file(chosen)?;
+    let bytes = std::fs::read(chosen).map_err(|e| e.to_string())?;
+    atomic_write_bytes(active_path, &bytes)?;
+    Ok(parsed)
+}
+
+/// Сброс: значения по умолчанию в активный файл; возвращает их.
+pub fn reset_settings_file(active_path: &Path) -> Result<Settings, String> {
+    let defaults = Settings::default();
+    defaults.save_to(active_path)?;
+    Ok(defaults)
+}
+
+/// Атомарная запись байтов: временный файл рядом, затем rename поверх.
+fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut tmp = path.to_path_buf();
+    tmp.set_extension("json.tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            // Windows rename поверх существующего файла может отказать — убираем старый и повторяем.
+            let _ = std::fs::remove_file(path);
+            std::fs::rename(&tmp, path).map_err(|e| format!("{first}; retry: {e}"))
+        }
+    }
 }
 
 impl Settings {
@@ -198,21 +340,8 @@ impl Settings {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let mut tmp = path.to_path_buf();
-        tmp.set_extension("json.tmp");
-        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        match std::fs::rename(&tmp, path) {
-            Ok(()) => Ok(()),
-            Err(first) => {
-                // Windows rename поверх существующего файла может отказать — убираем старый и повторяем.
-                let _ = std::fs::remove_file(path);
-                std::fs::rename(&tmp, path).map_err(|e| format!("{first}; retry: {e}"))
-            }
-        }
+        atomic_write_bytes(path, text.as_bytes())
     }
 
     pub fn is_hidden(&self, normalized_exe: &str) -> bool {
@@ -739,5 +868,189 @@ mod tests {
         assert_eq!(settings.settings_window_height(), WINDOW_MAX_HEIGHT);
         settings.set_window_height(10.0);
         assert_eq!(settings.settings_window_height(), WINDOW_MIN_HEIGHT);
+    }
+
+    fn data_test_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("switcheroo-cfg-data-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn path_resolution_beside_file_wins_over_appdata() {
+        let exe_dir = data_test_dir("beside-wins");
+        std::fs::write(exe_dir.join("settings.json"), "{}").unwrap();
+        let local = exe_dir.join("local");
+        // Портативный файл рядом с exe важнее LOCALAPPDATA.
+        assert_eq!(
+            resolve_settings_path(&exe_dir, Some(local.clone())),
+            exe_dir.join("settings.json")
+        );
+        let _ = std::fs::remove_dir_all(&exe_dir);
+    }
+
+    #[test]
+    fn path_resolution_appdata_when_no_beside_file() {
+        let exe_dir = data_test_dir("appdata");
+        let local = exe_dir.join("local");
+        assert_eq!(
+            resolve_settings_path(&exe_dir, Some(local.clone())),
+            local.join("Switcheroo").join("settings.json")
+        );
+        let _ = std::fs::remove_dir_all(&exe_dir);
+    }
+
+    #[test]
+    fn path_resolution_beside_fallback_without_appdata() {
+        let exe_dir = data_test_dir("no-appdata");
+        // Переменной нет (или пуста) — прежний запасной путь рядом с exe.
+        assert_eq!(
+            resolve_settings_path(&exe_dir, None),
+            exe_dir.join("settings.json")
+        );
+        assert_eq!(
+            resolve_settings_path(&exe_dir, Some(PathBuf::new())),
+            exe_dir.join("settings.json")
+        );
+        let _ = std::fs::remove_dir_all(&exe_dir);
+    }
+
+    #[test]
+    fn export_writes_timestamped_copy_with_collision_suffixes() {
+        let dir = data_test_dir("export");
+        let active = dir.join("settings.json");
+        std::fs::write(&active, b"{\"theme\":\"dark\"}").unwrap();
+        let first = export_settings_copy(&active, "20260101-120000").unwrap();
+        assert_eq!(
+            first.file_name().unwrap().to_str().unwrap(),
+            "settings-20260101-120000.json"
+        );
+        assert_eq!(std::fs::read(&first).unwrap(), b"{\"theme\":\"dark\"}");
+        let second = export_settings_copy(&active, "20260101-120000").unwrap();
+        assert_eq!(
+            second.file_name().unwrap().to_str().unwrap(),
+            "settings-20260101-120000-2.json"
+        );
+        let third = export_settings_copy(&active, "20260101-120000").unwrap();
+        assert_eq!(
+            third.file_name().unwrap().to_str().unwrap(),
+            "settings-20260101-120000-3.json"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_missing_source_is_error_without_copy() {
+        let dir = data_test_dir("export-missing");
+        let active = dir.join("settings.json");
+        assert!(export_settings_copy(&active, "20260101-120000").is_err());
+        assert!(
+            !dir.join("backups")
+                .join("settings-20260101-120000.json")
+                .exists()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backups_listed_newest_first_json_files_only() {
+        let dir = data_test_dir("list");
+        let active = dir.join("settings.json");
+        std::fs::write(&active, "{}").unwrap();
+        export_settings_copy(&active, "20260101-120000").unwrap();
+        export_settings_copy(&active, "20260102-120000").unwrap();
+        std::fs::write(dir.join("backups").join("notes.txt"), "x").unwrap();
+        let found = list_backups(&active);
+        let names: Vec<String> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "settings-20260102-120000.json",
+                "settings-20260101-120000.json"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_rejects_bad_json_and_leaves_active_file_untouched() {
+        let dir = data_test_dir("import-bad");
+        let active = dir.join("settings.json");
+        std::fs::write(&active, b"ORIGINAL").unwrap();
+        let chosen = dir.join("settings-20260101-120000.json");
+        std::fs::write(&chosen, "{not json").unwrap();
+        assert!(validate_settings_file(&chosen).is_err());
+        assert!(import_settings_file(&active, &chosen).is_err());
+        assert_eq!(std::fs::read(&active).unwrap(), b"ORIGINAL");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_valid_copy_replaces_active_file() {
+        let dir = data_test_dir("import-ok");
+        let active = dir.join("settings.json");
+        std::fs::write(&active, b"ORIGINAL").unwrap();
+        let chosen = dir.join("settings-20260101-120000.json");
+        let good: &[u8] = br#"{"theme":"dark","language":"en","custom":[{"name":"Mine","command":"C:\\Tools\\mine.exe"}]}"#;
+        std::fs::write(&chosen, good).unwrap();
+        let parsed = import_settings_file(&active, &chosen).unwrap();
+        assert_eq!(parsed.theme, ThemeCfg::Dark);
+        assert_eq!(parsed.custom.len(), 1);
+        assert_eq!(std::fs::read(&active).unwrap(), good);
+        assert_eq!(Settings::load_from(&active), parsed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_missing_chosen_errors_and_keeps_active_file() {
+        let dir = data_test_dir("import-missing");
+        let active = dir.join("settings.json");
+        std::fs::write(&active, b"ORIGINAL").unwrap();
+        assert!(import_settings_file(&active, &dir.join("nope.json")).is_err());
+        assert_eq!(std::fs::read(&active).unwrap(), b"ORIGINAL");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_writes_and_returns_defaults() {
+        let dir = data_test_dir("reset");
+        let active = dir.join("settings.json");
+        let mut settings = Settings {
+            theme: ThemeCfg::Dark,
+            language: LangCfg::En,
+            custom: vec![CustomEntry {
+                name: "Mine".to_string(),
+                command: r"C:\Tools\mine.exe".to_string(),
+                args: vec![],
+            }],
+            ..Settings::default()
+        };
+        settings.set_hidden(r"c:\x\a.exe", true);
+        settings.save_to(&active).unwrap();
+        let reset = reset_settings_file(&active).unwrap();
+        assert_eq!(reset.theme, ThemeCfg::System);
+        assert!(
+            reset.browser_order.is_empty()
+                && reset.hidden.is_empty()
+                && reset.removed.is_empty()
+                && reset.custom.is_empty()
+                && reset.rules.is_empty()
+                && reset.profiles.is_empty()
+                && reset.window_height.is_none()
+        );
+        assert_eq!(Settings::load_from(&active), reset);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_stamp_formats_known_epochs() {
+        assert_eq!(backup_stamp(0), "19700101-000000");
+        assert_eq!(backup_stamp(1_735_689_600), "20250101-000000");
+        assert_eq!(backup_stamp(1_735_689_600 + 3661), "20250101-010101");
     }
 }
