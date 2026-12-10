@@ -84,6 +84,11 @@ const STRINGS: &[(&str, &str)] = &[
     ("Укажите браузер", "Specify a browser"),
     ("Домен и все поддомены", "Domain and all subdomains"),
     ("Любой хост в зоне .{}", "Any host in the .{} zone"),
+    ("Только этот хост", "This host only"),
+    ("Действие", "Action"),
+    ("Открыть сразу", "Open directly"),
+    ("Показать выбор", "Show the picker"),
+    ("Не открывать", "Do not open"),
     ("Проверка", "Test"),
     ("Откроется: окно выбора", "Will open: the picker window"),
     ("Откроется: {} — правило {}", "Will open: {} — rule {}"),
@@ -91,6 +96,11 @@ const STRINGS: &[(&str, &str)] = &[
         "Откроется: окно выбора — правило {}, браузер недоступен",
         "Will open: the picker window — rule {}, browser unavailable",
     ),
+    (
+        "Откроется: окно выбора — правило {}, предвыбран {}",
+        "Will open: the picker window — rule {}, preselected {}",
+    ),
+    ("Не откроется — правило {}", "Will not open — rule {}"),
     ("Удалить браузер «{}»?", "Delete the browser \"{}\"?"),
     (
         "Запись будет удалена из списка. Найденные браузеры не затрагиваются.",
@@ -202,6 +212,8 @@ enum RowAction {
     EditRule(usize),
     DeleteRule(usize),
     ToggleRule(usize),
+    MoveRuleUp(usize),
+    MoveRuleDown(usize),
     ToggleBrowserProfiles(String),
     SetDefaultProfile(String, String),
     ToggleProfileHidden(String, String),
@@ -243,6 +255,8 @@ struct RuleEditor {
     profile_choice: usize,
     /// Выбор контейнера: 0 — без контейнера, дальше контейнеры выбранного профиля.
     container_choice: usize,
+    /// Действие правила при совпадении (`Open` — прежнее поведение).
+    action: crate::rules::RuleAction,
     /// Нормализованный exe прошлого выбранного браузера (сброс выборов при смене).
     last_browser: String,
     editing: Option<usize>,
@@ -687,6 +701,7 @@ impl SettingsApp {
                     choice: 0,
                     profile_choice: 0,
                     container_choice: 0,
+                    action: crate::rules::RuleAction::Open,
                     last_browser: String::new(),
                     editing: None,
                 });
@@ -719,6 +734,7 @@ impl SettingsApp {
                         choice,
                         profile_choice,
                         container_choice,
+                        action: rule.action,
                         last_browser: rule.target.clone(),
                         editing: Some(i),
                     });
@@ -735,6 +751,16 @@ impl SettingsApp {
             RowAction::ToggleRule(i) => {
                 if let Some(rule) = self.config.rules.get_mut(i) {
                     rule.enabled = !rule.enabled;
+                    self.save();
+                }
+            }
+            RowAction::MoveRuleUp(i) => {
+                if crate::config::move_rule_up(&mut self.config.rules, i) {
+                    self.save();
+                }
+            }
+            RowAction::MoveRuleDown(i) => {
+                if crate::config::move_rule_down(&mut self.config.rules, i) {
                     self.save();
                 }
             }
@@ -797,6 +823,7 @@ impl SettingsApp {
                         choice: 0,
                         profile_choice: 0,
                         container_choice: 0,
+                        action: crate::rules::RuleAction::Open,
                         last_browser: String::new(),
                         editing: None,
                     });
@@ -1299,6 +1326,9 @@ impl SettingsApp {
                                 error_line(ui, p, text(self.lang, "Некорректный шаблон"))
                             }
                             Ok(pattern) => match pattern_hint(pattern) {
+                                Hint::ExactHost => {
+                                    widgets::note(ui, text(self.lang, "Только этот хост"));
+                                }
                                 Hint::DomainAllSubdomains => {
                                     widgets::note(ui, text(self.lang, "Домен и все поддомены"));
                                 }
@@ -1347,6 +1377,30 @@ impl SettingsApp {
                         .changed();
                     });
                 }
+                ui.add_space(8.0);
+                ui.label(RichText::new(text(self.lang, "Действие")).color(p.text));
+                ui.add_space(4.0);
+                let _ = widgets::segmented_full(
+                    ui,
+                    &mut editor.action,
+                    &[
+                        (
+                            crate::rules::RuleAction::Open,
+                            None,
+                            text(self.lang, "Открыть сразу"),
+                        ),
+                        (
+                            crate::rules::RuleAction::ShowPicker,
+                            None,
+                            text(self.lang, "Показать выбор"),
+                        ),
+                        (
+                            crate::rules::RuleAction::DoNothing,
+                            None,
+                            text(self.lang, "Не открывать"),
+                        ),
+                    ],
+                );
                 // Ошибка выбора браузера закреплена под прокруткой: видна без скролла.
                 ui.add_space(4.0);
                 if no_browser {
@@ -1410,6 +1464,7 @@ impl SettingsApp {
                         None => true,
                     },
                     profile: profile_ref,
+                    action: editor.action,
                 };
                 match editor.editing {
                     Some(i) => {
@@ -2234,6 +2289,22 @@ impl SettingsApp {
                             {
                                 action = Some(RowAction::EditRule(idx));
                             }
+                            let down_enabled = idx + 1 < self.config.rules.len();
+                            ui.add_enabled_ui(down_enabled, |ui| {
+                                if widgets::icon_button(ui, Icon::ArrowDown, text(lang, "Ниже"))
+                                    .clicked()
+                                {
+                                    action = Some(RowAction::MoveRuleDown(idx));
+                                }
+                            });
+                            let up_enabled = idx > 0;
+                            ui.add_enabled_ui(up_enabled, |ui| {
+                                if widgets::icon_button(ui, Icon::ChevronUp, text(lang, "Выше"))
+                                    .clicked()
+                                {
+                                    action = Some(RowAction::MoveRuleUp(idx));
+                                }
+                            });
                         });
                     });
                 });
@@ -2333,20 +2404,35 @@ impl SettingsApp {
         let hit = best_rule(&host, &self.config.rules);
         match hit {
             None => text(lang, "Откроется: окно выбора").to_string(),
-            Some(found) => match self.find_row(&found.rule.target) {
-                Some(browser) if browser.exists => fill2(
-                    text(lang, "Откроется: {} — правило {}"),
-                    &self.rule_target_label(found.rule),
-                    &found.rule.pattern,
-                ),
-                _ => fill1(
-                    text(
-                        lang,
-                        "Откроется: окно выбора — правило {}, браузер недоступен",
+            Some(found) => {
+                if found.rule.action == crate::rules::RuleAction::DoNothing {
+                    return fill1(text(lang, "Не откроется — правило {}"), &found.rule.pattern);
+                }
+                match self.find_row(&found.rule.target) {
+                    Some(browser) if browser.exists => {
+                        if found.rule.action == crate::rules::RuleAction::ShowPicker {
+                            fill2(
+                                text(lang, "Откроется: окно выбора — правило {}, предвыбран {}"),
+                                &found.rule.pattern,
+                                &self.rule_target_label(found.rule),
+                            )
+                        } else {
+                            fill2(
+                                text(lang, "Откроется: {} — правило {}"),
+                                &self.rule_target_label(found.rule),
+                                &found.rule.pattern,
+                            )
+                        }
+                    }
+                    _ => fill1(
+                        text(
+                            lang,
+                            "Откроется: окно выбора — правило {}, браузер недоступен",
+                        ),
+                        &found.rule.pattern,
                     ),
-                    &found.rule.pattern,
-                ),
-            },
+                }
+            }
         }
     }
 
@@ -2536,24 +2622,28 @@ fn demo_config() -> Settings {
                     profile: "Default".to_string(),
                     container: None,
                 }),
+                action: crate::rules::RuleAction::ShowPicker,
             },
             Rule {
                 pattern: "us.youtube.com".to_string(),
                 target: offline.clone(),
                 enabled: true,
                 profile: None,
+                action: crate::rules::RuleAction::DoNothing,
             },
             Rule {
                 pattern: "youtube.com".to_string(),
                 target: norm(2),
                 enabled: true,
                 profile: None,
+                action: crate::rules::RuleAction::Open,
             },
             Rule {
                 pattern: "*.com".to_string(),
                 target: norm(1),
                 enabled: true,
                 profile: None,
+                action: crate::rules::RuleAction::Open,
             },
         ],
         profiles: vec![crate::config::BrowserProfiles {
