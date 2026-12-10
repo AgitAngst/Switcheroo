@@ -35,7 +35,6 @@ impl ThemeCfg {
             ThemeCfg::Dark => anvil_ui::ThemeChoice::Dark,
         }
     }
-
     /// Обратно из выбора кита. HC сюда не отображается (у ThemeChoice его
     /// нет): вызывающие с HC-выбором обязаны сохранять свой вариант сами
     /// (см. settings program_tab).

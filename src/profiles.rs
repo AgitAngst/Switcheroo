@@ -111,6 +111,7 @@ fn family_root(exe: &str) -> Option<(Family, String, bool)> {
         "vivaldi" => Some((Family::Chromium, r"Vivaldi\User Data".into(), true)),
         "chromium" => Some((Family::Chromium, r"Chromium\User Data".into(), true)),
         "firefox" => Some((Family::Firefox, r"Mozilla\Firefox".into(), false)),
+        "waterfox" => Some((Family::Firefox, r"Waterfox\Waterfox".into(), false)),
         "zen" => Some((Family::Firefox, "zen".into(), false)),
         _ => None,
     }
@@ -487,7 +488,8 @@ fn parse_containers_json(text: &str) -> Vec<DiscoveredContainer> {
             _ => name.clone(),
         };
         let color = identity
-            .get("iconColor")
+            .get("color")
+            .or_else(|| identity.get("iconColor"))
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
@@ -498,23 +500,35 @@ fn parse_containers_json(text: &str) -> Vec<DiscoveredContainer> {
     out
 }
 
-/// Цвет контейнера Firefox по имени `iconColor` (палитра usercontext).
-/// Неизвестное имя — `None` (точки нет).
+/// Цвет контейнера Firefox по имени из поля `color` containers.json
+/// (значения — карта mortenn `ContainerColorConverter`); неизвестное
+/// имя — `None` (точки нет).
 pub fn container_color_hex(name: &str) -> Option<(u8, u8, u8)> {
     match name.trim().to_ascii_lowercase().as_str() {
         "blue" => Some((0x37, 0xAD, 0xFF)),
-        "turquoise" => Some((0x00, 0xC8, 0xD7)),
+        "turquoise" => Some((0x00, 0xC7, 0x9A)),
         "green" => Some((0x51, 0xCD, 0x00)),
-        "yellow" => Some((0xFF, 0xBD, 0x4F)),
-        "orange" => Some((0xFF, 0x92, 0x29)),
-        "red" => Some((0xFF, 0x4B, 0x4B)),
-        "pink" => Some((0xFF, 0x4B, 0x9F)),
-        "purple" => Some((0x90, 0x59, 0xFF)),
+        "yellow" => Some((0xFF, 0xCB, 0x00)),
+        "orange" => Some((0xFF, 0x9F, 0x00)),
+        "red" => Some((0xFF, 0x61, 0x3D)),
+        "pink" => Some((0xFF, 0x4B, 0xDA)),
+        "purple" => Some((0xAF, 0x51, 0xF5)),
         _ => None,
     }
 }
 
 fn discover_firefox(root: &Path, exe_dir_normalized: &str) -> Discovered {
+    // Waterfox встречается в двух раскладках (Waterfox\Waterfox и просто
+    // Waterfox\): profiles.ini ищем в корне, иначе — уровнем выше.
+    let effective_root: PathBuf = if root.join("profiles.ini").is_file() {
+        root.to_path_buf()
+    } else {
+        match root.parent() {
+            Some(parent) if parent.join("profiles.ini").is_file() => parent.to_path_buf(),
+            _ => root.to_path_buf(),
+        }
+    };
+    let root = effective_root.as_path();
     let mut discovered = Discovered {
         family: Some(Family::Firefox),
         ..Discovered::default()
@@ -1510,8 +1524,8 @@ mod tests {
     #[test]
     fn container_icon_color_parsed_and_mapped() {
         let text = r#"{"identities":[
-            {"userContextId":1,"name":"Finance","iconColor":"blue","public":true},
-            {"userContextId":2,"name":"Craft","iconColor":"purple","public":true},
+            {"userContextId":1,"name":"Finance","color":"blue","public":true},
+            {"userContextId":2,"name":"Craft","color":"purple","public":true},
             {"userContextId":3,"name":"Plain","public":true}
         ]}"#;
         let out = parse_containers_json(text);
@@ -1520,14 +1534,23 @@ mod tests {
         assert_eq!(out[1].color.as_deref(), Some("purple"));
         assert_eq!(out[2].color, None);
         assert_eq!(container_color_hex("blue"), Some((0x37, 0xAD, 0xFF)));
-        assert_eq!(container_color_hex(" Turquoise "), Some((0x00, 0xC8, 0xD7)));
+        assert_eq!(container_color_hex(" Turquoise "), Some((0x00, 0xC7, 0x9A)));
         assert_eq!(container_color_hex("green"), Some((0x51, 0xCD, 0x00)));
-        assert_eq!(container_color_hex("yellow"), Some((0xFF, 0xBD, 0x4F)));
-        assert_eq!(container_color_hex("orange"), Some((0xFF, 0x92, 0x29)));
-        assert_eq!(container_color_hex("red"), Some((0xFF, 0x4B, 0x4B)));
-        assert_eq!(container_color_hex("pink"), Some((0xFF, 0x4B, 0x9F)));
-        assert_eq!(container_color_hex("purple"), Some((0x90, 0x59, 0xFF)));
+        assert_eq!(container_color_hex("yellow"), Some((0xFF, 0xCB, 0x00)));
+        assert_eq!(container_color_hex("orange"), Some((0xFF, 0x9F, 0x00)));
+        assert_eq!(container_color_hex("red"), Some((0xFF, 0x61, 0x3D)));
+        assert_eq!(container_color_hex("pink"), Some((0xFF, 0x4B, 0xDA)));
+        assert_eq!(container_color_hex("purple"), Some((0xAF, 0x51, 0xF5)));
         assert_eq!(container_color_hex("grey"), None);
         assert_eq!(container_color_hex(""), None);
+    }
+
+    #[test]
+    fn waterfox_stem_maps_to_firefox_family_waterfox_root() {
+        let got = family_root(r"C:\Program Files\Waterfox\waterfox.exe");
+        assert_eq!(
+            got,
+            Some((Family::Firefox, r"Waterfox\Waterfox".to_string(), false))
+        );
     }
 }
