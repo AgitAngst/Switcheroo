@@ -13,8 +13,8 @@ anvil-ui = { git = "https://github.com/AgitAngst/Anvil", tag = "kit-v1.0.0" }
 # Проверка и установка обновлений из GitHub Releases (тот же git/тег кита);
 # разрешено владельцем 10.12.2026 (прежняя отсрочка D6 снята его словом).
 anvil-update = { git = "https://github.com/AgitAngst/Anvil", tag = "kit-v1.0.0" }
-# Только PNG для сцен `--screenshot` (как `image` у Morok).
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+# PNG — снимки `--screenshot` и окно программы; JPEG — фото аватаров профилей Chromium.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 # Настройки (окно без URL): файл %LOCALAPPDATA%\Switcheroo\settings.json.
 # Разрешено владельцем 10.12.2026 вместе с окном настроек.
 serde = { version = "1", features = ["derive"] }

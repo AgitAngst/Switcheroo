@@ -23,6 +23,7 @@ mod doctor;
 mod exe_icons;
 mod ipc;
 mod picker;
+mod profile_icons;
 mod profiles;
 mod registry;
 mod rules;
