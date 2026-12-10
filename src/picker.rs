@@ -8,8 +8,7 @@
 use crate::browsers::{Browser, current_env, launch};
 use anvil_ui::{Accent, Icon, Lang, Palette, ThemeChoice, Tone, widgets};
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Key, Layout, Margin, Rect,
-    RichText, Sense, Vec2,
+    self, Align, CornerRadius, CursorIcon, Key, Layout, Margin, Rect, RichText, Sense, Vec2,
 };
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -413,49 +412,30 @@ impl PickerApp {
         ui: &mut egui::Ui,
         p: &Palette,
         browser: &Browser,
+        idx: usize,
         selected: bool,
         lang: Lang,
         scroll_into_view: bool,
     ) -> bool {
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
+        // Фон строки — widgets::list_row набора: выбранная — raised с полоской акцента
+        // 3x28 у левого края, под курсором — hover. Колонки рисуем в response.rect ниже.
+        let response = widgets::list_row(
+            ui,
+            ui.make_persistent_id(("switcheroo-browser-row", idx)),
+            selected,
+            ROW_H,
+            &browser.name,
+        );
         if selected && scroll_into_view {
             response.scroll_to_me(Some(Align::Center));
         }
-        let hovered = response.hovered();
-        let painter = ui.painter();
-        let fill = if selected {
-            p.soft(p.accent)
-        } else if hovered {
-            p.hover
-        } else {
-            Color32::TRANSPARENT
-        };
-        painter.rect_filled(
-            rect,
-            CornerRadius::same(anvil_ui::theme::radius::CONTROL),
-            fill,
-        );
-        if selected {
-            let strip = Rect::from_min_max(
-                egui::pos2(rect.min.x + 1.0, rect.min.y + 6.0),
-                egui::pos2(rect.min.x + 4.0, rect.max.y - 6.0),
-            );
-            painter.rect_filled(strip, CornerRadius::same(2), p.accent);
-        }
-        if hovered {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        let response = response.on_hover_cursor(CursorIcon::PointingHand);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(response.rect), |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
-                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
-                anvil_ui::icons::paint(
-                    ui.painter(),
-                    icon_rect,
-                    Icon::Window,
-                    if selected { p.accent_text } else { p.weak },
-                );
+                // Знак строки — нейтральный item_mark: квадрат raised с кромкой, глиф Window.
+                // Цвет глифа от выбора не зависит: item_mark не принимает такой параметр.
+                widgets::item_mark(ui, None, Icon::Window, 28.0);
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
                     ui.add_space(4.0);
@@ -466,10 +446,8 @@ impl PickerApp {
                     };
                     ui.label(name_label.color(p.text))
                         .on_hover_text(browser.name.clone());
-                    let exe_label = RichText::new(truncate(&browser.exe, 36))
-                        .font(FontId::new(12.5, FontFamily::Monospace))
-                        .color(p.weak);
-                    ui.label(exe_label).on_hover_text(browser.exe.clone());
+                    widgets::mono(ui, &truncate(&browser.exe, 36), None)
+                        .on_hover_text(browser.exe.clone());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (label, tone) = Self::status(browser, lang);
@@ -502,16 +480,18 @@ impl eframe::App for PickerApp {
             .fill(p.bg)
             .inner_margin(Margin::same(14))
             .show(ui, |ui| {
-                let header = RichText::new(truncate(&self.url, 42))
-                    .font(anvil_ui::semibold(15.0))
-                    .color(p.text);
-                ui.label(header).on_hover_text(self.url.clone());
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new(text(lang, "Выберите браузер"))
-                        .size(13.0)
-                        .color(p.weak),
+                // widgets::title не возвращает Response: полную ссылку в подсказку вешаем
+                // hover-прямоугольником поверх только что нарисованной строки заголовка.
+                let line_top = ui.cursor().top();
+                widgets::title(ui, &truncate(&self.url, 42), 15.0);
+                let line = Rect::from_min_max(
+                    egui::pos2(ui.cursor().min.x, line_top),
+                    egui::pos2(ui.cursor().max.x, ui.cursor().min.y),
                 );
+                ui.interact(line, ui.id().with("picker-url"), Sense::hover())
+                    .on_hover_text(self.url.clone());
+                ui.add_space(2.0);
+                widgets::note(ui, text(lang, "Выберите браузер"));
                 ui.add_space(10.0);
 
                 if self.browsers.is_empty() {
@@ -535,6 +515,7 @@ impl eframe::App for PickerApp {
                                     ui,
                                     &p,
                                     browser,
+                                    idx,
                                     idx == self.selected,
                                     lang,
                                     self.pending_scroll,
@@ -570,11 +551,7 @@ impl eframe::App for PickerApp {
                                 );
                             });
                             ui.add_space(4.0);
-                            ui.label(
-                                RichText::new(format!("{name}: {message}"))
-                                    .font(FontId::new(12.5, FontFamily::Monospace))
-                                    .color(p.weak),
-                            );
+                            widgets::mono(ui, &format!("{name}: {message}"), None);
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 if widgets::button(
