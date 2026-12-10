@@ -7,10 +7,13 @@
 
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(any(windows, test))]
 pub const PIPE_NAME: &str = r"\\.\pipe\SwitcherooSingleInstance-v1";
+#[cfg(any(windows, test))]
 pub const MAX_FRAME: usize = 8192;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(any(windows, test))]
 pub enum FrameError {
     Oversize,
     InvalidUtf8,
@@ -19,6 +22,7 @@ pub enum FrameError {
 }
 
 /// Упаковать URL в кадр: длина LE + байты; `None`, если длиннее лимита.
+#[cfg(any(windows, test))]
 pub fn encode_frame(url: &str) -> Option<Vec<u8>> {
     let bytes = url.as_bytes();
     if bytes.len() > MAX_FRAME {
@@ -31,6 +35,7 @@ pub fn encode_frame(url: &str) -> Option<Vec<u8>> {
 }
 
 /// Принять ровно один кадр из буфера соединения.
+#[cfg(any(windows, test))]
 pub fn decode_frame(bytes: &[u8]) -> Result<String, FrameError> {
     if bytes.len() < 4 {
         return Err(FrameError::Truncated);
@@ -49,6 +54,7 @@ pub fn decode_frame(bytes: &[u8]) -> Result<String, FrameError> {
     Ok(url.to_string())
 }
 
+#[cfg(any(windows, test))]
 pub fn valid_url(url: &str) -> bool {
     let lower = url.to_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
