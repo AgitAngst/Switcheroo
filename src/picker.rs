@@ -2,7 +2,7 @@
 //!
 //! Экран один: заголовок-ссылка, список браузеров, подсказка внизу. Главное
 //! действие — щелчок по строке или Enter; Esc и закрытие окна — отмена без
-//! открытия. Тема и язык — системные; для снимков есть `--screenshot` со
+//! открытия. Тема и язык — из настроек (системные, пока не сохранены); для снимков есть `--screenshot` со
 //! сценами на выдуманных браузерах (см. `Shots::from_args`).
 
 use crate::browsers::{Browser, current_env, launch};
@@ -141,6 +141,8 @@ pub(crate) struct ShotItem {
     pub(crate) path: PathBuf,
     /// Начальная вкладка сцены настроек: 0 — браузеры, 1 — правила, 2 — настройки.
     pub(crate) tab: usize,
+    /// Открытый диалог сцены настроек: 0 — нет, 1 — редактор браузера, 2 — редактор правила.
+    pub(crate) dialog: u8,
 }
 
 /// Очередь снимков `--screenshot`: сцена, язык, тёмная ли тема, куда сохранить.
@@ -162,9 +164,11 @@ impl Shots {
 
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark] [--lang ru|en]
-    /// [--scene list|empty|error|settings] [--tab browsers|rules|program]`.
+    /// [--scene list|empty|error|settings] [--tab browsers|rules|program]
+    /// [--dialog editor|rule]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
-    /// четыре сочетания. `--tab` задаёт начальную вкладку сцены настроек.
+    /// четыре сочетания. `--tab` задаёт начальную вкладку сцены настроек,
+    /// `--dialog` открывает поверх неё редактор браузера или правила (пустой).
     pub fn from_args(args: &[String]) -> Option<Shots> {
         let value = |name: &str| {
             args.iter()
@@ -179,6 +183,11 @@ impl Shots {
         let tab = match value("--tab").as_deref() {
             Some("rules") => 1,
             Some("program") => 2,
+            _ => 0,
+        };
+        let dialog = match value("--dialog").as_deref() {
+            Some("editor") => 1,
+            Some("rule") => 2,
             _ => 0,
         };
         let single_file = out
@@ -212,6 +221,7 @@ impl Shots {
                     dark,
                     path,
                     tab,
+                    dialog,
                 });
             }
         }

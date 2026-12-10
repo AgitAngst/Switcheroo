@@ -113,6 +113,29 @@ fn fill2(template: &str, first: &str, second: &str) -> String {
     template.replacen("{}", first, 1).replacen("{}", second, 1)
 }
 
+/// Обрезать строку по измеренной ширине колонки многоточием: средняя колонка
+/// строки браузера не залезает под правый кластер (бейдж и кнопки).
+fn fit_to_width(ui: &egui::Ui, s: &str, font: FontId, max_w: f32) -> String {
+    let fits = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_string(), font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+            <= max_w
+    };
+    if fits(s) || max_w < 20.0 {
+        return s.to_string();
+    }
+    let mut cut: String = s
+        .chars()
+        .take(s.chars().count().saturating_sub(1))
+        .collect();
+    while !cut.is_empty() && !fits(&format!("{cut}…")) {
+        cut.pop();
+    }
+    format!("{cut}…")
+}
+
 /// Строка браузера в окне настроек: запись списка + признак своей (редактируемой).
 struct Row {
     browser: Browser,
@@ -425,6 +448,24 @@ impl SettingsApp {
         };
         if shots.frame == 0 {
             self.tab = item.tab;
+            match item.dialog {
+                1 => {
+                    self.browser_editor = Some(BrowserEditor {
+                        name: String::new(),
+                        command: String::new(),
+                        args: String::new(),
+                        editing: None,
+                    });
+                }
+                2 => {
+                    self.rule_editor = Some(RuleEditor {
+                        pattern: String::new(),
+                        choice: 0,
+                        editing: None,
+                    });
+                }
+                _ => {}
+            }
             self.lang = item.lang;
             self.config.language = LangCfg::from_kit(item.lang);
             self.config.theme = if item.dark {
@@ -620,6 +661,11 @@ impl SettingsApp {
                     });
                 });
                 ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .max_height(222.0)
+                    .min_scrolled_height(222.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                 ui.label(RichText::new(text(self.lang, "Имя")).color(p.text));
                 ui.add_space(4.0);
                 text_field(ui, "sw-editor-name", &mut editor.name, false, false, "");
@@ -667,6 +713,7 @@ impl SettingsApp {
                         "%1 подставит ссылку; без него ссылка добавится последним аргументом.",
                     ),
                 );
+                    });
                 ui.add_space(16.0);
                 let (primary, cancel) = dialog_buttons(
                     ui,
@@ -765,51 +812,65 @@ impl SettingsApp {
                     });
                 });
                 ui.add_space(6.0);
-                ui.label(RichText::new(text(self.lang, "Шаблон")).color(p.text));
-                ui.add_space(4.0);
-                let pattern_err = parsed.is_err();
-                text_field(
-                    ui,
-                    "sw-rule-pattern",
-                    &mut editor.pattern,
-                    true,
-                    pattern_err,
-                    "youtube.com",
-                );
-                ui.add_space(4.0);
-                match &parsed {
-                    Err(PatternError::Empty) => {
-                        error_line(ui, p, text(self.lang, "Укажите шаблон"))
-                    }
-                    Err(PatternError::Invalid) => {
-                        error_line(ui, p, text(self.lang, "Некорректный шаблон"))
-                    }
-                    Ok(pattern) => match pattern_hint(pattern) {
-                        Hint::DomainAllSubdomains => {
-                            widgets::note(ui, text(self.lang, "Домен и все поддомены"));
+                egui::ScrollArea::vertical()
+                    .max_height(166.0)
+                    .min_scrolled_height(166.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(text(self.lang, "Шаблон")).color(p.text));
+                        ui.add_space(4.0);
+                        let pattern_err = parsed.is_err();
+                        text_field(
+                            ui,
+                            "sw-rule-pattern",
+                            &mut editor.pattern,
+                            true,
+                            pattern_err,
+                            "youtube.com",
+                        );
+                        ui.add_space(4.0);
+                        match &parsed {
+                            Err(PatternError::Empty) => {
+                                error_line(ui, p, text(self.lang, "Укажите шаблон"))
+                            }
+                            Err(PatternError::Invalid) => {
+                                error_line(ui, p, text(self.lang, "Некорректный шаблон"))
+                            }
+                            Ok(pattern) => match pattern_hint(pattern) {
+                                Hint::DomainAllSubdomains => {
+                                    widgets::note(ui, text(self.lang, "Домен и все поддомены"));
+                                }
+                                Hint::Zone(suffix) => {
+                                    widgets::note(
+                                        ui,
+                                        fill1(text(self.lang, "Любой хост в зоне .{}"), &suffix),
+                                    );
+                                }
+                            },
                         }
-                        Hint::Zone(suffix) => {
-                            widgets::note(
-                                ui,
-                                fill1(text(self.lang, "Любой хост в зоне .{}"), &suffix),
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(text(self.lang, "Браузер")).color(p.text));
+                        ui.add_space(4.0);
+                        let width = ui.available_width();
+                        let sel_resp = widgets::select(ui, &mut editor.choice, &option_refs, width);
+                        let _ = sel_resp.changed();
+                        if no_browser {
+                            ui.painter().rect(
+                                sel_resp.rect,
+                                anvil_ui::theme::radius::CONTROL,
+                                egui::Color32::TRANSPARENT,
+                                Stroke::new(1.0, p.danger),
+                                egui::StrokeKind::Inside,
                             );
                         }
-                    },
-                }
-                ui.add_space(8.0);
-                ui.label(RichText::new(text(self.lang, "Браузер")).color(p.text));
-                ui.add_space(4.0);
-                let width = ui.available_width();
-                let sel_changed =
-                    widgets::select(ui, &mut editor.choice, &option_refs, width).changed();
-                let _ = sel_changed;
-                if no_browser {
-                    ui.add_space(4.0);
-                    error_line(ui, p, text(self.lang, "Укажите браузер"));
-                } else {
-                    ui.add_space(4.0);
-                    let _ = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
-                }
+                        if no_browser {
+                            ui.add_space(4.0);
+                            error_line(ui, p, text(self.lang, "Укажите браузер"));
+                        } else {
+                            ui.add_space(4.0);
+                            let _ = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+                        }
+                    });
                 ui.add_space(16.0);
                 let enabled = parsed.is_ok() && !no_browser;
                 let (primary, cancel) = dialog_buttons(
@@ -1033,23 +1094,56 @@ impl SettingsApp {
                     bottom: 9,
                 })
                 .show(ui, |ui| {
+                    let (badge_label, badge_tone) = if hidden {
+                        (text(lang, "Выключен"), Tone::Neutral)
+                    } else if row.custom {
+                        (text(lang, "Свой"), Tone::Neutral)
+                    } else {
+                        Self::status(browser, lang)
+                    };
+                    let badge_w = ui
+                        .painter()
+                        .layout_no_wrap(
+                            badge_label.to_string(),
+                            anvil_ui::semibold(12.0),
+                            egui::Color32::PLACEHOLDER,
+                        )
+                        .size()
+                        .x
+                        + 14.0;
+                    let gap = ui.spacing().item_spacing.x;
+                    let mut right_w = badge_w + 6.0 + 30.0 + 30.0 + 30.0;
+                    if row.custom {
+                        right_w += 60.0;
+                    }
+                    right_w += gap * 6.0;
+                    let mid_w = (ui.available_width() - 28.0 - 8.0 - right_w).max(48.0);
                     ui.horizontal(|ui| {
                         widgets::item_mark(ui, None, Icon::Window, 28.0);
                         ui.add_space(8.0);
-                        ui.vertical(|ui| {
-                            let name_color = if hidden { p.faint } else { p.text };
-                            let name = if browser.is_default {
-                                RichText::new(truncate(&browser.name, 24))
-                                    .font(anvil_ui::semibold(14.0))
-                            } else {
-                                RichText::new(truncate(&browser.name, 24)).size(14.0)
-                            };
-                            ui.label(name.color(name_color))
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(mid_w, 40.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                let name_color = if hidden { p.faint } else { p.text };
+                                let name_font = if browser.is_default {
+                                    anvil_ui::semibold(14.0)
+                                } else {
+                                    FontId::proportional(14.0)
+                                };
+                                let name_text =
+                                    fit_to_width(ui, &browser.name, name_font.clone(), mid_w);
+                                ui.label(
+                                    RichText::new(name_text).font(name_font).color(name_color),
+                                )
                                 .on_hover_text(browser.name.clone());
-                            let path_color = if hidden { Some(p.faint) } else { None };
-                            widgets::mono(ui, &truncate(&browser.exe, 26), path_color)
-                                .on_hover_text(browser.exe.clone());
-                        });
+                                let path_color = if hidden { Some(p.faint) } else { None };
+                                let path_text =
+                                    fit_to_width(ui, &browser.exe, FontId::monospace(12.5), mid_w);
+                                widgets::mono(ui, &path_text, path_color)
+                                    .on_hover_text(browser.exe.clone());
+                            },
+                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let mut show = !hidden;
                             let toggle = widgets::toggle(ui, &mut show, "");
@@ -1086,14 +1180,7 @@ impl SettingsApp {
                                 }
                             });
                             ui.add_space(6.0);
-                            let (label, tone) = if hidden {
-                                (text(lang, "Выключен"), Tone::Neutral)
-                            } else if row.custom {
-                                (text(lang, "Свой"), Tone::Neutral)
-                            } else {
-                                Self::status(browser, lang)
-                            };
-                            widgets::badge(ui, label, tone);
+                            widgets::badge(ui, badge_label, badge_tone);
                         });
                     });
                 })
