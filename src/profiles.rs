@@ -700,8 +700,11 @@ pub fn build_choices(
                         container: p_container,
                         explicit: true,
                     });
-                    let profile_expanded = prefs.is_none()
-                        || expanded_profiles.contains(&format!("{norm}|{}", profile.id));
+                    // Контейнеры — только по сессионному развёрнутию профиля (без prefs-сокращения):
+                    // шеврон в picker читает тот же набор, иначе для браузеров без сохранённых
+                    // настроек контейнеры были бы развёрнуты навсегда при свёрнутом шевроне.
+                    let profile_expanded =
+                        expanded_profiles.contains(&format!("{norm}|{}", profile.id));
                     if profile_expanded {
                         for cont in visible_containers(disc, prefs, &profile.id) {
                             choices.push(Choice {
@@ -1065,6 +1068,63 @@ mod tests {
         assert_eq!(custom_choices.len(), 1);
         assert_eq!(custom_choices[0].kind, ChoiceKind::Browser);
         assert_eq!(custom_choices[0].profile, None);
+    }
+
+    #[test]
+    fn containers_follow_profile_session_expansion_without_prefs() {
+        let browsers = vec![Browser {
+            name: "Firefox".into(),
+            exe: r"C:\X\firefox.exe".into(),
+            arg_template: vec![],
+            is_default: false,
+            exists: true,
+        }];
+        let norm = normalize_exe(&browsers[0].exe);
+        let mut disc = disc_chromium();
+        disc.containers = vec![(
+            "Default".to_string(),
+            vec![
+                DiscoveredContainer {
+                    id: "1".into(),
+                    name: "Finance".into(),
+                },
+                DiscoveredContainer {
+                    id: "2".into(),
+                    name: "Craft".into(),
+                },
+            ],
+        )];
+        let mut map = HashMap::new();
+        map.insert(norm.clone(), disc);
+        let settings = Settings::default(); // без сохранённых prefs профиля
+        let expanded_browsers: HashSet<String> = [norm.clone()].into_iter().collect();
+        let none: HashSet<String> = HashSet::new();
+
+        // Браузер развёрнут, профиль — нет: подстроки профилей есть, контейнеров нет.
+        let collapsed_profile =
+            build_choices(&browsers, &map, &settings, &expanded_browsers, &none);
+        assert_eq!(collapsed_profile.len(), 3);
+        assert!(
+            collapsed_profile
+                .iter()
+                .all(|c| c.kind != ChoiceKind::Container)
+        );
+
+        // Профиль развёрнут сессионно: контейнеры появляются.
+        let expanded_profiles: HashSet<String> = [format!("{norm}|Default")].into_iter().collect();
+        let expanded = build_choices(
+            &browsers,
+            &map,
+            &settings,
+            &expanded_browsers,
+            &expanded_profiles,
+        );
+        assert_eq!(expanded.len(), 5);
+        assert_eq!(expanded[2].kind, ChoiceKind::Container);
+
+        // Профиль снова свёрнут: контейнеры исчезают.
+        let collapsed_again = build_choices(&browsers, &map, &settings, &expanded_browsers, &none);
+        assert_eq!(collapsed_again.len(), 3);
     }
 
     #[test]
