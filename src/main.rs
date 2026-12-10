@@ -5,7 +5,8 @@
 //! флагу `--settings` открывает окно настроек. `--version`/`-V` печатают
 //! версию. Регистрация обработчиком http/https — `--register` /
 //! `--unregister` (только HKCU), список найденных браузеров без окна —
-//! `--list-browsers`, снимки окон для проверки вида — `--screenshot`.
+//! `--list-browsers`, диагностика без окна — `--doctor`, снимки окон для
+//! проверки вида — `--screenshot`.
 
 // В релизе не поднимаем окно консоли: программу зовёт Windows как обработчик
 // ссылок, и окно консоли при этом лишнее. Отладочная сборка консоль держит —
@@ -18,6 +19,7 @@
 mod accent;
 mod browsers;
 mod config;
+mod doctor;
 mod exe_icons;
 mod picker;
 mod profiles;
@@ -141,6 +143,12 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // Диагностика раньше регистрации и снимков: `--doctor` — консольная
+    // проверка без окна; у снимков свой `--screenshot <путь>`.
+    if has_flag(&args, "--doctor") {
+        return doctor::run();
+    }
+
     // Регистрация и диагностика раньше снимков: `--register --screenshot` не
     // молчит снимком вместо регистрации; у снимков свой `--screenshot <путь>`.
     if has_flag(&args, "--register") {
@@ -228,6 +236,10 @@ mod tests {
         );
         assert_eq!(
             pick_url(&["switcheroo".to_string(), "--list-browsers".to_string()]),
+            None
+        );
+        assert_eq!(
+            pick_url(&["switcheroo".to_string(), "--doctor".to_string()]),
             None
         );
     }

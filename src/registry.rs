@@ -177,6 +177,22 @@ mod imp {
             .map_err(|e| e.to_string())
     }
 
+    /// Команда ProgId Switcheroo (для `--doctor`; только чтение).
+    pub(super) fn progid_open_command() -> Option<String> {
+        progid_command(PROG_ID)
+    }
+
+    /// ProgId из `UserChoice` схемы (для `--doctor`; только чтение).
+    pub(super) fn userchoice_progid(scheme: &str) -> Option<String> {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let path = format!(
+            "Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\{scheme}\\UserChoice"
+        );
+        hkcu.open_subkey(&path)
+            .ok()
+            .and_then(|k| string_value(&k, "ProgId"))
+    }
+
     pub(super) fn register(exe: &Path) -> Result<(), String> {
         let exe_str = exe.to_string_lossy();
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
@@ -332,6 +348,28 @@ pub fn default_exes() -> HashSet<String> {
 #[cfg(not(windows))]
 pub fn default_exes() -> HashSet<String> {
     HashSet::new()
+}
+
+/// Команда ProgId Switcheroo, если ключ есть (для `--doctor`; только чтение).
+#[cfg(windows)]
+pub fn progid_open_command() -> Option<String> {
+    imp::progid_open_command()
+}
+
+#[cfg(not(windows))]
+pub fn progid_open_command() -> Option<String> {
+    None
+}
+
+/// ProgId из `UserChoice` схемы http/https, если есть (для `--doctor`; только чтение).
+#[cfg(windows)]
+pub fn userchoice_progid(scheme: &str) -> Option<String> {
+    imp::userchoice_progid(scheme)
+}
+
+#[cfg(not(windows))]
+pub fn userchoice_progid(_scheme: &str) -> Option<String> {
+    None
 }
 
 /// Зарегистрировать Switcheroo обработчиком http/https для этого пользователя.
