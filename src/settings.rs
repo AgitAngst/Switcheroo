@@ -53,6 +53,7 @@ const STRINGS: &[(&str, &str)] = &[
     ),
     ("Открыть", "Open"),
     ("Профиль", "Profile"),
+    ("Профили", "Profiles"),
     ("Контейнер", "Container"),
     ("Основной", "Default profile"),
     ("Сделать основным", "Make default"),
@@ -131,6 +132,16 @@ fn fill2(template: &str, first: &str, second: &str) -> String {
 
 /// Обрезать строку по измеренной ширине колонки многоточием: средняя колонка
 /// строки браузера не залезает под правый кластер (бейдж и кнопки).
+/// Строки профилей браузера показаны, когда его группа развёрнута сессионно
+/// или профиль одиночный (тогда строка видна всегда, без шеврона).
+fn profile_rows_visible(
+    expanded_browsers: &std::collections::HashSet<String>,
+    norm: &str,
+    disc: &crate::profiles::Discovered,
+) -> bool {
+    expanded_browsers.contains(norm) || disc.profiles.len() <= 1
+}
+
 fn fit_to_width(ui: &egui::Ui, s: &str, font: FontId, max_w: f32) -> String {
     let fits = |text: &str| {
         ui.painter()
@@ -172,6 +183,7 @@ enum RowAction {
     EditRule(usize),
     DeleteRule(usize),
     ToggleRule(usize),
+    ToggleBrowserProfiles(String),
     SetDefaultProfile(String, String),
     ToggleProfileHidden(String, String),
     SetDefaultContainer(String, String, String),
@@ -235,6 +247,8 @@ pub struct SettingsApp {
     /// Текстура точной дельты программы для About; внешний `None` — ещё не грузили.
     program_icon: Option<Option<egui::TextureHandle>>,
     discovered: std::collections::HashMap<String, crate::profiles::Discovered>,
+    /// Сессионная развёрнутость групп профилей: старт — всё свёрнуто (решение владельца).
+    expanded_browsers: std::collections::HashSet<String>,
 }
 
 impl SettingsApp {
@@ -281,6 +295,7 @@ impl SettingsApp {
             icons: crate::exe_icons::IconCache::default(),
             program_icon: None,
             discovered,
+            expanded_browsers: std::collections::HashSet::new(),
         }
     }
 
@@ -310,6 +325,7 @@ impl SettingsApp {
             icons: crate::exe_icons::IconCache::default(),
             program_icon: None,
             discovered: crate::picker::demo_discovered(),
+            expanded_browsers: std::collections::HashSet::new(),
         }
     }
 
@@ -470,6 +486,11 @@ impl SettingsApp {
                 crate::config::prune_profile_prefs(&mut self.config, &self.discovered);
                 self.rows = Self::rows_from_effective(browsers, &self.config);
                 self.save();
+            }
+            RowAction::ToggleBrowserProfiles(norm) => {
+                if !self.expanded_browsers.remove(&norm) {
+                    self.expanded_browsers.insert(norm);
+                }
             }
             RowAction::SetDefaultProfile(norm, id) => {
                 self.config.profiles_for_mut(&norm).default = Some(id);
@@ -1508,6 +1529,11 @@ impl SettingsApp {
             let browser = &row.browser;
             let norm = normalize_exe(&browser.exe);
             let hidden = self.config.is_hidden(&norm);
+            let has_chevron = self
+                .discovered
+                .get(&norm)
+                .is_some_and(|d| d.profiles.len() > 1);
+            let profiles_expanded = self.expanded_browsers.contains(&norm);
             let rect = egui::Frame::new()
                 .fill(p.card)
                 .stroke(Stroke::new(1.0, p.border))
@@ -1540,6 +1566,9 @@ impl SettingsApp {
                     let mut right_w = badge_w + 6.0 + 30.0 + 30.0 + 30.0 + 30.0;
                     if row.custom {
                         right_w += 30.0;
+                    }
+                    if has_chevron {
+                        right_w += 30.0 + gap;
                     }
                     right_w += gap * 6.0;
                     let mid_w = (ui.available_width() - 28.0 - 8.0 - right_w).max(48.0);
@@ -1585,6 +1614,18 @@ impl SettingsApp {
                                 .on_hover_text(text(lang, "Показать в окне выбора"))
                                 .clicked()
                                 .then(|| action = Some(RowAction::ToggleHidden(idx)));
+                            if has_chevron {
+                                let chevron = if profiles_expanded {
+                                    Icon::ChevronUp
+                                } else {
+                                    Icon::ArrowDown
+                                };
+                                if widgets::icon_button(ui, chevron, text(lang, "Профили"))
+                                    .clicked()
+                                {
+                                    action = Some(RowAction::ToggleBrowserProfiles(norm.clone()));
+                                }
+                            }
                             if widgets::icon_button(ui, Icon::Close, text(lang, "Удалить"))
                                 .clicked()
                             {
@@ -1620,7 +1661,9 @@ impl SettingsApp {
                 .response
                 .rect;
             let _ = rect;
-            if let Some(disc) = self.discovered.get(&norm) {
+            if let Some(disc) = self.discovered.get(&norm)
+                && profile_rows_visible(&self.expanded_browsers, &norm, disc)
+            {
                 let prefs = self.config.profiles_for(&norm);
                 let eff_default_id =
                     crate::profiles::effective_default_profile(disc, prefs).map(|pr| pr.id.clone());
@@ -2141,8 +2184,6 @@ fn demo_config() -> Settings {
             browser: norm(0),
             default: Some("Default".to_string()),
             hidden: vec!["Profile 3".to_string()],
-            expanded: true,
-            expanded_profiles: Vec::new(),
             default_containers: Vec::new(),
             hidden_containers: Vec::new(),
         }],
@@ -2327,6 +2368,41 @@ mod tests {
                 "нет перевода для «{key}»"
             );
         }
+    }
+
+    #[test]
+    fn profile_rows_visible_collapsed_by_default_single_always() {
+        let multi = crate::profiles::Discovered {
+            profiles: vec![
+                crate::profiles::DiscoveredProfile {
+                    id: "Default".into(),
+                    name: "Main".into(),
+                    path: "Default".into(),
+                    native_default: true,
+                },
+                crate::profiles::DiscoveredProfile {
+                    id: "Profile 1".into(),
+                    name: "Alt".into(),
+                    path: "Profile 1".into(),
+                    native_default: false,
+                },
+            ],
+            ..crate::profiles::Discovered::default()
+        };
+        let single = crate::profiles::Discovered {
+            profiles: vec![crate::profiles::DiscoveredProfile {
+                id: "Default".into(),
+                name: "Main".into(),
+                path: "Default".into(),
+                native_default: true,
+            }],
+            ..crate::profiles::Discovered::default()
+        };
+        let empty: std::collections::HashSet<String> = std::collections::HashSet::new();
+        assert!(!profile_rows_visible(&empty, "x", &multi));
+        assert!(profile_rows_visible(&empty, "x", &single));
+        let expanded: std::collections::HashSet<String> = ["x".to_string()].into_iter().collect();
+        assert!(profile_rows_visible(&expanded, "x", &multi));
     }
 
     #[test]

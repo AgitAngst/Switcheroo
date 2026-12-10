@@ -588,7 +588,7 @@ fn visible_containers<'a>(
     disc.containers_of(profile_id)
         .iter()
         .filter(|c| {
-            !prefs.is_none_or(|p| {
+            !prefs.is_some_and(|p| {
                 p.hidden_containers
                     .iter()
                     .any(|(prof, cont)| prof == profile_id && cont == &c.id)
@@ -602,6 +602,8 @@ pub fn build_choices(
     browsers: &[Browser],
     discovered: &HashMap<String, Discovered>,
     settings: &Settings,
+    expanded_browsers: &HashSet<String>,
+    expanded_profiles: &HashSet<String>,
 ) -> Vec<Choice> {
     let empty = Discovered::default();
     let custom_norms: HashSet<String> = settings
@@ -642,12 +644,12 @@ pub fn build_choices(
             container: eff_container,
             explicit: prefs.and_then(|p| p.default.as_deref()).is_some(),
         });
-        let expanded = prefs.is_some_and(|p| p.expanded);
+        let expanded = expanded_browsers.contains(&norm);
         if browser_has_profile_rows && expanded {
             let visible: Vec<&DiscoveredProfile> = disc
                 .profiles
                 .iter()
-                .filter(|p| !prefs.is_none_or(|pr| pr.hidden.contains(&p.id)))
+                .filter(|p| !prefs.is_some_and(|pr| pr.hidden.contains(&p.id)))
                 .collect();
             if visible.len() > 1 || !visible.is_empty() {
                 for profile in visible {
@@ -660,8 +662,8 @@ pub fn build_choices(
                         container: p_container,
                         explicit: true,
                     });
-                    let profile_expanded =
-                        prefs.is_none_or(|pr| pr.expanded_profiles.contains(&profile.id));
+                    let profile_expanded = prefs.is_none()
+                        || expanded_profiles.contains(&format!("{norm}|{}", profile.id));
                     if profile_expanded {
                         for cont in visible_containers(disc, prefs, &profile.id) {
                             choices.push(Choice {
@@ -936,18 +938,24 @@ mod tests {
         let mut map = HashMap::new();
         map.insert(normalize_exe(&browsers[0].exe), disc);
         let settings = Settings::default();
-        let collapsed = build_choices(&browsers, &map, &settings);
+        let none: HashSet<String> = HashSet::new();
+        let collapsed = build_choices(&browsers, &map, &settings, &none, &none);
         assert_eq!(collapsed.len(), 1);
         assert_eq!(collapsed[0].kind, ChoiceKind::Browser);
 
         let mut expanded_settings = Settings::default();
         expanded_settings
             .profiles_for_mut(&normalize_exe(&browsers[0].exe))
-            .expanded = true;
-        expanded_settings
-            .profiles_for_mut(&normalize_exe(&browsers[0].exe))
             .hidden = vec!["Profile 1".to_string()];
-        let expanded = build_choices(&browsers, &map, &expanded_settings);
+        let expanded_browsers: HashSet<String> =
+            [normalize_exe(&browsers[0].exe)].into_iter().collect();
+        let expanded = build_choices(
+            &browsers,
+            &map,
+            &expanded_settings,
+            &expanded_browsers,
+            &none,
+        );
         // Профиль 1 скрыт: только браузер + Default-подстрока.
         assert_eq!(expanded.len(), 2);
         assert_eq!(expanded[1].kind, ChoiceKind::Profile);
@@ -999,11 +1007,14 @@ mod tests {
         }];
         let mut map = HashMap::new();
         map.insert(normalize_exe(&browsers[0].exe), disc_chromium());
-        // Тот же exe как найденный — профили есть.
+        // Тот же exe как найденный — профили есть (развёрнут сессионным набором).
         let settings = Settings::default();
-        let found_choices = build_choices(&browsers, &map, &settings);
-        assert_eq!(found_choices.len(), 1); // свёрнуто в этом тесте
-        let mut with_custom = Settings {
+        let none: HashSet<String> = HashSet::new();
+        let expanded_browsers: HashSet<String> =
+            [normalize_exe(&browsers[0].exe)].into_iter().collect();
+        let found_choices = build_choices(&browsers, &map, &settings, &expanded_browsers, &none);
+        assert_eq!(found_choices.len(), 3, "{found_choices:?}");
+        let with_custom = Settings {
             custom: vec![crate::config::CustomEntry {
                 name: "My Chrome".into(),
                 command: r"C:\X\chrome.exe".into(),
@@ -1011,10 +1022,8 @@ mod tests {
             }],
             ..Settings::default()
         };
-        with_custom
-            .profiles_for_mut(&normalize_exe(&browsers[0].exe))
-            .expanded = true;
-        let custom_choices = build_choices(&browsers, &map, &with_custom);
+        let custom_choices =
+            build_choices(&browsers, &map, &with_custom, &expanded_browsers, &none);
         assert_eq!(custom_choices.len(), 1);
         assert_eq!(custom_choices[0].kind, ChoiceKind::Browser);
         assert_eq!(custom_choices[0].profile, None);
