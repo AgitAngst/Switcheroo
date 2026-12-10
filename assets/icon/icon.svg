@@ -7,6 +7,6 @@
        reading with the fork gap untouched. -->
   <g id="glyph" fill="#E8E8EA">
     <path id="delta" d="M384 816 L384 624 L192 368 L336 208 L512 464 L688 208 L832 368 L640 624 L640 816 Z"/>
-    <path id="arrow" d="M512 464 L640 592 L592 592 L592 816 L432 816 L432 592 L384 592 Z" fill="#6C9EF8"/>
+    <path id="arrow" d="M512 464 L640 592 L592 592 L592 816 L432 816 L432 592 L384 592 Z" fill="#F55CBD"/>
   </g>
 </svg>
