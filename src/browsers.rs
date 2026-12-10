@@ -364,6 +364,7 @@ pub fn launch_choice(
 
 /// Аргументы explorer для папки браузера: существующий exe выделяется в своей
 /// папке (`/select,<exe>`), отсутствующий — открывается родительский каталог.
+#[cfg(any(windows, test))]
 pub fn explorer_folder_args(exe: &str, exists: bool) -> Vec<String> {
     if exists {
         return vec![format!("/select,{exe}")];
