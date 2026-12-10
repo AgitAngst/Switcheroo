@@ -437,8 +437,29 @@ pub fn upsert_rule(
             target,
             enabled: true,
             profile,
+            action: crate::rules::RuleAction::Open,
         },
     );
+}
+
+/// Поднять правило на одну позицию (порядок списка правил — ничья при
+/// равном совпадении выигрывает более раннее). Граница и выход за конец —
+/// без изменений; правило со своим профилем двигается целиком.
+pub fn move_rule_up(rules: &mut [Rule], index: usize) -> bool {
+    if index == 0 || index >= rules.len() {
+        return false;
+    }
+    rules.swap(index - 1, index);
+    true
+}
+
+/// Опустить правило на одну позицию; см. [`move_rule_up`].
+pub fn move_rule_down(rules: &mut [Rule], index: usize) -> bool {
+    if index + 1 >= rules.len() {
+        return false;
+    }
+    rules.swap(index, index + 1);
+    true
 }
 
 /// Вычистить из настроек профилей ссылки на исчезнувшие профили/контейнеры:
@@ -585,6 +606,7 @@ mod tests {
                     profile: "Profile 1".to_string(),
                     container: Some("2".to_string()),
                 }),
+                action: crate::rules::RuleAction::ShowPicker,
             }],
             profiles: vec![BrowserProfiles {
                 browser: normalize_exe(r"C:\Tools\mine.exe"),
@@ -802,6 +824,7 @@ mod tests {
             target: normalize_exe(target),
             enabled,
             profile: None,
+            action: crate::rules::RuleAction::Open,
         }
     }
 
@@ -857,6 +880,74 @@ mod tests {
             "Profile 1"
         );
         assert_eq!(settings.rules[1].profile, None);
+    }
+
+    #[test]
+    fn move_rule_swaps_and_boundaries_are_noops() {
+        let mut rules = vec![
+            rule("a.com", r"C:\X\a.exe", true),
+            rule("b.com", r"C:\X\b.exe", true),
+            rule("c.com", r"C:\X\c.exe", true),
+        ];
+        assert!(!move_rule_up(&mut rules, 0));
+        assert!(!move_rule_down(&mut rules, 2));
+        assert!(!move_rule_up(&mut rules, 3));
+        assert!(!move_rule_down(&mut rules, 99));
+        assert_eq!(rules[0].pattern, "a.com");
+        assert!(move_rule_up(&mut rules, 1));
+        assert_eq!(rules[0].pattern, "b.com");
+        assert_eq!(rules[1].pattern, "a.com");
+        assert!(move_rule_down(&mut rules, 0));
+        assert_eq!(rules[0].pattern, "a.com");
+        assert_eq!(rules[1].pattern, "b.com");
+        assert!(move_rule_down(&mut rules, 1));
+        assert_eq!(rules[2].pattern, "b.com");
+        assert_eq!(rules[1].pattern, "c.com");
+        assert!(!move_rule_down(&mut rules, 2));
+    }
+
+    #[test]
+    fn move_rule_carries_profile_whole() {
+        let mut with_profile = rule("b.com", r"C:\X\b.exe", true);
+        with_profile.profile = Some(crate::rules::ProfileRef {
+            profile: "Profile 1".to_string(),
+            container: Some("2".to_string()),
+        });
+        with_profile.action = crate::rules::RuleAction::DoNothing;
+        let mut rules = vec![rule("a.com", r"C:\X\a.exe", true), with_profile];
+        assert!(move_rule_up(&mut rules, 1));
+        assert_eq!(rules[0].pattern, "b.com");
+        assert_eq!(
+            rules[0].profile.as_ref().unwrap().container.as_deref(),
+            Some("2")
+        );
+        assert_eq!(rules[0].action, crate::rules::RuleAction::DoNothing);
+    }
+
+    #[test]
+    fn upsert_bare_host_does_not_replace_exact_rule_and_writes_bare() {
+        let mut exact = rule("=ru.youtube.com", r"C:\X\a.exe", true);
+        exact.action = crate::rules::RuleAction::ShowPicker;
+        let mut settings = Settings {
+            rules: vec![exact],
+            ..Settings::default()
+        };
+        upsert_rule(&mut settings, "ru.youtube.com", r"C:\X\b.exe", None);
+        assert_eq!(settings.rules.len(), 2);
+        // Запоминание по-прежнему пишет голый хост (без `=`), в начало списка.
+        assert_eq!(settings.rules[0].pattern, "ru.youtube.com");
+        assert_eq!(settings.rules[0].action, crate::rules::RuleAction::Open);
+        assert_eq!(settings.rules[1].pattern, "=ru.youtube.com");
+    }
+
+    #[test]
+    fn exact_and_action_json_fixture_loads() {
+        let text = r#"{"theme":"system","language":"ru","rules":[{"pattern":"=ru.youtube.com","target":"c:\\x\\a.exe","enabled":true},{"pattern":"example.com","target":"c:\\x\\b.exe","enabled":false,"action":"doNothing"}]}"#;
+        let loaded: Settings = serde_json::from_str(text).unwrap();
+        assert_eq!(loaded.rules[0].pattern, "=ru.youtube.com");
+        assert_eq!(loaded.rules[0].action, crate::rules::RuleAction::Open);
+        assert_eq!(loaded.rules[1].action, crate::rules::RuleAction::DoNothing);
+        assert!(!loaded.rules[1].enabled);
     }
 
     #[test]

@@ -3,9 +3,11 @@
 //! Семантика (решение владельца 10.12.2026, отчёт §12): шаблон нормализуется
 //! (нижний регистр, порт и завершающая точка отбрасываются); голый шаблон из
 //! двух и больше меток и `*.<суффикс из 2+ меток>` — домен (хост и все
-//! поддомены); `*.<одна метка>` — зона (любой хост с этим окончанием). Побеждает
-//! большее число меток, при равенстве — точное совпадение хоста, при полном
-//! равенстве — более раннее правило в списке; выключенные не участвуют.
+//! поддомены); `*.<одна метка>` — зона (любой хост с этим окончанием);
+//! `=<хост>` — точный хост без поддоменов. Побеждает класс
+//! exact>domain>zone, затем большее число меток, при равенстве — точное
+//! совпадение хоста, при полном равенстве — более раннее правило в списке;
+//! выключенные не участвуют.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +20,21 @@ pub struct ProfileRef {
     pub container: Option<String>,
 }
 
+/// Что делать при совпадении правила: открыть сразу (прежнее поведение),
+/// показать окно выбора с предвыбором цели или не открывать вовсе.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RuleAction {
+    #[default]
+    Open,
+    ShowPicker,
+    DoNothing,
+}
+
+fn action_is_open(action: &RuleAction) -> bool {
+    *action == RuleAction::Open
+}
+
 /// Одно правило из настроек: шаблон, целевой браузер (нормализованный exe), включённость.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
@@ -28,6 +45,9 @@ pub struct Rule {
     /// Выбранный профиль/контейнер целевого браузера; `None` — профиль по умолчанию браузера.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<ProfileRef>,
+    /// Действие при совпадении; старые JSON без поля — `Open` (как раньше).
+    #[serde(default, skip_serializing_if = "action_is_open")]
+    pub action: RuleAction,
 }
 
 fn default_enabled() -> bool {
@@ -41,24 +61,36 @@ pub enum PatternError {
     Invalid,
 }
 
-/// Разобранный шаблон: домен (хост и поддомены) или зона (одна метка после `*.`).
+/// Разобранный шаблон: точный хост (префикс `=`), домен (хост и поддомены)
+/// или зона (одна метка после `*.`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pattern {
+    Exact { host: String, labels: usize },
     Domain { suffix: String, labels: usize },
     Zone { suffix: String },
 }
 
 impl Pattern {
-    /// Число меток суффикса — главная ось приоритета (зона всегда ниже домена).
+    /// Число меток суффикса — вторая ось приоритета после класса шаблона.
     fn labels(&self) -> usize {
         match self {
-            Pattern::Domain { labels, .. } => *labels,
+            Pattern::Exact { labels, .. } | Pattern::Domain { labels, .. } => *labels,
             Pattern::Zone { .. } => 1,
+        }
+    }
+
+    /// Класс шаблона — главная ось приоритета: exact > domain > zone.
+    fn rank(&self) -> u8 {
+        match self {
+            Pattern::Exact { .. } => 2,
+            Pattern::Domain { .. } => 1,
+            Pattern::Zone { .. } => 0,
         }
     }
 
     fn suffix(&self) -> &str {
         match self {
+            Pattern::Exact { host, .. } => host,
             Pattern::Domain { suffix, .. } | Pattern::Zone { suffix } => suffix,
         }
     }
@@ -67,12 +99,14 @@ impl Pattern {
 /// Подсказка интерпретации под полем шаблона в диалоге правила.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Hint {
+    ExactHost,
     DomainAllSubdomains,
     Zone(String),
 }
 
 pub fn hint(pattern: &Pattern) -> Hint {
     match pattern {
+        Pattern::Exact { .. } => Hint::ExactHost,
         Pattern::Domain { .. } => Hint::DomainAllSubdomains,
         Pattern::Zone { suffix } => Hint::Zone(suffix.clone()),
     }
@@ -114,6 +148,24 @@ pub fn classify(raw: &str) -> Result<Pattern, PatternError> {
     }
     let p = normalize_pattern_text(trimmed);
     if p.is_empty() || p.starts_with('.') {
+        return Err(PatternError::Invalid);
+    }
+    // Точный хост: одиночный ведущий `=` (`=ru.youtube.com`); `=` в любом
+    // другом месте (середина, второй `=` после префикса) недопустим.
+    if let Some(host) = p.strip_prefix('=') {
+        if host.is_empty() || host.starts_with('.') || host.contains('=') || host.contains('*') {
+            return Err(PatternError::Invalid);
+        }
+        let labels: Vec<&str> = host.split('.').collect();
+        if !labels_valid(&labels) {
+            return Err(PatternError::Invalid);
+        }
+        return Ok(Pattern::Exact {
+            labels: labels.len(),
+            host: host.to_string(),
+        });
+    }
+    if p.contains('=') {
         return Err(PatternError::Invalid);
     }
     let (wildcard, suffix) = if let Some(rest) = p.strip_prefix("*.") {
@@ -166,22 +218,30 @@ pub fn host_of(text: &str) -> String {
     s
 }
 
-/// Совпадение одного шаблона с хостом: (метки, точно ли хост равен суффиксу).
-fn score(host: &str, pattern: &Pattern) -> Option<(usize, bool)> {
+/// Совпадение одного шаблона с хостом:
+/// (класс exact>domain>zone, метки, точно ли хост равен суффиксу).
+fn score(host: &str, pattern: &Pattern) -> Option<(u8, usize, bool)> {
     let suffix = pattern.suffix();
     match pattern {
+        Pattern::Exact { .. } => {
+            if host == suffix {
+                Some((pattern.rank(), pattern.labels(), true))
+            } else {
+                None
+            }
+        }
         Pattern::Domain { .. } => {
             if host == suffix {
-                Some((pattern.labels(), true))
+                Some((pattern.rank(), pattern.labels(), true))
             } else if host.ends_with(&format!(".{suffix}")) {
-                Some((pattern.labels(), false))
+                Some((pattern.rank(), pattern.labels(), false))
             } else {
                 None
             }
         }
         Pattern::Zone { .. } => {
             if host.ends_with(&format!(".{suffix}")) {
-                Some((1, false))
+                Some((pattern.rank(), 1, false))
             } else {
                 None
             }
@@ -195,9 +255,10 @@ pub struct Match<'a> {
     pub rule: &'a Rule,
 }
 
-/// Лучшее включённое правило для хоста: больше меток, затем точный хост, затем раньше в списке.
+/// Лучшее включённое правило для хоста: класс exact>domain>zone, затем больше
+/// меток, затем точный хост, затем раньше в списке.
 pub fn best_rule<'a>(host: &str, rules: &'a [Rule]) -> Option<Match<'a>> {
-    let mut best: Option<((usize, bool), &Rule)> = None;
+    let mut best: Option<((u8, usize, bool), &Rule)> = None;
     for rule in rules {
         if !rule.enabled {
             continue;
@@ -229,6 +290,7 @@ mod tests {
             target: "target".to_string(),
             enabled: true,
             profile: None,
+            action: RuleAction::Open,
         }
     }
 
@@ -358,5 +420,83 @@ mod tests {
     fn unparsable_stored_rule_never_matches() {
         let rules = [rule("not a host"), rule("youtube.com")];
         assert_eq!(best("youtube.com", &rules), Some("youtube.com"));
+    }
+
+    #[test]
+    fn exact_matches_only_that_host_and_hint() {
+        let parsed = classify("=ru.youtube.com").unwrap();
+        assert_eq!(hint(&parsed), Hint::ExactHost);
+        assert_eq!(classify("=RU.YouTube.COM:8443.").unwrap(), parsed);
+        let rules = [rule("=ru.youtube.com")];
+        assert_eq!(best("ru.youtube.com", &rules), Some("=ru.youtube.com"));
+        assert_eq!(best("deep.ru.youtube.com", &rules), None);
+        assert_eq!(best("youtube.com", &rules), None);
+        // Голый шаблон по-прежнему домен: хост и поддомены.
+        let bare = [rule("ru.youtube.com")];
+        assert_eq!(best("deep.ru.youtube.com", &bare), Some("ru.youtube.com"));
+    }
+
+    #[test]
+    fn exact_beats_domain_same_and_more_labels_and_zone() {
+        // Позже в списке, но класс exact сильнее домена той же длины меток.
+        let rules = [rule("ru.youtube.com"), rule("=ru.youtube.com")];
+        assert_eq!(best("ru.youtube.com", &rules), Some("=ru.youtube.com"));
+        // Домен шире (2 метки) против exact-хоста: exact всё равно первый класс.
+        let rules = [rule("youtube.com"), rule("=ru.youtube.com")];
+        assert_eq!(best("ru.youtube.com", &rules), Some("=ru.youtube.com"));
+        // Поддомену exact не достаётся: выигрывает домен.
+        let rules = [rule("=ru.youtube.com"), rule("youtube.com")];
+        assert_eq!(best("www.ru.youtube.com", &rules), Some("youtube.com"));
+        let rules = [rule("*.com"), rule("=ru.youtube.com")];
+        assert_eq!(best("ru.youtube.com", &rules), Some("=ru.youtube.com"));
+    }
+
+    #[test]
+    fn equals_only_as_single_leading_prefix() {
+        for bad in [
+            "ru=.youtube.com",
+            "ru.youtube=.com",
+            "==ru.youtube.com",
+            "=",
+            "=*.youtube.com",
+            "*.yo=utube.com",
+            "youtube.com=",
+        ] {
+            assert!(
+                classify(bad).is_err(),
+                "{bad:?} должен быть недопустим: {:?}",
+                classify(bad)
+            );
+        }
+        assert!(classify("=ru.youtube.com").is_ok());
+        // Нормализация хранения сохраняет ведущий `=`.
+        assert_eq!(
+            normalize_pattern_text("=RU.YouTube.COM."),
+            "=ru.youtube.com"
+        );
+    }
+
+    #[test]
+    fn action_defaults_open_in_old_json_and_roundtrips() {
+        let old: Rule = serde_json::from_str(
+            r#"{"pattern":"example.com","target":"c:\\x\\a.exe","enabled":true}"#,
+        )
+        .unwrap();
+        assert_eq!(old.action, RuleAction::Open);
+        let picker: Rule = serde_json::from_str(
+            r#"{"pattern":"=example.com","target":"t","enabled":true,"action":"showPicker"}"#,
+        )
+        .unwrap();
+        assert_eq!(picker.action, RuleAction::ShowPicker);
+        assert_eq!(picker.pattern, "=example.com");
+        let nothing: Rule = serde_json::from_str(
+            r#"{"pattern":"example.com","target":"t","enabled":true,"action":"doNothing"}"#,
+        )
+        .unwrap();
+        assert_eq!(nothing.action, RuleAction::DoNothing);
+        // Open не пишется в JSON (пропуск), прежний формат не меняется.
+        let mut open = rule("example.com");
+        open.action = RuleAction::Open;
+        assert!(!serde_json::to_string(&open).unwrap().contains("action"));
     }
 }

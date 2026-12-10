@@ -74,10 +74,30 @@ fn open_settings() -> ExitCode {
     }
 }
 
+/// Маршрут совпавшего правила по его действию: `Open` — прямой запуск
+/// (при неудаче вызывающий всё равно уходит в окно выбора), `ShowPicker` —
+/// окно выбора с предвыбором цели, `DoNothing` — ничего не открывать.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UrlRoute {
+    Direct,
+    PickerWithPreselect,
+    Suppress,
+}
+
+fn route_for_action(action: rules::RuleAction) -> UrlRoute {
+    match action {
+        rules::RuleAction::Open => UrlRoute::Direct,
+        rules::RuleAction::ShowPicker => UrlRoute::PickerWithPreselect,
+        rules::RuleAction::DoNothing => UrlRoute::Suppress,
+    }
+}
+
 /// Ссылка: правила решают до окна выбора. Совпало и exe существует — прямой
 /// запуск без окна; ошибка запуска — окно выбора с предвыбором браузера правила
 /// (если он виден в списке), недоступный браузер или отсутствие совпадения —
-/// окно выбора как раньше.
+/// окно выбора как раньше. Действие правила «Не открывать» завершает запуск
+/// без окна и без открытия; «Показать выбор» сразу ведёт в окно с предвыбором
+/// точного выбора правила (недоступный профиль/контейнер — строка браузера).
 fn run_url(url: String) -> ExitCode {
     let config = config::Settings::load();
     let found = registry::discover();
@@ -87,6 +107,38 @@ fn run_url(url: String) -> ExitCode {
     if lower.starts_with("http://") || lower.starts_with("https://") {
         let host = rules::host_of(&url);
         if let Some(hit) = rules::best_rule(&host, &config.rules) {
+            match route_for_action(hit.rule.action) {
+                UrlRoute::Suppress => return ExitCode::SUCCESS,
+                UrlRoute::PickerWithPreselect => {
+                    let target_norm = hit.rule.target.as_str();
+                    let picked_idx = picked
+                        .iter()
+                        .position(|b| browsers::normalize_exe(&b.exe) == target_norm);
+                    let preselect = picked_idx.and_then(|idx| {
+                        let browser = &picked[idx];
+                        let disc = if hit.rule.profile.is_none()
+                            || config
+                                .custom
+                                .iter()
+                                .any(|c| browsers::normalize_exe(&c.command) == target_norm)
+                        {
+                            profiles::Discovered::default()
+                        } else {
+                            profiles::discover(browser)
+                        };
+                        let prefs = config.profiles_for(target_norm).cloned();
+                        profiles::rule_target_choice(idx, hit.rule, &disc, prefs.as_ref())
+                    });
+                    return picker::run_picker_with_preselect(
+                        url,
+                        picked,
+                        config,
+                        picked_idx.unwrap_or(0),
+                        preselect,
+                    );
+                }
+                UrlRoute::Direct => {}
+            }
             let target_norm = hit.rule.target.as_str();
             if let Some(browser) = full
                 .iter()
@@ -207,7 +259,8 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::pick_url;
+    use super::{UrlRoute, pick_url, route_for_action};
+    use crate::rules;
 
     #[test]
     fn no_url_when_no_arguments() {
@@ -228,6 +281,19 @@ mod tests {
             "https://example.com/".to_string(),
         ];
         assert_eq!(pick_url(&args).as_deref(), Some("https://example.com/"));
+    }
+
+    #[test]
+    fn rule_action_routes_to_direct_picker_or_suppress() {
+        assert_eq!(route_for_action(rules::RuleAction::Open), UrlRoute::Direct);
+        assert_eq!(
+            route_for_action(rules::RuleAction::ShowPicker),
+            UrlRoute::PickerWithPreselect
+        );
+        assert_eq!(
+            route_for_action(rules::RuleAction::DoNothing),
+            UrlRoute::Suppress
+        );
     }
 
     #[test]

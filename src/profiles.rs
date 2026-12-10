@@ -826,6 +826,50 @@ pub fn resolve_rule(
     }
 }
 
+/// Выбор picker, который правило хочет предвыбрать (действие «Показать
+/// выбор»): точный профиль/контейнер правила, только если он виден в picker
+/// целиком — обнаружен, не скрыт настройками; иначе `None` (вызывающий
+/// предвыбирает строку браузера). Правило без профиля — тоже `None`.
+pub fn rule_target_choice(
+    browser_idx: usize,
+    rule: &crate::rules::Rule,
+    disc: &Discovered,
+    prefs: Option<&BrowserProfiles>,
+) -> Option<Choice> {
+    let pr = rule.profile.as_ref()?;
+    let profile_visible = (disc.profile_by_id(&pr.profile).is_some()
+        || disc.single_profile.as_deref() == Some(pr.profile.as_str()))
+        && !prefs.is_some_and(|p| p.hidden.iter().any(|id| id == &pr.profile));
+    if !profile_visible {
+        return None;
+    }
+    if let Some(cid) = &pr.container {
+        let container_visible = disc.container_by_id(&pr.profile, cid).is_some()
+            && !prefs.is_some_and(|p| {
+                p.hidden_containers
+                    .iter()
+                    .any(|(prof, cont)| prof == &pr.profile && cont == cid)
+            });
+        if !container_visible {
+            return None;
+        }
+        return Some(Choice {
+            browser: browser_idx,
+            kind: ChoiceKind::Container,
+            profile: Some(pr.profile.clone()),
+            container: Some(cid.clone()),
+            explicit: true,
+        });
+    }
+    Some(Choice {
+        browser: browser_idx,
+        kind: ChoiceKind::Profile,
+        profile: Some(pr.profile.clone()),
+        container: None,
+        explicit: true,
+    })
+}
+
 /// Какой профиль запомнить в правило из выбора picker: явная подстрока/контейнер —
 /// выбранное; строка браузера — только если задан конфиг-default профиля или контейнера.
 pub fn stored_profile_ref(
@@ -1014,6 +1058,7 @@ mod tests {
                 profile: "Profile 9".into(),
                 container: None,
             }),
+            action: crate::rules::RuleAction::Open,
         };
         assert_eq!(
             resolve_rule(&missing, &disc, Some(&prefs)).0,
@@ -1028,6 +1073,7 @@ mod tests {
                 profile: "Profile 1".into(),
                 container: None,
             }),
+            action: crate::rules::RuleAction::Open,
         };
         let (status, resolved) = resolve_rule(&ok, &disc, Some(&prefs));
         assert_eq!(status, RuleResolve::Launch);
@@ -1156,6 +1202,64 @@ mod tests {
         assert_eq!(plain.args, ["--profile-directory=Profile 1"]);
         let custom = resolve_choice_privacy(&choice, &disc, r"C:\X\chrome.exe", true, true);
         assert_eq!(custom.args, ["--profile-directory=Profile 1"]);
+    }
+
+    #[test]
+    fn rule_target_choice_visible_profile_container_or_none() {
+        let mut disc = disc_chromium();
+        disc.containers = vec![(
+            "Profile 1".into(),
+            vec![DiscoveredContainer {
+                id: "2".into(),
+                name: "Finance".into(),
+            }],
+        )];
+        let rule = |profile: &str, container: Option<&str>| crate::rules::Rule {
+            pattern: "a.com".into(),
+            target: "x".into(),
+            enabled: true,
+            profile: Some(crate::rules::ProfileRef {
+                profile: profile.into(),
+                container: container.map(str::to_string),
+            }),
+            action: crate::rules::RuleAction::ShowPicker,
+        };
+        let hit = rule_target_choice(3, &rule("Profile 1", None), &disc, None).unwrap();
+        assert_eq!(hit.browser, 3);
+        assert_eq!(hit.kind, ChoiceKind::Profile);
+        let hit = rule_target_choice(0, &rule("Profile 1", Some("2")), &disc, None).unwrap();
+        assert_eq!(hit.kind, ChoiceKind::Container);
+        // Нет профиля в правиле / профиль отсутствует / скрыт — строки браузера.
+        let bare = crate::rules::Rule {
+            profile: None,
+            ..rule("Profile 1", None)
+        };
+        assert_eq!(rule_target_choice(0, &bare, &disc, None), None);
+        assert_eq!(
+            rule_target_choice(0, &rule("Profile 9", None), &disc, None),
+            None
+        );
+        let prefs = BrowserProfiles {
+            hidden: vec!["Profile 1".to_string()],
+            ..BrowserProfiles::default()
+        };
+        assert_eq!(
+            rule_target_choice(0, &rule("Profile 1", None), &disc, Some(&prefs)),
+            None
+        );
+        // Контейнер отсутствует или скрыт — тоже строка браузера целиком.
+        assert_eq!(
+            rule_target_choice(0, &rule("Profile 1", Some("9")), &disc, None),
+            None
+        );
+        let prefs = BrowserProfiles {
+            hidden_containers: vec![("Profile 1".into(), "2".into())],
+            ..BrowserProfiles::default()
+        };
+        assert_eq!(
+            rule_target_choice(0, &rule("Profile 1", Some("2")), &disc, Some(&prefs)),
+            None
+        );
     }
 
     #[test]
