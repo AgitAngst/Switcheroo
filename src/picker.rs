@@ -965,7 +965,7 @@ impl PickerApp {
             }
             self.discovered = demo_discovered();
             self.config = demo_picker_config();
-            self.remember = false;
+            self.remember = shots.remember;
             self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
             self.choices = crate::profiles::build_choices(
                 &self.browsers,
@@ -1301,7 +1301,7 @@ impl PickerApp {
             ui.spacing_mut().item_spacing.x = 0.0;
             for (gi, (keys, label)) in groups.iter().enumerate() {
                 if gi > 0 {
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                 }
                 for (ki, key) in keys.iter().enumerate() {
                     if ki > 0 {
@@ -1956,8 +1956,8 @@ impl eframe::App for PickerApp {
                         &p,
                         lang,
                         &[
-                            (&["Alt", "1–9"], "приватно"),
-                            (&["Ctrl", "C"], "копировать"),
+                            (&["Alt+1–9"], "приватно"),
+                            (&["Ctrl+C"], "копировать"),
                             (&["F1"], "закрепить"),
                             (&["Esc"], "отмена"),
                         ],
