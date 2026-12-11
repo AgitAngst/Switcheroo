@@ -19,10 +19,12 @@
 mod accent;
 mod browsers;
 mod config;
+mod cursor_placement;
 mod doctor;
 mod exe_icons;
 mod favicon;
 mod ipc;
+mod mru;
 mod picker;
 mod profile_icons;
 mod profiles;
