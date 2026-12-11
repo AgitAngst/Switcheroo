@@ -1655,6 +1655,7 @@ impl PickerApp {
                 has_expand,
                 expanded,
                 density,
+                grouped: true,
             },
         );
         if selected && scroll_into_view {
@@ -1861,14 +1862,6 @@ impl PickerApp {
             density.subrow_h,
             name,
         );
-        if selected {
-            ui.painter().rect_stroke(
-                response.rect.shrink(0.5),
-                anvil_ui::theme::radius::CONTROL,
-                egui::Stroke::new(1.0, p.border_strong),
-                egui::StrokeKind::Inside,
-            );
-        }
         if selected && scroll_into_view {
             response.scroll_to_me(Some(Align::Center));
         }
@@ -1920,10 +1913,30 @@ impl PickerApp {
                     }
                 }
                 ui.add_space(8.0);
-                // Ширины имени и моно по фиксированным правым зонам: моно — в колонке
-                // не шире MONO_MAX_W с фиксированным правым краем (у цифры), имя — что осталось.
-                let row_w = response.rect.width();
+                // Правый кластер рисуем до имени: его левый видимый край задаёт,
+                // где кончается имя (пустые зоны бейджа/счётчика место не занимают).
+                let badge = default_badge.then_some((text(lang, "Основной"), Tone::Accent));
+                let (mono_right_x, name_right, chev_clicked, _) =
+                    crate::switcheroo_ui::right_cluster(
+                        ui,
+                        p,
+                        lang,
+                        response.rect,
+                        digit,
+                        container_count,
+                        badge,
+                        has_expand.then_some(expanded),
+                        false,
+                        idx,
+                    );
+                if chev_clicked {
+                    *action = Some(UiAction::ToggleExpand(expand_key.to_string()));
+                }
+                // Ширины имени и моно: моно — в колонке не шире MONO_MAX_W с
+                // фиксированным правым краем у цифры, имя — что осталось до
+                // ближайшего видимого элемента кластера.
                 let name_x = 12.0 + indent + density.icon_slot + 8.0;
+                let name_abs_x = response.rect.left() + name_x;
                 let mono_font = egui::FontId::monospace(12.5);
                 let mono_full_w = if mono_right.is_empty() {
                     0.0
@@ -1944,20 +1957,24 @@ impl PickerApp {
                     .layout_no_wrap(name.to_string(), name_font.clone(), p.text)
                     .size()
                     .x;
-                let avail_for_name_and_mono = row_w - name_x - RIGHT_ZONES_W;
+                let avail_for_name_and_mono = (name_right - 12.0 - name_abs_x).max(0.0);
+                let mono_room = (mono_right_x - name_abs_x).max(0.0);
                 // Зазор 16 между именем и моно — часть занятой ширины: без него
                 // на крупной плотности имя впритык налезает на моно (снимок search).
-                if name_wanted_w + mono_w + 16.0 > avail_for_name_and_mono {
-                    mono_w = (avail_for_name_and_mono - name_wanted_w.min(90.0) - 16.0).max(0.0);
+                if name_wanted_w + mono_w + 16.0 > mono_room {
+                    mono_w = (mono_room - name_wanted_w.min(90.0) - 16.0).max(0.0);
                 }
                 if mono_w < 20.0 {
                     mono_w = 0.0;
                 }
                 let name_gap = if mono_w > 0.0 { 16.0 } else { 0.0 };
-                let name_max = (avail_for_name_and_mono - mono_w - name_gap).max(40.0);
+                let name_max = if mono_w > 0.0 {
+                    (mono_room - mono_w - name_gap).max(40.0)
+                } else {
+                    avail_for_name_and_mono.max(40.0)
+                };
                 let fitted_name =
                     crate::settings::fit_to_width(ui, name, name_font.clone(), name_max);
-                let name_abs_x = response.rect.left() + name_x;
                 let name_galley =
                     ui.painter()
                         .layout_no_wrap(fitted_name, name_font.clone(), p.text);
@@ -1972,22 +1989,6 @@ impl PickerApp {
                     Sense::hover(),
                 )
                 .on_hover_text(name.to_string());
-                let badge = default_badge.then_some((text(lang, "Основной"), Tone::Accent));
-                let (mono_right_x, chev_clicked, _) = crate::switcheroo_ui::right_cluster(
-                    ui,
-                    p,
-                    lang,
-                    response.rect,
-                    digit,
-                    container_count,
-                    badge,
-                    has_expand.then_some(expanded),
-                    false,
-                    idx,
-                );
-                if chev_clicked {
-                    *action = Some(UiAction::ToggleExpand(expand_key.to_string()));
-                }
                 if mono_w >= 20.0 {
                     let fitted =
                         crate::settings::fit_to_width(ui, mono_right, mono_font.clone(), mono_w);
@@ -2160,17 +2161,33 @@ impl eframe::App for PickerApp {
                         self.clamp_selected_to_filter();
                     }
                 } else {
-                    widgets::note(ui, text(lang, "Выберите браузер"));
+                    // Заголовок группы — мелкий полужирный вторичный, как
+                    // подписи разделов настроек («Порядок в окне выбора»).
+                    ui.label(
+                        RichText::new(text(lang, "Выберите браузер"))
+                            .font(anvil_ui::semibold(12.0))
+                            .color(p.weak),
+                    );
                 }
                 ui.add_space(12.0);
 
                 if self.browsers.is_empty() {
-                    widgets::empty_state(
-                        ui,
-                        Icon::Window,
-                        text(lang, "Браузеры не найдены"),
-                        text(lang, "Установите браузер и запустите Switcheroo снова."),
+                    // Пустое состояние — такая же спокойная групповая
+                    // поверхность, как список (эталон настроек), а не голый
+                    // центр окна: высота окна от этого не меняется.
+                    let (rect, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), ui.available_height()),
+                        Sense::hover(),
                     );
+                    crate::switcheroo_ui::group_surface(ui, &p, rect);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        widgets::empty_state(
+                            ui,
+                            Icon::Window,
+                            text(lang, "Браузеры не найдены"),
+                            text(lang, "Установите браузер и запустите Switcheroo снова."),
+                        );
+                    });
                 } else {
                     let density = density_of(self.config.picker_density);
                     let filtered = self.filtered();
@@ -2221,14 +2238,40 @@ impl eframe::App for PickerApp {
                             // только наши (2/8), иначе список растёт сверх формулы
                             // высоты и последняя строка режется вьюпортом.
                             ui.spacing_mut().item_spacing.y = 0.0;
+                            let surface_start = ui.cursor().min;
+                            let surface_w = ui.available_width();
+                            // Фон группы рисуется до строк, а размер узнаётся
+                            // после: резервируем форму и заполняем её в конце.
+                            let list_surface =
+                                (!filtered.is_empty()).then(|| ui.painter().add(egui::Shape::Noop));
                             if filtered.is_empty() {
-                                widgets::empty_state(
-                                    ui,
-                                    Icon::Search,
-                                    text(lang, "Ничего не найдено"),
-                                    text(lang, "Попробуйте другой запрос."),
+                                let (rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(surface_w, EMPTY_STATE_H),
+                                    Sense::hover(),
                                 );
+                                crate::switcheroo_ui::group_surface(ui, &p, rect);
+                                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                                    widgets::empty_state(
+                                        ui,
+                                        Icon::Search,
+                                        text(lang, "Ничего не найдено"),
+                                        text(lang, "Попробуйте другой запрос."),
+                                    );
+                                });
                             }
+                            // Разделители внутри групповой поверхности — по
+                            // 14 px от её краёв, как в эталоне настроек.
+                            let group_left = surface_start.x + 14.0;
+                            let group_right = surface_start.x + surface_w - 14.0;
+                            let divider_at = |ui: &egui::Ui, y: f32| {
+                                crate::switcheroo_ui::inset_divider(
+                                    ui,
+                                    &p,
+                                    group_left,
+                                    group_right,
+                                    y,
+                                );
+                            };
                             // Высоты строк для рельс с панельными отступами
                             // (та же арифметика, что list_zone_height): панель есть,
                             // когда браузер развёрнут и за ним в фильтре идут его
@@ -2281,6 +2324,7 @@ impl eframe::App for PickerApp {
                                 let idx = filtered[pos];
                                 let choice = &self.choices[idx];
                                 if pos > 0 && choice.kind == crate::profiles::ChoiceKind::Browser {
+                                    divider_at(ui, ui.cursor().min.y + LIST_GAP_GROUP / 2.0);
                                     ui.add_space(LIST_GAP_GROUP);
                                 } else if pos > 0 {
                                     // Плоская подстрока без панели (поиск отфильтровал
@@ -2373,6 +2417,10 @@ impl eframe::App for PickerApp {
                                             }
                                             if self.expanded_browsers.contains(&norm) && end > start
                                             {
+                                                divider_at(
+                                                    ui,
+                                                    ui.cursor().min.y + LIST_GAP_GROUP / 2.0,
+                                                );
                                                 ui.add_space(LIST_GAP_GROUP);
                                                 let mut subs: Vec<SubPaint> = Vec::new();
                                                 for (off, &choice_idx) in
@@ -2385,25 +2433,45 @@ impl eframe::App for PickerApp {
                                                         density,
                                                     ));
                                                 }
-                                                crate::switcheroo_ui::expanded_panel(
-                                                    ui,
-                                                    &p,
-                                                    |ui| {
-                                                        let panel_left = ui.cursor().min.x;
-                                                        let rail_x = panel_left
-                                                            + 12.0
-                                                            + PROFILE_SHIFT
-                                                            + density.icon_slot / 2.0;
-                                                        let rail_x_cont =
-                                                            rail_x + density.icon_slot + 8.0;
-                                                        if let Some(last_off) =
-                                                            subs.iter().rposition(|s| s.is_profile)
+                                                crate::switcheroo_ui::expanded_panel(ui, |ui| {
+                                                    let panel_left = ui.cursor().min.x;
+                                                    let rail_x = panel_left
+                                                        + 12.0
+                                                        + PROFILE_SHIFT
+                                                        + density.icon_slot / 2.0;
+                                                    let rail_x_cont =
+                                                        rail_x + density.icon_slot + 8.0;
+                                                    if let Some(last_off) =
+                                                        subs.iter().rposition(|s| s.is_profile)
+                                                    {
+                                                        ui.painter().vline(
+                                                            rail_x,
+                                                            egui::Rangef::new(
+                                                                tops[pos] + density.browser_h,
+                                                                tops[start + last_off]
+                                                                    + density.subrow_h / 2.0,
+                                                            ),
+                                                            egui::Stroke::new(1.0, p.border_strong),
+                                                        );
+                                                    }
+                                                    for (off, s) in subs.iter().enumerate() {
+                                                        let cont_last = if s.is_profile
+                                                            && s.has_expand
                                                         {
+                                                            subs[off + 1..].iter().rposition(|x| {
+                                                                x.is_container
+                                                                    && x.profile_id == s.profile_id
+                                                            })
+                                                        } else {
+                                                            None
+                                                        };
+                                                        if let Some(last) = cont_last {
                                                             ui.painter().vline(
-                                                                rail_x,
+                                                                rail_x_cont,
                                                                 egui::Rangef::new(
-                                                                    tops[pos] + density.browser_h,
-                                                                    tops[start + last_off]
+                                                                    tops[start + off]
+                                                                        + density.subrow_h,
+                                                                    tops[start + off + 1 + last]
                                                                         + density.subrow_h / 2.0,
                                                                 ),
                                                                 egui::Stroke::new(
@@ -2412,55 +2480,22 @@ impl eframe::App for PickerApp {
                                                                 ),
                                                             );
                                                         }
-                                                        for (off, s) in subs.iter().enumerate() {
-                                                            let cont_last =
-                                                                if s.is_profile && s.has_expand {
-                                                                    subs[off + 1..]
-                                                                        .iter()
-                                                                        .rposition(|x| {
-                                                                            x.is_container
-                                                                                && x.profile_id
-                                                                                    == s.profile_id
-                                                                        })
-                                                                } else {
-                                                                    None
-                                                                };
-                                                            if let Some(last) = cont_last {
-                                                                ui.painter().vline(
-                                                                    rail_x_cont,
-                                                                    egui::Rangef::new(
-                                                                        tops[start + off]
-                                                                            + density.subrow_h,
-                                                                        tops[start
-                                                                            + off
-                                                                            + 1
-                                                                            + last]
-                                                                            + density.subrow_h
-                                                                                / 2.0,
-                                                                    ),
-                                                                    egui::Stroke::new(
-                                                                        1.0,
-                                                                        p.border_strong,
-                                                                    ),
-                                                                );
-                                                            }
+                                                    }
+                                                    for (off, s) in subs.iter().enumerate() {
+                                                        if off > 0 {
+                                                            ui.add_space(LIST_GAP_INNER);
                                                         }
-                                                        for (off, s) in subs.iter().enumerate() {
-                                                            if off > 0 {
-                                                                ui.add_space(LIST_GAP_INNER);
-                                                            }
-                                                            Self::paint_sub(
-                                                                ui,
-                                                                &p,
-                                                                lang,
-                                                                s,
-                                                                self.pending_scroll,
-                                                                &mut action,
-                                                                density,
-                                                            );
-                                                        }
-                                                    },
-                                                );
+                                                        Self::paint_sub(
+                                                            ui,
+                                                            &p,
+                                                            lang,
+                                                            s,
+                                                            self.pending_scroll,
+                                                            &mut action,
+                                                            density,
+                                                        );
+                                                    }
+                                                });
                                                 pos = end;
                                                 continue;
                                             }
@@ -2573,6 +2608,25 @@ impl eframe::App for PickerApp {
                                 }
                                 pos += 1;
                             }
+                            if let Some(shape) = list_surface {
+                                let rect = Rect::from_min_size(
+                                    surface_start,
+                                    Vec2::new(surface_w, ui.cursor().min.y - surface_start.y),
+                                );
+                                ui.painter().set(
+                                    shape,
+                                    egui::Shape::Rect(egui::epaint::RectShape::new(
+                                        rect,
+                                        CornerRadius::same(anvil_ui::theme::radius::CARD),
+                                        p.card,
+                                        egui::Stroke::new(
+                                            1.0,
+                                            crate::switcheroo_ui::surface_border(&p),
+                                        ),
+                                        egui::StrokeKind::Inside,
+                                    )),
+                                );
+                            }
                         });
                 }
 
@@ -2612,6 +2666,7 @@ impl eframe::App for PickerApp {
                     ui.add_space(6.0);
                     egui::Frame::new()
                         .fill(p.soft(p.danger))
+                        .stroke(egui::Stroke::new(1.0, p.danger.gamma_multiply(0.35)))
                         .corner_radius(anvil_ui::theme::radius::CARD)
                         .inner_margin(Margin::same(12))
                         .show(ui, |ui| {
