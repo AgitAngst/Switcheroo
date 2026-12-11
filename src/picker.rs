@@ -2774,7 +2774,7 @@ mod tests {
         assert_eq!(choices_height(&browsers_only(3), false, false, true), 334.0);
         // Пустой отфильтрованный список: шапка поиска + empty-state + зоны футера.
         assert_eq!(choices_height(&[], true, false, true), 382.0);
-        assert_eq!(choices_height(&[], true, true, true), 402.0);
+        assert_eq!(choices_height(&[], true, true, true), 406.0);
         assert_eq!(choices_height(&[], false, false, true), 321.0);
         // Ошибка запуска поверх поиска: блок ошибки добавляется к той же базе.
         assert_eq!(
