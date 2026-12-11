@@ -19,6 +19,24 @@ const ROW_H: f32 = 44.0;
 /// Полоса скроллбара списка: правый край подстрок не доходит до неё — моноширинная
 /// идентичность режется ellipsis по доступной ширине, а не уезжает под скроллбар.
 const SCROLLBAR_RESERVE: f32 = 14.0;
+/// Фиксированные зоны правого кластера строки (единые для браузера и подстрок,
+/// чтобы цифра и моноширинная колонка стояли на одних x во всех строках):
+/// шеврон 30 + зазор 2 + счётчик 22 + зазор 6 + бейдж 112 + зазор 8 + цифра 12 + зазор 8.
+const CHEV_ZONE_W: f32 = 30.0;
+const COUNT_ZONE_W: f32 = 22.0;
+const BADGE_ZONE_W: f32 = 112.0;
+const DIGIT_ZONE_W: f32 = 12.0;
+const RIGHT_ZONES_W: f32 = SCROLLBAR_RESERVE
+    + CHEV_ZONE_W
+    + 2.0
+    + COUNT_ZONE_W
+    + 6.0
+    + BADGE_ZONE_W
+    + 8.0
+    + DIGIT_ZONE_W
+    + 8.0;
+/// Потолок ширины моноширинной колонки подстроки (дальше — ellipsis в колонке).
+const MONO_MAX_W: f32 = 150.0;
 const MAX_WINDOW_H: f32 = 600.0;
 
 /// Строки окна: ключ — русская строка, значение — английская.
@@ -115,7 +133,7 @@ pub(crate) fn remember_visible(url: &str, rows: usize) -> bool {
 /// подпись + зазор 12) и с поиском (поле вместо подписи) замерены по снимкам и
 /// подправлены после первого прохода (см. отчёт picker-redesign-impl).
 const HEADER_H: f32 = 87.0;
-const HEADER_H_SEARCH: f32 = 100.0;
+const HEADER_H_SEARCH: f32 = 106.0;
 /// Строка браузера 44 (высота `list_row` кита), подстрока профиля/контейнера 36.
 const SUBROW_H: f32 = 36.0;
 /// Зазор внутри группы (браузер→профиль, профиль→профиль, контейнер…).
@@ -421,7 +439,7 @@ pub(crate) fn demo_choices() -> Vec<crate::profiles::Choice> {
         &demo_discovered(),
         &demo_picker_config(),
         &demo_expanded_browsers(),
-        &std::collections::HashSet::new(),
+        &demo_expanded_profiles(),
     )
 }
 
@@ -437,9 +455,24 @@ pub(crate) fn demo_choices_collapsed() -> Vec<crate::profiles::Choice> {
 }
 
 pub(crate) fn demo_expanded_browsers() -> std::collections::HashSet<String> {
-    [crate::browsers::normalize_exe(&demo_browsers()[0].exe)]
-        .into_iter()
-        .collect()
+    // Оба многопрофильных демо-браузера развёрнуты: смешанные аватары под первым,
+    // длинные моно-пути Firefox и прокручиваемый случай — на снимках сцен.
+    [
+        crate::browsers::normalize_exe(&demo_browsers()[0].exe),
+        crate::browsers::normalize_exe(&demo_browsers()[1].exe),
+    ]
+    .into_iter()
+    .collect()
+}
+
+pub(crate) fn demo_expanded_profiles() -> std::collections::HashSet<String> {
+    [format!(
+        "{}|{}",
+        crate::browsers::normalize_exe(&demo_browsers()[1].exe),
+        normalize_path_for_demo(r"c:\fake\firefox\main.default-release")
+    )]
+    .into_iter()
+    .collect()
 }
 
 pub(crate) fn demo_picker_config() -> crate::config::Settings {
@@ -542,6 +575,8 @@ pub struct Shots {
     pub(crate) failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// `--remember`: снимок picker с отмеченной галочкой запоминания (только сцены).
     pub(crate) remember: bool,
+    /// `--favicon`: снимок picker с выдуманной иконкой сайта у домена (только сцены).
+    pub(crate) favicon: bool,
 }
 
 impl Shots {
@@ -553,7 +588,7 @@ impl Shots {
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark] [--lang ru|en]
     /// [--scene list|collapsed|empty|error|settings|search] [--tab browsers|rules|program]
-    /// [--dialog editor|rule|about] [--remember]`.
+    /// [--dialog editor|rule|about] [--remember] [--favicon]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
     /// четыре сочетания. `--tab` задаёт начальную вкладку сцены настроек,
     /// `--dialog` открывает поверх неё редактор браузера, правила или About (пустой).
@@ -617,6 +652,7 @@ impl Shots {
         // Высота снимков — по формуле зон (язык на высоту не влияет: подсказки
         // двумя фиксированными строками); --remember добавляет предпросмотр.
         let remember_shot = args.iter().skip(1).any(|a| a == "--remember");
+        let favicon_shot = args.iter().skip(1).any(|a| a == "--favicon");
         let shots_list_h = choices_height(&demo_choices(), true, remember_shot, false);
         let size = match scene {
             Scene::Empty => [WIDTH, choices_height(&[], false, false, false)],
@@ -648,6 +684,7 @@ impl Shots {
             asked: false,
             failed: Default::default(),
             remember: remember_shot,
+            favicon: favicon_shot,
         })
     }
 }
@@ -847,18 +884,40 @@ impl PickerApp {
             &discovered,
             &config,
             &demo_expanded_browsers(),
-            &std::collections::HashSet::new(),
+            &demo_expanded_profiles(),
         );
         // Снимки детерминированы: живой снимок процессов там не нужен.
         let running = vec![false; demo_list.len()];
+        // Демо-аватар у первого профиля Example: смешанный слот (фото/инициалы) на снимках.
+        let mut avatars = crate::profile_icons::AvatarCache::default();
+        avatars.seed_synthetic(
+            &cc.egui_ctx,
+            &demo_list[0].exe,
+            "Default",
+            [64, 140, 220, 255],
+        );
+        if shots.favicon {
+            // `--favicon`: выдуманная иконка сайта в кэш (без сети на снимках).
+            let mut rgba = vec![0u8; 32 * 32 * 4];
+            for i in 0..32 * 32 {
+                let (x, y) = (i % 32, i / 32);
+                let c = if (10..22).contains(&x) && (10..22).contains(&y) {
+                    [255, 255, 255, 255]
+                } else {
+                    [209, 26, 142, 255]
+                };
+                rgba[i * 4..i * 4 + 4].copy_from_slice(&c);
+            }
+            crate::favicon::seed_shot_texture(&cc.egui_ctx, demo_url, rgba);
+        }
         PickerApp {
             config,
             remember: shots.remember,
             remember_visible_flag,
             expanded_browsers: demo_expanded_browsers(),
-            expanded_profiles: std::collections::HashSet::new(),
+            expanded_profiles: demo_expanded_profiles(),
             icons: crate::exe_icons::IconCache::default(),
-            avatars: crate::profile_icons::AvatarCache::default(),
+            avatars,
             url: demo_url.to_string(),
             browsers: demo_list,
             choices,
@@ -1283,19 +1342,34 @@ impl PickerApp {
         let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
         if rest.len() >= host.len() && rest[..host.len()].eq_ignore_ascii_case(&host) {
             let path = rest[host.len()..].to_string();
+            // Одинокий слэш в конце домена не показываем: висячий разделитель.
+            let path = if path == "/" { String::new() } else { path };
             (host, path)
         } else {
             (host, String::new())
         }
     }
 
-    /// Титул шапки: хост полужирным 15, путь следом моноширинным weak 12,5;
-    /// обрезка по ширине (хост целиком важнее хвоста пути).
+    /// Титул шапки: слот favicon 16px (всегда зарезервирован — хост не прыгает,
+    /// когда иконка приходит позже или не приходит), хост полужирным 16, путь
+    /// следом моноширинным faint 12,5 (на ступень тише weak); обрезка по ширине
+    /// (хост целиком важнее хвоста пути).
     fn header_title(ui: &mut egui::Ui, p: &Palette, url: &str) {
         let (host, path) = Self::split_host_path(url);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            let avail = ui.available_width();
+            let avail = ui.available_width() - 22.0;
+            // Слот favicon: текстура, если уже загружена (фон — модуль favicon).
+            let (slot, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            if let Some(tex) = crate::favicon::favicon_texture(ui.ctx(), url) {
+                ui.painter().image(
+                    tex.id(),
+                    slot,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            }
+            ui.add_space(6.0);
             let host_font = anvil_ui::semibold(16.0);
             let host_fit = crate::settings::fit_to_width(ui, &host, host_font.clone(), avail);
             let host_w = ui
@@ -1317,25 +1391,106 @@ impl PickerApp {
                     ui.label(
                         RichText::new(fitted)
                             .font(egui::FontId::monospace(12.5))
-                            .color(p.weak),
+                            .color(p.faint),
                     );
                 }
             }
         });
     }
 
-    /// Цифра видимого порядка в правом кластере: моноширинная faint 11 в слоте 12px.
-    fn digit_slot(ui: &mut egui::Ui, p: &Palette, digit: usize) {
-        ui.allocate_ui_with_layout(
-            Vec2::new(12.0, 20.0),
-            Layout::right_to_left(Align::Center),
-            |ui| {
+    /// Правый кластер строки аналитическими зонами от правого края: шеврон 30,
+    /// счётчик 22, бейдж 112, цифра 12 (с зазорами 2/6/8 и резервом скроллбара) —
+    /// слоты занимают свои места всегда, пустые тоже, поэтому цифра и моно стоят
+    /// на одних x в каждой строке. Возвращает правый край моно-колонки.
+    #[allow(clippy::too_many_arguments)]
+    fn right_cluster(
+        ui: &mut egui::Ui,
+        p: &Palette,
+        row_rect: Rect,
+        digit: Option<usize>,
+        count: Option<usize>,
+        badge: Option<(&str, Tone)>,
+        chevron: Option<bool>,
+    ) -> (f32, bool) {
+        let right = row_rect.right() - SCROLLBAR_RESERVE;
+        let chev_rect = Rect::from_min_size(
+            egui::pos2(right - CHEV_ZONE_W, row_rect.top()),
+            Vec2::new(CHEV_ZONE_W, row_rect.height()),
+        );
+        let count_rect = Rect::from_min_size(
+            egui::pos2(chev_rect.left() - 2.0 - COUNT_ZONE_W, row_rect.top()),
+            Vec2::new(COUNT_ZONE_W, row_rect.height()),
+        );
+        let badge_rect = Rect::from_min_size(
+            egui::pos2(count_rect.left() - 6.0 - BADGE_ZONE_W, row_rect.top()),
+            Vec2::new(BADGE_ZONE_W, row_rect.height()),
+        );
+        let digit_rect = Rect::from_min_size(
+            egui::pos2(badge_rect.left() - 8.0 - DIGIT_ZONE_W, row_rect.top()),
+            Vec2::new(DIGIT_ZONE_W, row_rect.height()),
+        );
+        let zone = |ui: &mut egui::Ui, rect: Rect, f: &dyn Fn(&mut egui::Ui)| {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(Layout::right_to_left(Align::Center)),
+                f,
+            );
+        };
+        let chevron_clicked = if let Some(is_expanded) = chevron {
+            let icon = if is_expanded {
+                Icon::ChevronUp
+            } else {
+                Icon::ArrowDown
+            };
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(chev_rect)
+                    .layout(Layout::right_to_left(Align::Center)),
+                |ui| widgets::icon_button(ui, icon, "").clicked(),
+            )
+            .inner
+        } else {
+            false
+        };
+        zone(ui, count_rect, &|ui| {
+            if let Some(count) = count {
                 ui.label(
-                    RichText::new(digit.to_string())
+                    RichText::new(count.to_string())
+                        .font(egui::FontId::monospace(12.0))
+                        .color(p.faint),
+                );
+            }
+        });
+        zone(ui, badge_rect, &|ui| {
+            if let Some((label, tone)) = badge {
+                widgets::badge(ui, label, tone);
+            }
+        });
+        zone(ui, digit_rect, &|ui| {
+            if let Some(d) = digit {
+                ui.label(
+                    RichText::new(d.to_string())
                         .font(egui::FontId::monospace(11.0))
                         .color(p.faint),
                 );
-            },
+            }
+        });
+        (digit_rect.left() - 8.0, chevron_clicked)
+    }
+
+    /// Значок exe по центру слота 28 в боксе 24px с сохранением пропорций:
+    /// оптический размер разных exe-иконок не «прыгает» от строки к строке.
+    fn paint_icon_centred(ui: &egui::Ui, slot: Rect, tex: &egui::TextureHandle, max_box: f32) {
+        let ts = tex.size();
+        let ts = Vec2::new(ts[0] as f32, ts[1] as f32);
+        let scale = (max_box / ts.x.max(1.0)).min(max_box / ts.y.max(1.0));
+        let rect = Rect::from_center_size(slot.center(), ts * scale);
+        ui.painter().image(
+            tex.id(),
+            rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
         );
     }
 
@@ -1430,12 +1585,46 @@ impl PickerApp {
         groups: &[(&[&str], &str)],
         rare: bool,
     ) {
+        // Ширина строки замеряется заранее: не влезает — межгрупповые зазоры
+        // сжимаются 6→2 (строка никогда не уезжает под правый край окна).
+        let chip_w = |key: &str| {
+            ui.painter()
+                .layout_no_wrap(key.to_string(), egui::FontId::monospace(11.5), p.weak)
+                .size()
+                .x
+                + if rare { 8.0 } else { 10.0 }
+        };
+        let label_font = if rare {
+            egui::FontId::proportional(11.5)
+        } else {
+            egui::FontId::proportional(12.0)
+        };
+        let groups_w: f32 = groups
+            .iter()
+            .map(|(keys, label)| {
+                let keys_w: f32 = keys.iter().map(|k| chip_w(k)).sum::<f32>()
+                    + 3.0 * (keys.len().saturating_sub(1) as f32);
+                let label_w = ui
+                    .painter()
+                    .layout_no_wrap(text(lang, label).to_string(), label_font.clone(), p.weak)
+                    .size()
+                    .x;
+                keys_w + 3.0 + label_w
+            })
+            .sum();
+        let group_gap = if groups_w + 6.0 * (groups.len().saturating_sub(1) as f32)
+            <= ui.available_width() - 2.0
+        {
+            6.0
+        } else {
+            2.0
+        };
         ui.horizontal(|ui| {
             ui.set_min_height(HINT_ROW_H);
             ui.spacing_mut().item_spacing.x = 0.0;
             for (gi, (keys, label)) in groups.iter().enumerate() {
                 if gi > 0 {
-                    ui.add_space(6.0);
+                    ui.add_space(group_gap);
                 }
                 for (ki, key) in keys.iter().enumerate() {
                     if ki > 0 {
@@ -1515,8 +1704,10 @@ impl PickerApp {
             &browser.name,
         );
         if selected {
+            // Рамка строго внутри rect строки: низ рамки не выходит за нижний
+            // край строки браузера в первую подстроку.
             ui.painter().rect_stroke(
-                response.rect,
+                response.rect.shrink(0.5),
                 anvil_ui::theme::radius::CONTROL,
                 egui::Stroke::new(1.0, p.border_strong),
                 egui::StrokeKind::Inside,
@@ -1529,16 +1720,19 @@ impl PickerApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(response.rect), |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
-                // Знак строки — настоящий значок exe (тот же слот 28); не извлёкся — нейтральный item_mark.
-                // Правый щелчок по значку — папка браузера (строку не запускает).
-                let icon_resp = match icon {
-                    Some(handle) => {
-                        ui.add(egui::Image::new(handle).fit_to_exact_size(Vec2::splat(28.0)))
+                // Знак строки — настоящий значок exe в слоте 28, картинка нормирована
+                // в бокс 24 по центру (разные exe не прыгают оптически); не извлёкся —
+                // нейтральный item_mark. Правый щелчок — папка браузера.
+                let icon_rect = match icon {
+                    Some(tex) => {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                        Self::paint_icon_centred(ui, rect, tex, 24.0);
+                        rect
                     }
-                    None => widgets::item_mark(ui, None, Icon::Window, 28.0),
+                    None => widgets::item_mark(ui, None, Icon::Window, 28.0).rect,
                 };
                 let icon_resp = ui.interact(
-                    icon_resp.rect,
+                    icon_rect,
                     ui.make_persistent_id(("picker-browser-icon", idx)),
                     Sense::click(),
                 );
@@ -1546,54 +1740,40 @@ impl PickerApp {
                     crate::browsers::open_browser_folder(&browser.exe, browser.exists);
                 }
                 ui.add_space(8.0);
-                // Запущенный браузер: точка success 7px перед именем (+ полужирное имя).
+                // Запущенный браузер: точка success 7px на фиксированной позиции
+                // перед именем (+ полужирное имя).
                 if running {
                     let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
                     ui.painter()
                         .circle_filled(dot_rect.center(), 3.5, p.success);
                     ui.add_space(7.0);
                 }
-                // Путь к exe в picker не показывается (только в настройках): имя
-                // одно, горизонтальная вёрстка центрирует его по высоте строки 44.
-                // Полужирное имя — выбранная строка и запущенный браузер (невыбранный
-                // запущенный тоже): running пришёл из одного снимка на показ.
-                let name_label = if selected || running {
-                    RichText::new(truncate(&browser.name, 24)).font(anvil_ui::semibold(14.0))
+                // Имя режется по доступной ширине до фиксированных правых зон:
+                // цифра/бейдж/счётчик/шеврон стоят на одних x во всех строках.
+                // Полужирное имя — выбранная строка и запущенный браузер.
+                let name_font = if selected || running {
+                    anvil_ui::semibold(14.0)
                 } else {
-                    RichText::new(truncate(&browser.name, 24)).size(14.0)
+                    egui::FontId::proportional(14.0)
                 };
-                ui.label(name_label.color(p.text))
+                let name_x = 48.0 + if running { 14.0 } else { 0.0 };
+                let name_max = (response.rect.width() - name_x - RIGHT_ZONES_W).max(40.0);
+                let fitted_name =
+                    crate::settings::fit_to_width(ui, &browser.name, name_font.clone(), name_max);
+                ui.label(RichText::new(fitted_name).font(name_font).color(p.text))
                     .on_hover_text(browser.name.clone());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // Справа налево: шеврон, счётчик профилей, бейдж-исключение, цифра.
-                    if has_expand {
-                        let chevron = if expanded {
-                            Icon::ChevronUp
-                        } else {
-                            Icon::ArrowDown
-                        };
-                        if widgets::icon_button(ui, chevron, text(lang, "Профили")).clicked()
-                        {
-                            *action = Some(UiAction::ToggleExpand(expand_key.to_string()));
-                        }
-                        if let Some(count) = profile_count {
-                            ui.add_space(2.0);
-                            ui.label(
-                                RichText::new(count.to_string())
-                                    .font(egui::FontId::monospace(12.0))
-                                    .color(p.faint),
-                            );
-                        }
-                        ui.add_space(6.0);
-                    }
-                    if let Some((label, tone)) = Self::status(browser, lang) {
-                        widgets::badge(ui, label, tone);
-                        ui.add_space(8.0);
-                    }
-                    if let Some(d) = digit {
-                        Self::digit_slot(ui, p, d);
-                    }
-                });
+                let (_, chev_clicked) = Self::right_cluster(
+                    ui,
+                    p,
+                    response.rect,
+                    digit,
+                    profile_count,
+                    Self::status(browser, lang),
+                    has_expand.then_some(expanded),
+                );
+                if chev_clicked {
+                    *action = Some(UiAction::ToggleExpand(expand_key.to_string()));
+                }
             });
         });
         if action.is_none() && response.clicked() {
@@ -1631,7 +1811,7 @@ impl PickerApp {
         );
         if selected {
             ui.painter().rect_stroke(
-                response.rect,
+                response.rect.shrink(0.5),
                 anvil_ui::theme::radius::CONTROL,
                 egui::Stroke::new(1.0, p.border_strong),
                 egui::StrokeKind::Inside,
@@ -1643,84 +1823,109 @@ impl PickerApp {
         let response = response.on_hover_cursor(CursorIcon::PointingHand);
         ui.scope_builder(egui::UiBuilder::new().max_rect(response.rect), |ui| {
             ui.horizontal(|ui| {
-                // Слот 28px перед именем (та же колонка, что значок браузера, плюс
-                // indent: профиль +PROFILE_SHIFT, контейнер ещё +36): аватар 24px
-                // по центру слота, точка контейнера по центру, без них слот пуст.
+                // Слот-бокс 28px у каждой подстроки (колонка браузера + indent:
+                // профиль +PROFILE_SHIFT, контейнер ещё +36): бокс raised/card —
+                // аватар 24px внутри со скруглением, инициал имени без фото, точка
+                // контейнера по центру бокса; имя всегда с одной x.
                 ui.add_space(12.0 + indent);
-                if let Some(tex) = avatar {
-                    ui.add_space(2.0);
-                    // Скругление 6, как у знака-подстроки макета, вместо острой фотографии.
-                    ui.add(
-                        egui::Image::new(tex)
-                            .fit_to_exact_size(Vec2::splat(24.0))
-                            .corner_radius(6.0),
+                // Точная аллокация 28px: advance у allocate_ui зависит от контента,
+                // и без виджета имя налезало бы на бокс.
+                let (slot, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                {
+                    let fill = if selected { p.card } else { p.raised };
+                    ui.painter().rect_filled(slot, CornerRadius::same(7), fill);
+                    ui.painter().rect_stroke(
+                        slot,
+                        CornerRadius::same(7),
+                        egui::Stroke::new(1.0, p.border),
+                        egui::StrokeKind::Inside,
                     );
-                    ui.add_space(2.0);
-                } else if let Some(color) = dot {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 5.5, color);
-                } else {
-                    ui.add_space(28.0);
+                    if let Some(tex) = avatar {
+                        ui.painter().image(
+                            tex.id(),
+                            slot.shrink(2.0),
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            egui::Color32::WHITE,
+                        );
+                    } else if let Some(color) = dot {
+                        ui.painter().circle_filled(slot.center(), 5.5, color);
+                    } else if let Some(initial) =
+                        name.chars().next().map(|c| c.to_uppercase().to_string())
+                    {
+                        let galley =
+                            ui.painter()
+                                .layout_no_wrap(initial, anvil_ui::semibold(11.0), p.weak);
+                        ui.painter()
+                            .galley(slot.center() - galley.size() / 2.0, galley, p.weak);
+                    }
                 }
                 ui.add_space(8.0);
-                let name_label = if selected {
-                    RichText::new(truncate(name, 28)).font(anvil_ui::semibold(14.0))
-                } else {
-                    RichText::new(truncate(name, 28)).size(14.0)
-                };
-                ui.label(name_label.color(p.text))
-                    .on_hover_text(name.to_string());
-                if default_badge {
-                    widgets::badge(ui, text(lang, "Основной"), Tone::Accent);
-                }
-                // Моноширинная идентичность справа обрезается по фактически
-                // доступной ширине (с запасом под скроллбар списка), а не по
-                // числу символов: иначе длинный путь уезжает под край окна.
-                let mono_max = if mono_right.is_empty() {
+                // Ширины имени и моно по фиксированным правым зонам: моно — в колонке
+                // не шире MONO_MAX_W с фиксированным правым краем (у цифры), имя — что осталось.
+                let row_w = response.rect.width();
+                let name_x = 12.0 + indent + 28.0 + 8.0;
+                let mono_font = egui::FontId::monospace(12.5);
+                let mono_full_w = if mono_right.is_empty() {
                     0.0
                 } else {
-                    // Резерв справа: скроллбар + цифра + (счётчик + шеврон).
-                    let reserve = SCROLLBAR_RESERVE
-                        + if digit.is_some() { 20.0 } else { 0.0 }
-                        + if has_expand { 52.0 } else { 0.0 };
-                    (ui.available_width() - reserve - 10.0).max(0.0)
+                    ui.painter()
+                        .layout_no_wrap(mono_right.to_string(), mono_font.clone(), p.weak)
+                        .size()
+                        .x
                 };
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(SCROLLBAR_RESERVE);
-                    if has_expand {
-                        let chevron = if expanded {
-                            Icon::ChevronUp
-                        } else {
-                            Icon::ArrowDown
-                        };
-                        if widgets::icon_button(ui, chevron, text(lang, "Профили")).clicked()
-                        {
-                            *action = Some(UiAction::ToggleExpand(expand_key.to_string()));
-                        }
-                        if let Some(count) = container_count {
-                            ui.add_space(2.0);
-                            ui.label(
-                                RichText::new(count.to_string())
-                                    .font(egui::FontId::monospace(12.0))
-                                    .color(p.faint),
-                            );
-                        }
-                        ui.add_space(6.0);
-                    }
-                    if mono_max >= 20.0 {
-                        let fitted = crate::settings::fit_to_width(
-                            ui,
-                            mono_right,
-                            egui::FontId::monospace(12.5),
-                            mono_max,
-                        );
-                        widgets::mono(ui, &fitted, None).on_hover_text(mono_right.to_string());
-                        ui.add_space(8.0);
-                    }
-                    if let Some(d) = digit {
-                        Self::digit_slot(ui, p, d);
-                    }
-                });
+                let mut mono_w = mono_full_w.min(MONO_MAX_W);
+                let name_font = if selected {
+                    anvil_ui::semibold(14.0)
+                } else {
+                    egui::FontId::proportional(14.0)
+                };
+                let name_wanted_w = ui
+                    .painter()
+                    .layout_no_wrap(name.to_string(), name_font.clone(), p.text)
+                    .size()
+                    .x;
+                let avail_for_name_and_mono = row_w - name_x - RIGHT_ZONES_W;
+                if name_wanted_w + mono_w > avail_for_name_and_mono {
+                    mono_w = (avail_for_name_and_mono - name_wanted_w.min(90.0) - 16.0).max(0.0);
+                }
+                if mono_w < 20.0 {
+                    mono_w = 0.0;
+                }
+                let name_gap = if mono_w > 0.0 { 16.0 } else { 0.0 };
+                let name_max = (avail_for_name_and_mono - mono_w - name_gap).max(40.0);
+                let fitted_name =
+                    crate::settings::fit_to_width(ui, name, name_font.clone(), name_max);
+                ui.label(RichText::new(fitted_name).font(name_font).color(p.text))
+                    .on_hover_text(name.to_string());
+                let badge = default_badge.then_some((text(lang, "Основной"), Tone::Accent));
+                let (mono_right_x, chev_clicked) = Self::right_cluster(
+                    ui,
+                    p,
+                    response.rect,
+                    digit,
+                    container_count,
+                    badge,
+                    has_expand.then_some(expanded),
+                );
+                if chev_clicked {
+                    *action = Some(UiAction::ToggleExpand(expand_key.to_string()));
+                }
+                if mono_w >= 20.0 {
+                    let fitted =
+                        crate::settings::fit_to_width(ui, mono_right, mono_font.clone(), mono_w);
+                    let mono_rect = Rect::from_min_max(
+                        egui::pos2(mono_right_x - mono_w, response.rect.top()),
+                        egui::pos2(mono_right_x, response.rect.bottom()),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(mono_rect)
+                            .layout(Layout::right_to_left(Align::Center)),
+                        |ui| {
+                            widgets::mono(ui, &fitted, None).on_hover_text(mono_right.to_string());
+                        },
+                    );
+                }
             });
         });
         if action.is_none() && response.clicked() {
@@ -2551,7 +2756,7 @@ mod tests {
         assert_eq!(HINT_ZONE_H, 66.0);
         assert_eq!(REMEMBER_ZONE_H, 61.0);
         assert_eq!(PREVIEW_ZONE_H, 24.0);
-        assert_eq!(HEADER_H_SEARCH - HEADER_H, 13.0);
+        assert_eq!(HEADER_H_SEARCH - HEADER_H, 19.0);
         // 3 браузера, список 44*3 + 2*8 = 148: без запоминания 87+148+66+14 = 315.
         assert_eq!(
             choices_height(&browsers_only(3), false, false, false),
@@ -2563,19 +2768,19 @@ mod tests {
         assert_eq!(choices_height(&browsers_only(4), true, false, false), 428.0);
         assert_eq!(choices_height(&browsers_only(4), true, true, false), 452.0);
         assert_eq!(choices_height(&[], true, false, false), 236.0);
-        // Поиск: шапка 100 вместо 87 (+13 к базе).
-        assert_eq!(choices_height(&browsers_only(3), true, false, true), 389.0);
-        assert_eq!(choices_height(&browsers_only(3), true, true, true), 413.0);
-        assert_eq!(choices_height(&browsers_only(3), false, false, true), 328.0);
+        // Поиск: шапка 106 вместо 87 (+19 к базе; поле в слоте подписи + item_spacing).
+        assert_eq!(choices_height(&browsers_only(3), true, false, true), 395.0);
+        assert_eq!(choices_height(&browsers_only(3), true, true, true), 419.0);
+        assert_eq!(choices_height(&browsers_only(3), false, false, true), 334.0);
         // Пустой отфильтрованный список: шапка поиска + empty-state + зоны футера.
-        assert_eq!(choices_height(&[], true, false, true), 376.0);
-        assert_eq!(choices_height(&[], true, true, true), 400.0);
-        assert_eq!(choices_height(&[], false, false, true), 315.0);
+        assert_eq!(choices_height(&[], true, false, true), 382.0);
+        assert_eq!(choices_height(&[], true, true, true), 402.0);
+        assert_eq!(choices_height(&[], false, false, true), 321.0);
         // Ошибка запуска поверх поиска: блок ошибки добавляется к той же базе.
         assert_eq!(
             choices_height(&browsers_only(3), true, false, true)
                 + error_block_height("Example Browser", "The system cannot find x"),
-            389.0 + 132.0
+            395.0 + 132.0
         );
     }
 
@@ -2613,8 +2818,8 @@ mod tests {
         assert_eq!(choices_height(&expanded, false, false, false), 391.0);
         assert_eq!(choices_height(&expanded, true, false, false), 452.0);
         assert_eq!(choices_height(&expanded, true, true, false), 476.0);
-        assert_eq!(choices_height(&expanded, false, false, true), 404.0);
-        assert_eq!(choices_height(&expanded, true, false, true), 465.0);
+        assert_eq!(choices_height(&expanded, false, false, true), 410.0);
+        assert_eq!(choices_height(&expanded, true, false, true), 471.0);
         // Цифры видимого порядка — плоский список с раскрытыми профилями:
         // второй браузер после двух профилей — позиция 4 (цифра 5, не 2).
         assert_eq!(visible_digit(0), Some(1));

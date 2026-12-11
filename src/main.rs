@@ -21,6 +21,7 @@ mod browsers;
 mod config;
 mod doctor;
 mod exe_icons;
+mod favicon;
 mod ipc;
 mod picker;
 mod profile_icons;
