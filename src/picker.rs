@@ -134,8 +134,8 @@ pub(crate) fn remember_visible(url: &str, rows: usize) -> bool {
 /// окна ровно, без пустого зазора. Шапка без поиска (поле 14 + титул + зазор 4 +
 /// подпись + зазор 12) и с поиском (поле вместо подписи) замерены по снимкам и
 /// подправлены после первого прохода (см. отчёт picker-redesign-impl).
-const HEADER_H: f32 = 87.0;
-const HEADER_H_SEARCH: f32 = 106.0;
+const HEADER_H: f32 = 75.0;
+const HEADER_H_SEARCH: f32 = 88.0;
 /// Строка браузера 44 (высота `list_row` кита), подстрока профиля/контейнера 36.
 const SUBROW_H: f32 = 36.0;
 /// Зазор внутри группы (браузер→профиль, профиль→профиль, контейнер…).
@@ -148,14 +148,14 @@ const LIST_GAP_GROUP: f32 = 8.0;
 const PROFILE_SHIFT: f32 = 8.0;
 /// Зона запоминания: зазор 12 + разделитель 1 + зазор 8 + строка галочки
 /// (рендер ~28 в шрифтах кита — по снимкам).
-const REMEMBER_ZONE_H: f32 = 61.0;
+const REMEMBER_ZONE_H: f32 = 54.0;
 /// Строка предпросмотра правила: зазор 4 + строка 16.
 const PREVIEW_ZONE_H: f32 = 24.0;
 /// Строка подсказки — чипы `kbd` кита ровно 19 px.
 const HINT_ROW_H: f32 = 19.0;
 /// Зона подсказок: зазор 8 + строка + зазор 4 + строка (рендер строк ~23
 /// в шрифтах кита — по снимкам).
-const HINT_ZONE_H: f32 = 66.0;
+const HINT_ZONE_H: f32 = 59.0;
 /// Нижнее поле кадра под подсказками (то же, что поля окна 14).
 const BOTTOM_MARGIN_H: f32 = 14.0;
 /// Пустое состояние набора (иконка + заголовок + заметка с полями).
@@ -2164,6 +2164,10 @@ impl eframe::App for PickerApp {
             .fill(p.bg)
             .inner_margin(Margin::same(14))
             .show(ui, |ui| {
+                // item_spacing вертикальной вёрстки обнуляется: все зазоры — только
+                // явные add_space констант зон, иначе футер уезжает ниже формулы
+                // высоты и нижнее поле сжимается (замер: было 4.8px вместо 14).
+                ui.spacing_mut().item_spacing.y = 0.0;
                 // Титул: хост полужирным, путь моноширинным следом; полную ссылку
                 // в подсказку вешаем hover-прямоугольником поверх строки заголовка.
                 let line_top = ui.cursor().top();
@@ -2918,47 +2922,47 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        // Зоны A: шапка 87 (домен 16px, замер по снимку; с поиском 100 — поле в слоте
-        // подписи) + список + запоминание 61 (+предпросмотр 24) + подсказки 66 + поле 14.
-        // Зоны с запасом под item_spacing вертикальной вёрстки egui (замер по снимкам).
-        assert_eq!(HINT_ZONE_H, 66.0);
-        assert_eq!(REMEMBER_ZONE_H, 61.0);
+        // Зоны A: шапка 75 (домен 16px, замер по снимку после обнуления item_spacing;
+        // с поиском 88 — поле в слоте подписи) + список + запоминание 41
+        // (+предпросмотр 20) + подсказки 50 + поле 14.
+        assert_eq!(HINT_ZONE_H, 59.0);
+        assert_eq!(REMEMBER_ZONE_H, 54.0);
         assert_eq!(PREVIEW_ZONE_H, 24.0);
-        assert_eq!(HEADER_H_SEARCH - HEADER_H, 19.0);
-        // 3 браузера, список 44*3 + 2*8 = 148: без запоминания 87+148+66+14 = 315.
+        assert_eq!(HEADER_H_SEARCH - HEADER_H, 13.0);
+        // 3 браузера, список 44*3 + 2*8 = 148: без запоминания 75+148+50+14 = 287.
         assert_eq!(
             choices_height(&browsers_only(3), false, false, false),
-            315.0
+            296.0
         );
-        assert_eq!(choices_height(&browsers_only(3), true, false, false), 376.0);
-        assert_eq!(choices_height(&browsers_only(3), true, true, false), 400.0);
+        assert_eq!(choices_height(&browsers_only(3), true, false, false), 350.0);
+        assert_eq!(choices_height(&browsers_only(3), true, true, false), 374.0);
         // 4 браузера свёрнуты (цель плана §5 ≈372 при шапке 67; замер шапки 87).
-        assert_eq!(choices_height(&browsers_only(4), true, false, false), 428.0);
-        assert_eq!(choices_height(&browsers_only(4), true, true, false), 452.0);
+        assert_eq!(choices_height(&browsers_only(4), true, false, false), 402.0);
+        assert_eq!(choices_height(&browsers_only(4), true, true, false), 426.0);
         // 6 свёрнутых браузеров (сцена-фиксация дефекта): список 6*44 + 5*8 = 304.
-        assert_eq!(choices_height(&browsers_only(6), true, false, false), 532.0);
-        assert_eq!(choices_height(&browsers_only(6), true, true, false), 556.0);
+        assert_eq!(choices_height(&browsers_only(6), true, false, false), 506.0);
+        assert_eq!(choices_height(&browsers_only(6), true, true, false), 530.0);
         assert_eq!(
             choices_height(&browsers_only(6), false, false, false),
-            471.0
+            452.0
         );
         // Зоны правого кластера: подпись клавиши с цифрой — шире только вширь.
         assert_eq!(KEY_LABEL_ZONE_W, 56.0);
         assert_eq!(RIGHT_ZONES_W, 254.0);
-        assert_eq!(choices_height(&[], true, false, false), 236.0);
-        // Поиск: шапка 106 вместо 87 (+19 к базе; поле в слоте подписи + item_spacing).
-        assert_eq!(choices_height(&browsers_only(3), true, false, true), 395.0);
-        assert_eq!(choices_height(&browsers_only(3), true, true, true), 419.0);
-        assert_eq!(choices_height(&browsers_only(3), false, false, true), 334.0);
+        assert_eq!(choices_height(&[], true, false, false), 224.0);
+        // Поиск: шапка 88 вместо 75 (+13 к базе; поле в слоте подписи).
+        assert_eq!(choices_height(&browsers_only(3), true, false, true), 363.0);
+        assert_eq!(choices_height(&browsers_only(3), true, true, true), 387.0);
+        assert_eq!(choices_height(&browsers_only(3), false, false, true), 309.0);
         // Пустой отфильтрованный список: шапка поиска + empty-state + зоны футера.
-        assert_eq!(choices_height(&[], true, false, true), 382.0);
-        assert_eq!(choices_height(&[], true, true, true), 406.0);
-        assert_eq!(choices_height(&[], false, false, true), 321.0);
+        assert_eq!(choices_height(&[], true, false, true), 350.0);
+        assert_eq!(choices_height(&[], true, true, true), 374.0);
+        assert_eq!(choices_height(&[], false, false, true), 296.0);
         // Ошибка запуска поверх поиска: блок ошибки добавляется к той же базе.
         assert_eq!(
             choices_height(&browsers_only(3), true, false, true)
                 + error_block_height("Example Browser", "The system cannot find x"),
-            395.0 + 132.0
+            363.0 + 132.0
         );
     }
 
@@ -2992,12 +2996,12 @@ mod tests {
             choice(1, ChoiceKind::Browser),
             choice(2, ChoiceKind::Browser),
         ];
-        // Список: 44+36+36+44+44 + зазоры 2+2+8+8 = 224; окно 87+224+66+14 (+61)(+24)(поиск +13).
-        assert_eq!(choices_height(&expanded, false, false, false), 391.0);
-        assert_eq!(choices_height(&expanded, true, false, false), 452.0);
-        assert_eq!(choices_height(&expanded, true, true, false), 476.0);
-        assert_eq!(choices_height(&expanded, false, false, true), 410.0);
-        assert_eq!(choices_height(&expanded, true, false, true), 471.0);
+        // Список: 44+36+36+44+44 + зазоры 2+2+8+8 = 224; окно 75+224+50+14 (+41)(+20)(поиск +13).
+        assert_eq!(choices_height(&expanded, false, false, false), 372.0);
+        assert_eq!(choices_height(&expanded, true, false, false), 426.0);
+        assert_eq!(choices_height(&expanded, true, true, false), 450.0);
+        assert_eq!(choices_height(&expanded, false, false, true), 385.0);
+        assert_eq!(choices_height(&expanded, true, false, true), 439.0);
         // Цифры видимого порядка — плоский список с раскрытыми профилями:
         // второй браузер после двух профилей — позиция 4 (цифра 5, не 2).
         assert_eq!(visible_digit(0), Some(1));
