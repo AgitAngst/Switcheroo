@@ -1591,7 +1591,7 @@ impl PickerApp {
                         ui.add_space(8.0);
                     }
                     if let Some(d) = digit {
-                        Self::digit_slot(ui, &p, d);
+                        Self::digit_slot(ui, p, d);
                     }
                 });
             });
@@ -1718,7 +1718,7 @@ impl PickerApp {
                         ui.add_space(8.0);
                     }
                     if let Some(d) = digit {
-                        Self::digit_slot(ui, &p, d);
+                        Self::digit_slot(ui, p, d);
                     }
                 });
             });
