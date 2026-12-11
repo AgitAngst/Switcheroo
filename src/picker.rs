@@ -3680,13 +3680,8 @@ mod tests {
         .map(|s| s.to_string())
         .collect();
         let shots = Shots::from_args(&args).unwrap();
-        let base_h_large = choices_height(
-            &demo_choices_collapsed(),
-            true,
-            false,
-            false,
-            DENSITY_LARGE,
-        );
+        let base_h_large =
+            choices_height(&demo_choices_collapsed(), true, false, false, DENSITY_LARGE);
         assert_eq!(shots.density, crate::config::PickerDensity::Large);
         assert_eq!(shots.scale, 1.5);
         assert_eq!(
