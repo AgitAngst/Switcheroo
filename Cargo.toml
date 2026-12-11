@@ -24,6 +24,12 @@ serde_json = "1"
 # батча — разрешена владельцем 11.12.2026 явно после карточки с ценой
 # (загрузка библиотеки + сетевой запрос при открытии picker).
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# SVG-фавиконы: растрирование через resvg (re-export usvg + tiny-skia — один
+# прямой крейт вместо трёх). default-features=false: без text/fontdb (текстовая
+# SVG рендерится пустой и отбрасывается), raster-images и svgz — favicon это
+# формы, внешние ресурсы не нужны. Разрешено владельцем 11.12.2026 (пункт
+# FAVICON надёжнее), та же карточка, что у ureq выше.
+resvg = { version = "0.51", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # Чтение реестра браузеров и регистрация обработчика http/https (HKCU).

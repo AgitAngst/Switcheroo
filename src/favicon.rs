@@ -1,6 +1,7 @@
 //! Favicon сайта рядом с доменом в шапке picker (решение владельца
-//! 11.12.2026): фоновая загрузка только с origin открытой ссылки
-//! (`{scheme}://{host}/favicon.ico`), без Google-сервисов и без диска.
+//! 11.12.2026): фоновая загрузка только с origin открытой ссылки —
+//! кандидаты [`CANDIDATE_PATHS`] по порядку до первой годной иконки
+//! (favicon-pro, 11.12.2026), без HTML-парсинга, Google-сервисов и диска.
 //! Кэш на жизнь процесса: host+port → иконка или `None` (негативный кэш —
 //! без повторных запросов на каждое открытие). Ошибки тихие: нет иконки —
 //! слот остаётся пустым, хост не прыгает (слот 16px резервируется всегда).
@@ -8,22 +9,52 @@
 use eframe::egui;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Потолок тела ответа: favicon больше 256 КБ не нужен.
 pub(crate) const MAX_BYTES: usize = 256 * 1024;
 /// Потолок размерности до декодирования (защита от «бомб» в заголовках);
 /// годная картинка дальше уменьшается до 32×32.
 pub(crate) const MAX_DIM: u32 = 256;
-/// Таймаут всего фетча: picker должен открываться мгновенно, favicon —
-/// украшение; медленный origin просто не успевает.
-const FETCH_TIMEOUT: Duration = Duration::from_secs(1);
+/// Кандидаты с origin по порядку: первый декодировавшийся выигрывает.
+pub(crate) const CANDIDATE_PATHS: [&str; 5] = [
+    "/favicon.ico",
+    "/favicon.png",
+    "/favicon.svg",
+    "/apple-touch-icon.png",
+    "/apple-touch-icon-precomposed.png",
+];
+/// Общий дедлайн всех кандидатов: picker фон не ждёт, поток фетча — да.
+const OVERALL_TIMEOUT: Duration = Duration::from_millis(2500);
+/// Бюджет одного кандидата (урезан остатком общего дедлайна).
+const PER_CANDIDATE_TIMEOUT: Duration = Duration::from_millis(600);
+/// Потолок растрирования SVG: длинная сторона ≤64px, дальше путь 32px.
+pub(crate) const SVG_MAX_OUT: u32 = 64;
 const MAX_REDIRECTS: u32 = 3;
+
+/// URL кандидатов от базы origin (`{scheme}://{authority}`), по порядку.
+pub(crate) fn candidate_urls(base: &str) -> Vec<String> {
+    CANDIDATE_PATHS
+        .iter()
+        .map(|path| format!("{base}{path}"))
+        .collect()
+}
+
+/// Бюджет следующего кандидата по прошедшему времени: `None` — дедлайн вышел.
+fn candidate_budget(elapsed: Duration) -> Option<Duration> {
+    let remaining = OVERALL_TIMEOUT.checked_sub(elapsed)?;
+    if remaining.is_zero() {
+        return None;
+    }
+    Some(remaining.min(PER_CANDIDATE_TIMEOUT))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FaviconOrigin {
-    /// Полный URL загрузки: `{scheme}://{authority}/favicon.ico`.
-    pub fetch_url: String,
+    /// База origin: `{scheme}://{authority}` без пути.
+    pub base: String,
+    /// URL кандидатов [`candidate_urls`] от базы, по порядку.
+    pub candidates: Vec<String>,
     /// Ключ кэша `host:port` (порт по умолчанию — по схеме).
     pub key: String,
 }
@@ -86,8 +117,11 @@ pub(crate) fn favicon_origin(url: &str) -> Option<FaviconOrigin> {
     if key_host.is_empty() || key_host == "[" {
         return None;
     }
+    let base = format!("{scheme}://{}", authority_out.to_lowercase());
+    let candidates = candidate_urls(&base);
     Some(FaviconOrigin {
-        fetch_url: format!("{scheme}://{}/favicon.ico", authority_out.to_lowercase()),
+        base,
+        candidates,
         key: format!("{key_host}:{port}"),
     })
 }
@@ -140,43 +174,93 @@ pub(crate) fn extract_ico_png(bytes: &[u8]) -> Option<Vec<u8>> {
     best.map(|(_, data)| data)
 }
 
-/// Байты тела ответа → RGBA 32×32. Принимается ICO (PNG-запись) либо прямой
-/// PNG/JPEG по адресу /favicon.ico; SVG и мусор — `None`. Размерности выше
-/// `MAX_DIM` (по заголовку, до декодирования) отбрасываются.
+/// Похож ли ответ на SVG: после BOM и пробелов начинается с `<`.
+/// PNG/ICO/JPEG так не начинаются; битый SVG дальше честно режется парсером.
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let start = bytes
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(bytes.len());
+    bytes.get(start) == Some(&b'<')
+}
+
+/// SVG → прямые RGBA и размерности ≤ `SVG_MAX_OUT` по длинной стороне.
+/// Источник ≤ `MAX_BYTES`; полностью прозрачный (пустой/текстовый без
+/// фичи текста) — `None`: пустой слот честнее невидимой «иконки».
+/// Внешние ресурсы SVG не тянутся (`resources_dir` не задан, фичи
+/// raster-images нет) — только то, что пришло в теле ответа.
+pub(crate) fn rasterize_svg(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    let tree = resvg::usvg::Tree::from_str(
+        text,
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    )
+    .ok()?;
+    let size = tree.size();
+    let longest = size.width().max(size.height());
+    if !longest.is_finite() || longest <= 0.0 {
+        return None;
+    }
+    let scale = SVG_MAX_OUT as f32 / longest;
+    let out_w = ((size.width() * scale).round() as u32).clamp(1, SVG_MAX_OUT);
+    let out_h = ((size.height() * scale).round() as u32).clamp(1, SVG_MAX_OUT);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(out_w, out_h)?;
+    let transform = resvg::tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, 0.0, 0.0);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    let rgba = pixmap.take_demultiplied();
+    if !rgba.chunks(4).any(|px| px[3] > 0) {
+        return None;
+    }
+    Some((rgba, out_w, out_h))
+}
+
+/// Байты тела ответа → RGBA 32×32. Принимается ICO (PNG-запись), прямой
+/// PNG/JPEG и SVG (растр ≤64px, дальше тот же resize в 32); мусор — `None`.
+/// Размерности растров выше `MAX_DIM` (по заголовку, до декодирования)
+/// отбрасываются.
 pub(crate) fn decode_favicon(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return None;
     }
-    let candidate: Vec<u8> = extract_ico_png(bytes).unwrap_or_else(|| bytes.to_vec());
-    if let Some((w, h)) = png_dimensions(&candidate)
-        && (w > MAX_DIM || h > MAX_DIM)
-    {
-        return None;
-    }
-    let dims_reader = image::ImageReader::new(std::io::Cursor::new(&candidate))
-        .with_guessed_format()
-        .ok()?;
-    if let Ok(dims) = dims_reader.into_dimensions()
-        && (dims.0 > MAX_DIM || dims.1 > MAX_DIM)
-    {
-        return None;
-    }
-    let img = image::ImageReader::new(std::io::Cursor::new(&candidate))
-        .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()?;
+    let img: image::DynamicImage = if looks_like_svg(bytes) {
+        let (rgba, w, h) = rasterize_svg(bytes)?;
+        let raw = image::RgbaImage::from_raw(w, h, rgba)?;
+        image::DynamicImage::ImageRgba8(raw)
+    } else {
+        let candidate: Vec<u8> = extract_ico_png(bytes).unwrap_or_else(|| bytes.to_vec());
+        if let Some((w, h)) = png_dimensions(&candidate)
+            && (w > MAX_DIM || h > MAX_DIM)
+        {
+            return None;
+        }
+        let dims_reader = image::ImageReader::new(std::io::Cursor::new(&candidate))
+            .with_guessed_format()
+            .ok()?;
+        if let Ok(dims) = dims_reader.into_dimensions()
+            && (dims.0 > MAX_DIM || dims.1 > MAX_DIM)
+        {
+            return None;
+        }
+        image::ImageReader::new(std::io::Cursor::new(&candidate))
+            .with_guessed_format()
+            .ok()?
+            .decode()
+            .ok()?
+    };
     let small = img.resize(32, 32, image::imageops::FilterType::Triangle);
     Some(small.to_rgba8().into_raw())
 }
 
-/// Блокирующий фетч с origin: таймаут 1с на всё, ≤3 редиректа, тело ≤256 КБ,
-/// только HTTP 200. Любой сбой — `None` (негативный кэш у вызывающего).
-pub(crate) fn fetch_favicon(fetch_url: &str) -> Option<Vec<u8>> {
+/// Один кандидат: глобальный бюджет на весь обмен (DNS→тело, редиректы
+/// внутри), ≤3 редиректа, тело ≤256 КБ, только HTTP 200.
+fn fetch_one(fetch_url: &str, budget: Duration) -> Option<Vec<u8>> {
     let agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(FETCH_TIMEOUT))
-        .timeout_recv_response(Some(FETCH_TIMEOUT))
-        .timeout_recv_body(Some(FETCH_TIMEOUT))
+        .timeout_global(Some(budget))
         .max_redirects(MAX_REDIRECTS)
         .build()
         .new_agent();
@@ -191,6 +275,20 @@ pub(crate) fn fetch_favicon(fetch_url: &str) -> Option<Vec<u8>> {
         .read_to_vec()
         .ok()?;
     decode_favicon(&body)
+}
+
+/// Кандидаты по порядку до первого декодировавшегося; общий дедлайн
+/// [`OVERALL_TIMEOUT`], бюджет кандидата — [`candidate_budget`].
+/// Все мимо — `None` (негативный кэш у вызывающего).
+pub(crate) fn fetch_favicon(candidates: &[String]) -> Option<Vec<u8>> {
+    let started = Instant::now();
+    for url in candidates {
+        let budget = candidate_budget(started.elapsed())?;
+        if let Some(icon) = fetch_one(url, budget) {
+            return Some(icon);
+        }
+    }
+    None
 }
 
 enum FaviconEntry {
@@ -236,10 +334,10 @@ pub(crate) fn favicon_texture(ctx: &egui::Context, url: &str) -> Option<egui::Te
             map.insert(origin.key.clone(), FaviconEntry::Loading);
             drop(map);
             let key = origin.key.clone();
-            let fetch_url = origin.fetch_url.clone();
+            let candidates = origin.candidates.clone();
             let ctx = ctx.clone();
             std::thread::spawn(move || {
-                let rgba = fetch_favicon(&fetch_url);
+                let rgba = fetch_favicon(&candidates);
                 if let Ok(mut map) = cache().lock() {
                     map.insert(key, FaviconEntry::Ready(rgba));
                 }
@@ -299,23 +397,99 @@ mod tests {
         out
     }
 
+    /// Выдуманная SVG-фикстура: тёмный квадрат + красный круг в центре.
+    const SVG_FIXTURE: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+        width=\"32\" height=\"32\" viewBox=\"0 0 32 32\">\
+        <rect width=\"32\" height=\"32\" fill=\"#112233\"/>\
+        <circle cx=\"16\" cy=\"16\" r=\"8\" fill=\"#ff0000\"/></svg>";
+
     #[test]
     fn origin_from_url_variants() {
         let o = favicon_origin("https://Example.COM/some/path?q=1").unwrap();
-        assert_eq!(o.fetch_url, "https://example.com/favicon.ico");
+        assert_eq!(o.base, "https://example.com");
+        assert_eq!(o.candidates[0], "https://example.com/favicon.ico");
         assert_eq!(o.key, "example.com:443");
         let o = favicon_origin("http://127.0.0.1:8080/a").unwrap();
-        assert_eq!(o.fetch_url, "http://127.0.0.1:8080/favicon.ico");
+        assert_eq!(o.base, "http://127.0.0.1:8080");
+        assert_eq!(o.candidates[0], "http://127.0.0.1:8080/favicon.ico");
         assert_eq!(o.key, "127.0.0.1:8080");
-        // Явный порт по умолчанию в URL загрузки опускается, ключ тот же.
+        // Явный порт по умолчанию в базе опускается, ключ тот же.
         let o = favicon_origin("https://example.com:443/x").unwrap();
-        assert_eq!(o.fetch_url, "https://example.com/favicon.ico");
+        assert_eq!(o.base, "https://example.com");
         assert_eq!(o.key, "example.com:443");
         let o = favicon_origin("http://user@example.com/x").unwrap();
-        assert_eq!(o.fetch_url, "http://example.com/favicon.ico");
+        assert_eq!(o.base, "http://example.com");
         assert!(favicon_origin("ftp://example.com/x").is_none());
         assert!(favicon_origin("https:///x").is_none());
         assert!(favicon_origin("example.com").is_none());
+    }
+
+    #[test]
+    fn candidate_urls_in_order() {
+        let expected: Vec<String> = [
+            "https://example.com/favicon.ico",
+            "https://example.com/favicon.png",
+            "https://example.com/favicon.svg",
+            "https://example.com/apple-touch-icon.png",
+            "https://example.com/apple-touch-icon-precomposed.png",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(candidate_urls("https://example.com"), expected);
+        assert_eq!(
+            favicon_origin("https://example.com/x").unwrap().candidates,
+            expected
+        );
+        assert_eq!(CANDIDATE_PATHS.len(), 5);
+    }
+
+    #[test]
+    fn candidate_budget_caps_per_candidate_and_deadline() {
+        let ms = Duration::from_millis;
+        assert_eq!(candidate_budget(ms(0)), Some(ms(600)));
+        assert_eq!(candidate_budget(ms(2000)), Some(ms(500)));
+        assert_eq!(candidate_budget(ms(2499)), Some(ms(1)));
+        assert_eq!(candidate_budget(ms(2500)), None);
+        assert_eq!(candidate_budget(ms(3000)), None);
+    }
+
+    #[test]
+    fn svg_raster_centre_and_corner() {
+        let (rgba, w, h) = rasterize_svg(SVG_FIXTURE.as_bytes()).expect("svg fixture rasterizes");
+        assert_eq!((w, h), (SVG_MAX_OUT, SVG_MAX_OUT));
+        let at = |x: u32, y: u32| {
+            let i = ((y * w + x) * 4) as usize;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        // Центр круга — непрозрачный красный точно; угол — цвет квадрата.
+        assert_eq!(at(32, 32), [255, 0, 0, 255]);
+        assert_eq!(at(0, 0), [0x11, 0x22, 0x33, 255]);
+    }
+
+    #[test]
+    fn svg_decode_flows_to_32px() {
+        let rgba = decode_favicon(SVG_FIXTURE.as_bytes()).expect("svg decodes");
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+        let i = ((16 * 32) + 16) * 4;
+        assert_eq!(rgba[i + 3], 255);
+        assert!(rgba[i] > 200 && rgba[i + 1] < 60 && rgba[i + 2] < 60);
+    }
+
+    #[test]
+    fn svg_caps_and_empty_rejected() {
+        // Пустая SVG — прозрачный растр, не иконка.
+        assert!(rasterize_svg(b"<svg xmlns='x'></svg>").is_none());
+        // Источник больше потолка — отказ до парсера.
+        let mut oversized = SVG_FIXTURE.as_bytes().to_vec();
+        oversized.resize(MAX_BYTES + 1, b' ');
+        assert!(rasterize_svg(&oversized).is_none());
+        // Огромный холст ужимается до SVG_MAX_OUT, а не растрируется внатуре.
+        let huge = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10000\" \
+            height=\"10000\"><rect width=\"10000\" height=\"10000\" \
+            fill=\"#00ff00\"/></svg>";
+        let (_, w, h) = rasterize_svg(huge.as_bytes()).expect("huge svg capped");
+        assert_eq!((w, h), (SVG_MAX_OUT, SVG_MAX_OUT));
     }
 
     #[test]
@@ -342,6 +516,7 @@ mod tests {
         assert_eq!(&rgba[0..4], &[10, 20, 30, 255]);
         let direct = decode_favicon(&png_bytes(16, 16, [1, 2, 3, 255])).expect("direct");
         assert_eq!(&direct[0..4], &[1, 2, 3, 255]);
+        // Пустая SVG (прозрачный растр) — не иконка; годная SVG — см. svg_* выше.
         assert!(decode_favicon(b"<svg xmlns='x'></svg>").is_none());
         assert!(decode_favicon(b"garbage").is_none());
         assert!(decode_favicon(&[]).is_none());
