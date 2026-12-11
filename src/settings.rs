@@ -3,7 +3,7 @@
 //! `editor-mockup.html`/`settings-mockup.html` из scratch (380 px, поля кита).
 
 use crate::browsers::{Browser, exe_stem, normalize_exe, tokenize};
-use crate::config::{CustomEntry, LangCfg, Settings, ThemeCfg, effective_browsers};
+use crate::config::{CustomEntry, LangCfg, Settings, effective_browsers};
 use crate::picker::{Shots, truncate};
 use crate::rules::{
     Hint, PatternError, Rule, best_rule, classify, hint as pattern_hint, host_of,
@@ -308,6 +308,17 @@ pub struct SettingsApp {
     check_started: Option<std::time::Instant>,
     /// Исход текущей проверки уже записан в журнал.
     check_logged: bool,
+    /// Базовая высота (точки, до смены масштаба), которую окно должно
+    /// вернуть ресайзом после применения нового зума: `set_zoom_factor`
+    /// действует со следующего кадра, и команда ресайза в том же кадре
+    /// посчиталась бы по старому `pixels_per_point`. Ставит вкладка
+    /// «Настройки»/переприменение конфига, исполняет `logic`.
+    pending_zoom_height: Option<f32>,
+    /// Ожидаемая высота окна (точки) после отправленного ресайза: пока
+    /// `inner_rect` не дойдёт до неё, `last_height` не обновляется —
+    /// переходный кадр видит высоту, уменьшенную зумом, и сохранение
+    /// такого значения испортило бы запомненную высоту.
+    awaiting_zoom_height: Option<f32>,
 }
 
 impl SettingsApp {
@@ -374,12 +385,16 @@ impl SettingsApp {
             ),
             check_started,
             check_logged: false,
+            pending_zoom_height: None,
+            awaiting_zoom_height: None,
         }
     }
 
     /// Окно для снимков: выдуманные браузеры и правила, тема/язык — из очереди.
+    /// Масштаб — `--scale` запуска (размер окна уже умножен в `from_args`).
     fn shots(cc: &eframe::CreationContext<'_>, shots: Shots) -> SettingsApp {
         crate::accent::install(&cc.egui_ctx, ThemeChoice::Dark);
+        cc.egui_ctx.set_zoom_factor(shots.scale);
         anvil_ui::motion::set_reduced(&cc.egui_ctx, true);
         let mut config = demo_config();
         config.language = LangCfg::Ru;
@@ -417,6 +432,8 @@ impl SettingsApp {
             updater: anvil_update::Updater::with_repaint(crate::updates::updater_config(), || {}),
             check_started: None,
             check_logged: false,
+            pending_zoom_height: None,
+            awaiting_zoom_height: None,
         }
     }
 
@@ -486,6 +503,7 @@ impl SettingsApp {
     /// конфигурацию, закрываются. В снимковом режиме масштаб и override
     /// не трогаем (остаёмся на 1.0), как в стартовом конструкторе снимков.
     fn apply_reloaded_config(&mut self, ctx: &egui::Context, config: Settings) {
+        let zoom_before = ctx.zoom_factor();
         self.config = config;
         self.lang = self.config.language.to_kit();
         if self.shots.is_some() {
@@ -496,6 +514,12 @@ impl SettingsApp {
                 self.config.theme,
                 self.config.font_scale_pct(),
             );
+            // Масштаб мог смениться импортом/сбросом: окно перерастится
+            // отложенным ресайзом в `logic`, как при живой смене сегмента.
+            let zoom_after = crate::accent::zoom_factor(self.config.font_scale_pct());
+            if (zoom_after - zoom_before).abs() > 0.001 {
+                self.pending_zoom_height = Some(self.last_height);
+            }
         }
         anvil_ui::lang::set_language(ctx, self.lang);
         self.browser_editor = None;
@@ -859,16 +883,9 @@ impl SettingsApp {
             }
             self.lang = item.lang;
             self.config.language = LangCfg::from_kit(item.lang);
-            self.config.theme = if item.dark {
-                ThemeCfg::Dark
-            } else {
-                ThemeCfg::Light
-            };
-            ctx.set_theme(if item.dark {
-                egui::Theme::Dark
-            } else {
-                egui::Theme::Light
-            });
+            self.config.theme = item.theme.theme_cfg();
+            // HC — палитра из системных цветов тем же путём, что живое окно.
+            crate::accent::apply_theme(ctx, self.config.theme);
             anvil_ui::lang::set_language(ctx, item.lang);
         }
         shots.frame += 1;
@@ -2650,9 +2667,15 @@ impl SettingsApp {
             if appearance_changed {
                 self.config.theme = theme_cfg;
                 crate::accent::apply_theme(&ctx, theme_cfg);
+                // Смена масштаба: окно вырастет парным ресайзом со следующего
+                // кадра (`logic`), высота — текущая в базовых точках, место
+                // и прокрутка не теряются (состояние ScrollArea не сбрасывается).
+                if font_scale != self.config.font_scale_pct() && self.shots.is_none() {
+                    self.pending_zoom_height = Some(self.last_height);
+                }
                 self.config.font_scale = font_scale;
                 self.config.picker_density = picker_density;
-                ctx.set_zoom_factor(f32::from(font_scale) / 100.0);
+                ctx.set_zoom_factor(crate::accent::zoom_factor(font_scale));
                 self.config.language = kit_lang;
                 self.lang = kit_lang.to_kit();
                 anvil_ui::lang::set_language(&ctx, self.lang);
@@ -2864,6 +2887,30 @@ impl eframe::App for SettingsApp {
         if self.shots.is_some() {
             let _ = self.run_shot_step(ctx);
         } else {
+            // Парный ресайз после смены масштаба: зум применён на входе этого
+            // кадра (`set_zoom_factor` действует со следующего прохода), и
+            // теперь бэкенд умножит базовые точки команд на новые
+            // `pixels_per_point` — физическое окно вырастет пропорционально
+            // зуму, точек в нём останется столько же. Границы шлются первыми:
+            // старый физический максимум при новом зуме резал бы рост.
+            if let Some(height) = self.pending_zoom_height {
+                let target = crate::accent::zoom_factor(self.config.font_scale_pct());
+                if (ctx.zoom_factor() - target).abs() < 0.001 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(
+                        WIDTH,
+                        crate::config::WINDOW_MIN_HEIGHT,
+                    )));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(Vec2::new(
+                        WIDTH,
+                        crate::config::WINDOW_MAX_HEIGHT,
+                    )));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+                        WIDTH, height,
+                    )));
+                    self.pending_zoom_height = None;
+                    self.awaiting_zoom_height = Some(height);
+                }
+            }
             // Принятый по каналу адрес — тот же исход, что у тест-кнопки «Открыть»:
             // окно закрывается, main маршрутизирует адрес после настроек.
             // Несколько адресов подряд: побеждает последний.
@@ -2883,7 +2930,19 @@ impl eframe::App for SettingsApp {
         if let Some(rect) = ctx.input(|i| i.viewport().inner_rect)
             && rect.height() > 0.0
         {
-            self.last_height = rect.height();
+            // После ресайза масштаба переходный кадр видит высоту в точках,
+            // уменьшенную новым зумом до прихода физического размера:
+            // такую в `last_height` не берём, пока окно не вернётся к базе.
+            match self.awaiting_zoom_height {
+                Some(expected) if (rect.height() - expected).abs() > 2.0 => {}
+                Some(_) => {
+                    self.last_height = rect.height();
+                    self.awaiting_zoom_height = None;
+                }
+                None => {
+                    self.last_height = rect.height();
+                }
+            }
         }
         let p = Palette::of_ctx(&ctx);
         self.poll_updater();
@@ -2946,12 +3005,23 @@ pub fn run_settings(config: Settings) -> Result<Option<String>, ExitCode> {
     let outcome: std::sync::Arc<std::sync::Mutex<Option<String>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
     let outcome_for_app = outcome.clone();
+    // Стартовый размер и границы — базовые точки × зум из настроек: окно
+    // создаётся при факторе 1.0, зум ставится в конструкторе (см.
+    // `accent::builder_size`); высота хранится в настройках в базовых
+    // точках и после зума занимает те же точки (дефект D-A аудита).
+    let zoom = crate::accent::zoom_factor(config.font_scale_pct());
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo")
-            .with_inner_size([WIDTH, initial_h])
-            .with_min_inner_size([WIDTH, crate::config::WINDOW_MIN_HEIGHT])
-            .with_max_inner_size([WIDTH, crate::config::WINDOW_MAX_HEIGHT])
+            .with_inner_size(crate::accent::builder_size([WIDTH, initial_h], zoom))
+            .with_min_inner_size(crate::accent::builder_size(
+                [WIDTH, crate::config::WINDOW_MIN_HEIGHT],
+                zoom,
+            ))
+            .with_max_inner_size(crate::accent::builder_size(
+                [WIDTH, crate::config::WINDOW_MAX_HEIGHT],
+                zoom,
+            ))
             .with_resizable(true),
         centered: true,
         persist_window: false,
