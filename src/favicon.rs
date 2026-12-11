@@ -121,9 +121,7 @@ pub(crate) fn extract_ico_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut best: Option<(u64, Vec<u8>)> = None;
     for i in 0..count {
         let at = 6 + i * 16;
-        let Some(entry) = bytes.get(at..at + 16) else {
-            return None;
-        };
+        let entry = bytes.get(at..at + 16)?;
         let dim = |b: u8| if b == 0 { 256 } else { b as u32 };
         let (w, h) = (dim(entry[0]), dim(entry[1]));
         let size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
@@ -221,7 +219,7 @@ pub(crate) fn favicon_texture(ctx: &egui::Context, url: &str) -> Option<egui::Te
         Some(FaviconEntry::Ready(rgba)) => {
             let tex = rgba.as_ref().map(|rgba| {
                 let pixels: Vec<egui::Color32> = rgba
-                    .chunks_exact(4)
+                    .chunks(4)
                     .map(|px| egui::Color32::from_rgba_unmultiplied(px[0], px[1], px[2], px[3]))
                     .collect();
                 ctx.load_texture(
@@ -258,7 +256,7 @@ pub(crate) fn seed_shot_texture(ctx: &egui::Context, url: &str, rgba: Vec<u8>) {
         return;
     };
     let pixels: Vec<egui::Color32> = rgba
-        .chunks_exact(4)
+        .chunks(4)
         .map(|px| egui::Color32::from_rgba_unmultiplied(px[0], px[1], px[2], px[3]))
         .collect();
     let tex = ctx.load_texture(
