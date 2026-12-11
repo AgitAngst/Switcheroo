@@ -575,11 +575,39 @@ impl Scene {
     }
 }
 
+/// Тема снимка: светлая, тёмная или высокий контраст (`--theme hc` —
+/// палитра из системных цветов машины, как в живом окне с темой HC).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShotTheme {
+    Light,
+    Dark,
+    Hc,
+}
+
+impl ShotTheme {
+    fn name(self) -> &'static str {
+        match self {
+            ShotTheme::Light => "light",
+            ShotTheme::Dark => "dark",
+            ShotTheme::Hc => "hc",
+        }
+    }
+
+    /// Тема снимка как `ThemeCfg` программы (HC — системные цвета).
+    pub(crate) fn theme_cfg(self) -> crate::config::ThemeCfg {
+        match self {
+            ShotTheme::Light => crate::config::ThemeCfg::Light,
+            ShotTheme::Dark => crate::config::ThemeCfg::Dark,
+            ShotTheme::Hc => crate::config::ThemeCfg::HighContrastSystem,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ShotItem {
     pub(crate) scene: Scene,
     pub(crate) lang: Lang,
-    pub(crate) dark: bool,
+    pub(crate) theme: ShotTheme,
     pub(crate) path: PathBuf,
     /// Начальная вкладка сцены настроек: 0 — браузеры, 1 — правила, 2 — настройки.
     pub(crate) tab: usize,
@@ -600,6 +628,11 @@ pub struct Shots {
     pub(crate) remember: bool,
     /// `--favicon`: снимок picker с выдуманной иконкой сайта у домена (только сцены).
     pub(crate) favicon: bool,
+    /// `--scale 1.0|1.25|1.5`: масштаб текста снимков (зум egui); размер
+    /// окна снимков умножен на него в `from_args` (окно создаётся при
+    /// факторе 1.0, см. `accent::builder_size`), поэтому в точках макет
+    /// тот же, что при 100%, а PNG крупнее пропорционально масштабу.
+    pub(crate) scale: f32,
 }
 
 impl Shots {
@@ -609,12 +642,16 @@ impl Shots {
 }
 
 impl Shots {
-    /// `--screenshot <png|папка> [--theme light|dark] [--lang ru|en]
+    /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
     /// [--scene list|collapsed|empty|error|settings|search] [--tab browsers|rules|program]
-    /// [--dialog editor|rule|about] [--remember] [--favicon]`.
+    /// [--dialog editor|rule|about] [--remember] [--favicon] [--scale 1.0|1.25|1.5]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
-    /// четыре сочетания. `--tab` задаёт начальную вкладку сцены настроек,
-    /// `--dialog` открывает поверх неё редактор браузера, правила или About (пустой).
+    /// четыре сочетания светлой/тёмной темы с обоими языками (явный `--theme`
+    /// — только он, с `--theme hc` имена файлов получают суффикс `-hc-`).
+    /// `--scale` задаёт масштаб текста всех снимков запуска (1.0 по
+    /// умолчанию; проценты 100/125/150 понимаются так же). `--tab` задаёт
+    /// начальную вкладку сцены настроек, `--dialog` открывает поверх неё
+    /// редактор браузера, правила или About (пустой).
     pub fn from_args(args: &[String]) -> Option<Shots> {
         let value = |name: &str| {
             args.iter()
@@ -640,11 +677,12 @@ impl Shots {
         let single_file = out
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("png"));
-        let themes: Vec<bool> = match value("--theme").as_deref() {
-            Some("light") => vec![false],
-            Some("dark") => vec![true],
-            _ if single_file => vec![true],
-            _ => vec![false, true],
+        let themes: Vec<ShotTheme> = match value("--theme").as_deref() {
+            Some("light") => vec![ShotTheme::Light],
+            Some("dark") => vec![ShotTheme::Dark],
+            Some("hc") => vec![ShotTheme::Hc],
+            _ if single_file => vec![ShotTheme::Dark],
+            _ => vec![ShotTheme::Light, ShotTheme::Dark],
         };
         let langs: Vec<Lang> = match value("--lang").as_deref() {
             Some("en") => vec![Lang::En],
@@ -652,20 +690,22 @@ impl Shots {
             _ if single_file => vec![Lang::Ru],
             _ => vec![Lang::Ru, Lang::En],
         };
+        // Масштаб снимков: 1.0/1.25/1.5 (или проценты 100/125/150); прочее — 1.0,
+        // как прочие значения вне разбора не ломают старые запуски.
+        let scale = parse_shot_scale(value("--scale").as_deref());
         let mut queue = VecDeque::new();
-        for &dark in &themes {
+        for &theme in &themes {
             for &lang in &langs {
                 let path = if single_file {
                     out.clone()
                 } else {
-                    let theme = if dark { "dark" } else { "light" };
                     let lang_name = if lang == Lang::Ru { "ru" } else { "en" };
-                    out.join(format!("{}-{theme}-{lang_name}.png", scene.name()))
+                    out.join(format!("{}-{}-{lang_name}.png", scene.name(), theme.name()))
                 };
                 queue.push_back(ShotItem {
                     scene,
                     lang,
-                    dark,
+                    theme,
                     path,
                     tab,
                     dialog,
@@ -674,10 +714,12 @@ impl Shots {
         }
         // Высота снимков — по формуле зон (язык на высоту не влияет: подсказки
         // двумя фиксированными строками); --remember добавляет предпросмотр.
+        // Базовый размер — в точках при 100%; ниже умножается на масштаб:
+        // снимковое окно создаётся при факторе 1.0 (см. `accent::builder_size`).
         let remember_shot = args.iter().skip(1).any(|a| a == "--remember");
         let favicon_shot = args.iter().skip(1).any(|a| a == "--favicon");
         let shots_list_h = choices_height(&demo_choices(), true, remember_shot, false);
-        let size = match scene {
+        let base_size = match scene {
             Scene::Empty => [WIDTH, choices_height(&[], false, false, false)],
             // Демо-ссылка снимков — example.com: строка запоминания видима, Example развёрнут.
             Scene::List => [WIDTH, shots_list_h],
@@ -699,6 +741,7 @@ impl Shots {
                 [WIDTH, search_h]
             }
         };
+        let size = crate::accent::builder_size(base_size, scale);
         Some(Shots {
             size,
             persist_path: std::env::temp_dir().join("switcheroo-screenshots.ron"),
@@ -708,8 +751,30 @@ impl Shots {
             failed: Default::default(),
             remember: remember_shot,
             favicon: favicon_shot,
+            scale,
         })
     }
+}
+
+/// `--scale` снимков: фактор зума из значения флага. Понимаются факторы
+/// 1.0/1.25/1.5 и те же числа процентами (100/125/150); отсутствие флага,
+/// мусор и прочие значения — 1.0 (снимки как прежде).
+fn parse_shot_scale(value: Option<&str>) -> f32 {
+    let Some(raw) = value else {
+        return 1.0;
+    };
+    let Ok(mut factor) = raw.trim().parse::<f32>() else {
+        return 1.0;
+    };
+    if factor > 10.0 {
+        factor /= 100.0;
+    }
+    for offered in [1.0_f32, 1.25, 1.5] {
+        if (factor - offered).abs() < 0.001 {
+            return offered;
+        }
+    }
+    1.0
 }
 
 struct PickerApp {
@@ -887,6 +952,11 @@ impl PickerApp {
     }
 
     fn apply_height(&self, ctx: &egui::Context, search_visible: bool) {
+        // Размеры — в базовых точках (без умножения на зум): зум уже активен,
+        // бэкенд умножит команду на текущие `pixels_per_point` (зум × native),
+        // физический размер вырастет пропорционально зуму, а точек в окне
+        // останется ровно `window_height`. Умножение здесь дало бы квадрат
+        // масштаба (см. `accent::builder_size`).
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
             WIDTH,
             self.window_height(search_visible),
@@ -894,8 +964,12 @@ impl PickerApp {
     }
 
     /// Окно для снимков: выдуманные браузеры, тема и язык — из очереди.
+    /// Масштаб — `--scale` запуска (размер снимкового окна в `from_args`
+    /// уже умножен на него, окно создаётся при факторе 1.0); реальные
+    /// поверхности снимков не касаются (голый `install`, не appearance).
     fn shots(cc: &eframe::CreationContext<'_>, shots: Shots) -> PickerApp {
         crate::accent::install(&cc.egui_ctx, ThemeChoice::Dark);
+        cc.egui_ctx.set_zoom_factor(shots.scale);
         anvil_ui::motion::set_reduced(&cc.egui_ctx, true);
         let demo_url = "https://example.com/some/long/path?query=1";
         let demo_list = demo_browsers();
@@ -1125,11 +1199,10 @@ impl PickerApp {
                 ctx.memory_mut(|m| m.request_focus(search_id()));
             }
             self.lang = item.lang;
-            ctx.set_theme(if item.dark {
-                egui::Theme::Dark
-            } else {
-                egui::Theme::Light
-            });
+            // Тема снимка тем же путём, что живое окно: HC — палитра из
+            // системных цветов (`apply_theme`), остальные — выбор темы кита
+            // с явным снятием override (очередь может смешивать темы).
+            crate::accent::apply_theme(ctx, item.theme.theme_cfg());
             anvil_ui::lang::set_language(ctx, item.lang);
         }
         shots.frame += 1;
@@ -2672,15 +2745,23 @@ pub fn run_picker_with_preselect(
         &expanded_browsers,
         &expanded_profiles,
     );
+    // Стартовый размер и границы — базовые точки × зум из настроек: окно
+    // создаётся при факторе 1.0, зум ставится в конструкторе приложения
+    // (см. `accent::builder_size`); после зума в окне те же точки, что при
+    // 100%, только пиксели крупнее (дефект D-A аудита HC/масштаба).
+    let zoom = crate::accent::zoom_factor(config.font_scale_pct());
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo")
-            .with_inner_size([
-                WIDTH,
-                choices_height(&initial_choices, remember_row, false, false),
-            ])
-            .with_min_inner_size([WIDTH, 180.0])
-            .with_max_inner_size([WIDTH, 720.0])
+            .with_inner_size(crate::accent::builder_size(
+                [
+                    WIDTH,
+                    choices_height(&initial_choices, remember_row, false, false),
+                ],
+                zoom,
+            ))
+            .with_min_inner_size(crate::accent::builder_size([WIDTH, 180.0], zoom))
+            .with_max_inner_size(crate::accent::builder_size([WIDTH, 720.0], zoom))
             .with_resizable(true),
         centered: true,
         persist_window: false,
@@ -3046,9 +3127,10 @@ mod tests {
         let shots = Shots::from_args(&args).unwrap();
         assert_eq!(shots.queue.len(), 1);
         let item = shots.queue.front().unwrap();
-        assert!(item.dark);
+        assert_eq!(item.theme, ShotTheme::Dark);
         assert_eq!(item.lang, Lang::Ru);
         assert_eq!(item.scene, Scene::List);
+        assert_eq!(shots.scale, 1.0);
     }
 
     #[test]
@@ -3073,5 +3155,69 @@ mod tests {
                 "empty-dark-en.png"
             ]
         );
+    }
+
+    #[test]
+    fn screenshots_theme_hc_names_and_theme_cfg() {
+        let args: Vec<String> = [
+            "switcheroo",
+            "--screenshot",
+            "shots",
+            "--scene",
+            "collapsed",
+            "--theme",
+            "hc",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let shots = Shots::from_args(&args).unwrap();
+        assert_eq!(shots.queue.len(), 2);
+        let names: Vec<String> = shots
+            .queue
+            .iter()
+            .map(|i| i.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["collapsed-hc-ru.png", "collapsed-hc-en.png"]);
+        assert!(shots.queue.iter().all(|i| i.theme == ShotTheme::Hc));
+        assert_eq!(
+            ShotTheme::Hc.theme_cfg(),
+            crate::config::ThemeCfg::HighContrastSystem
+        );
+        assert_eq!(ShotTheme::Light.theme_cfg(), crate::config::ThemeCfg::Light);
+        assert_eq!(ShotTheme::Dark.theme_cfg(), crate::config::ThemeCfg::Dark);
+    }
+
+    #[test]
+    fn screenshots_scale_parses_offered_values_and_sizes_window() {
+        assert_eq!(parse_shot_scale(Some("1.0")), 1.0);
+        assert_eq!(parse_shot_scale(Some("1.25")), 1.25);
+        assert_eq!(parse_shot_scale(Some("1.5")), 1.5);
+        assert_eq!(parse_shot_scale(Some("125")), 1.25);
+        assert_eq!(parse_shot_scale(Some("150")), 1.5);
+        assert_eq!(parse_shot_scale(Some("2.0")), 1.0);
+        assert_eq!(parse_shot_scale(Some("мусор")), 1.0);
+        assert_eq!(parse_shot_scale(None), 1.0);
+
+        let args: Vec<String> = [
+            "switcheroo",
+            "--screenshot",
+            "out.png",
+            "--scene",
+            "collapsed",
+            "--scale",
+            "1.5",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let shots = Shots::from_args(&args).unwrap();
+        let base_h = choices_height(&demo_choices_collapsed(), true, false, false);
+        assert_eq!(shots.scale, 1.5);
+        assert_eq!(
+            shots.size,
+            crate::accent::builder_size([WIDTH, base_h], 1.5)
+        );
+        assert_eq!(shots.size[0], WIDTH * 1.5);
     }
 }
