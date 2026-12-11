@@ -75,6 +75,16 @@ impl LangCfg {
     }
 }
 
+/// Плотность строк окна выбора (высота строк и слот значка; по умолчанию —
+/// компактно, как раньше; старый settings.json без поля грузится компактно).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PickerDensity {
+    #[default]
+    Compact,
+    Large,
+}
+
 /// Своя запись браузера: имя, команда (путь к exe), шаблон аргументов с `%1`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomEntry {
@@ -140,6 +150,9 @@ pub struct Settings {
     /// при загрузке приводятся к 100 геттером `font_scale_pct`.
     #[serde(default)]
     pub font_scale: u8,
+    /// Плотность строк окна выбора; отсутствует в старом файле — компактно.
+    #[serde(default)]
+    pub picker_density: PickerDensity,
     #[serde(default)]
     pub custom: Vec<CustomEntry>,
     #[serde(default)]
@@ -178,6 +191,7 @@ impl Default for Settings {
             removed: Vec::new(),
             window_height: None,
             font_scale: 100,
+            picker_density: PickerDensity::Compact,
             custom: Vec::new(),
             rules: Vec::new(),
             profiles: Vec::new(),
@@ -1236,6 +1250,10 @@ mod tests {
             serde_json::from_str(r#"{"theme":"system","language":"ru"}"#).expect("old json");
         assert_eq!(loaded.theme, ThemeCfg::System);
         assert_eq!(loaded.font_scale_pct(), 100);
+        assert_eq!(loaded.picker_density, PickerDensity::Compact);
+        let large: Settings =
+            serde_json::from_str(r#"{"picker_density":"large"}"#).expect("large json");
+        assert_eq!(large.picker_density, PickerDensity::Large);
         let hc: Settings =
             serde_json::from_str(r#"{"theme":"high-contrast-system"}"#).expect("hc json");
         assert_eq!(hc.theme, ThemeCfg::HighContrastSystem);

@@ -140,6 +140,9 @@ const STRINGS: &[(&str, &str)] = &[
     ("Резервных копий нет", "No backups"),
     ("Высокий контраст", "High contrast"),
     ("Размер текста", "Font size"),
+    ("Плотность строк", "Row density"),
+    ("Компактно", "Compact"),
+    ("Крупно", "Large"),
 ];
 
 fn text(lang: Lang, key: &str) -> &str {
@@ -2560,6 +2563,7 @@ impl SettingsApp {
         let mut theme_cfg = self.config.theme;
         let mut kit_lang = self.config.language;
         let mut font_scale = self.config.font_scale_pct();
+        let mut picker_density = self.config.picker_density;
         let mut appearance_changed = false;
         anvil_ui::chrome::setting_row(ui, anvil_ui::lang::tr(&ctx, "Тема"), |ui| {
             let resp = widgets::segmented(
@@ -2613,6 +2617,25 @@ impl SettingsApp {
             );
             appearance_changed = appearance_changed || resp.changed();
         });
+        anvil_ui::chrome::setting_row(ui, text(lang, "Плотность строк"), |ui| {
+            let resp = widgets::segmented(
+                ui,
+                &mut picker_density,
+                &[
+                    (
+                        crate::config::PickerDensity::Compact,
+                        None,
+                        text(lang, "Компактно"),
+                    ),
+                    (
+                        crate::config::PickerDensity::Large,
+                        None,
+                        text(lang, "Крупно"),
+                    ),
+                ],
+            );
+            appearance_changed = appearance_changed || resp.changed();
+        });
         // «Обновления» — как в `chrome::common_settings` кита.
         ui.add_space(10.0);
         widgets::section_label(ui, anvil_ui::lang::tr(&ctx, "Обновления"));
@@ -2651,6 +2674,7 @@ impl SettingsApp {
                     self.pending_zoom_height = Some(self.last_height);
                 }
                 self.config.font_scale = font_scale;
+                self.config.picker_density = picker_density;
                 ctx.set_zoom_factor(crate::accent::zoom_factor(font_scale));
                 self.config.language = kit_lang;
                 self.lang = kit_lang.to_kit();

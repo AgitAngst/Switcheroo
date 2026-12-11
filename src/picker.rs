@@ -15,7 +15,56 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const WIDTH: f32 = 440.0;
-const ROW_H: f32 = 44.0;
+
+/// Плотность строк окна выбора: высоты строк, слот значка и размеры имён.
+/// Compact — прежняя геометрия; Large — браузер 80 / подстрока 56 / слот 44,
+/// имя браузера 18px, подстрок 16px; правые зоны и ширина окна те же.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RowDensity {
+    browser_h: f32,
+    subrow_h: f32,
+    icon_slot: f32,
+    icon_box: f32,
+    browser_name_size: f32,
+    profile_name_size: f32,
+}
+
+const DENSITY_COMPACT: RowDensity = RowDensity {
+    browser_h: 44.0,
+    subrow_h: 36.0,
+    icon_slot: 28.0,
+    icon_box: 24.0,
+    browser_name_size: 14.0,
+    profile_name_size: 14.0,
+};
+const DENSITY_LARGE: RowDensity = RowDensity {
+    browser_h: 80.0,
+    subrow_h: 56.0,
+    icon_slot: 44.0,
+    icon_box: 38.0,
+    browser_name_size: 18.0,
+    profile_name_size: 16.0,
+};
+
+fn density_of(density: crate::config::PickerDensity) -> RowDensity {
+    match density {
+        crate::config::PickerDensity::Compact => DENSITY_COMPACT,
+        crate::config::PickerDensity::Large => DENSITY_LARGE,
+    }
+}
+
+/// Ширина окна выбора по плотности: компактно прежние 440, крупно 560 —
+/// иначе слот 44 и зоны 290 оставляют именам ~58px («Exa…»); на 560 колонка
+/// имени на large — 532 − 290 − 64 = 178px, длинные демо-имена влезают целиком.
+/// Окно настроек ширины не меняет (440 всегда, сцена снимков настроек — `WIDTH`).
+fn picker_width(density: crate::config::PickerDensity) -> f32 {
+    match density {
+        crate::config::PickerDensity::Compact => WIDTH,
+        crate::config::PickerDensity::Large => WIDTH_LARGE,
+    }
+}
+
+const WIDTH_LARGE: f32 = 560.0;
 /// Полоса скроллбара списка: правый край подстрок не доходит до неё — моноширинная
 /// идентичность режется ellipsis по доступной ширине, а не уезжает под скроллбар.
 const SCROLLBAR_RESERVE: f32 = 14.0;
@@ -27,6 +76,9 @@ const CHEV_ZONE_W: f32 = 30.0;
 const COUNT_ZONE_W: f32 = 18.0;
 const BADGE_ZONE_W: f32 = 104.0;
 const KEY_LABEL_ZONE_W: f32 = 56.0;
+/// Зона кнопки приватного запуска — только на строках браузеров, между бейджем
+/// и подписью клавиши (подстроки зон не получают: их моно-колонка прежняя).
+const PRIVATE_ZONE_W: f32 = 28.0;
 const RIGHT_ZONES_W: f32 = SCROLLBAR_RESERVE
     + CHEV_ZONE_W
     + 2.0
@@ -36,6 +88,9 @@ const RIGHT_ZONES_W: f32 = SCROLLBAR_RESERVE
     + 8.0
     + KEY_LABEL_ZONE_W
     + 16.0;
+/// Правые зоны строки браузера: прежние + кнопка приватного 28 + новый зазор 8
+/// (зазор между бейджем и подписью клавиши разделяет зоны: 8 + 28 + 8 вместо 8).
+const BROWSER_RIGHT_ZONES_W: f32 = RIGHT_ZONES_W + PRIVATE_ZONE_W + 8.0;
 /// Потолок ширины моноширинной колонки подстроки (дальше — ellipsis в колонке).
 const MONO_MAX_W: f32 = 150.0;
 const MAX_WINDOW_H: f32 = 600.0;
@@ -71,6 +126,7 @@ const STRINGS: &[(&str, &str)] = &[
     ("Ничего не найдено", "Nothing found"),
     ("Попробуйте другой запрос.", "Try a different search."),
     ("Очистить", "Clear"),
+    ("Приватный режим", "Private mode"),
 ];
 
 /// Id поля поиска picker — по нему Ctrl+F/Ctrl+K передают фокус полю.
@@ -136,8 +192,7 @@ pub(crate) fn remember_visible(url: &str, rows: usize) -> bool {
 /// подправлены после первого прохода (см. отчёт picker-redesign-impl).
 const HEADER_H: f32 = 75.0;
 const HEADER_H_SEARCH: f32 = 88.0;
-/// Строка браузера 44 (высота `list_row` кита), подстрока профиля/контейнера 36.
-const SUBROW_H: f32 = 36.0;
+/// Высоты строк — по плотности (`RowDensity`): 44/36 компактно, 80/56 крупно.
 /// Зазор внутри группы (браузер→профиль, профиль→профиль, контейнер…).
 const LIST_GAP_INNER: f32 = 2.0;
 /// Зазор между группами браузеров.
@@ -161,9 +216,10 @@ const BOTTOM_MARGIN_H: f32 = 14.0;
 /// Пустое состояние набора (иконка + заголовок + заметка с полями).
 const EMPTY_STATE_H: f32 = 135.0;
 
-/// Высота зоны списка по первым 8 видимым выборам: строки 44/36, зазоры между
-/// строками (8 перед браузером, 2 перед подстрокой), без хвостового зазора.
-fn list_zone_height(kinds: &[crate::profiles::ChoiceKind]) -> f32 {
+/// Высота зоны списка по первым 8 видимым выборам: строки по плотности
+/// (44/36 компактно, 80/56 крупно), зазоры между строками (8 перед браузером,
+/// 2 перед подстрокой), без хвостового зазора.
+fn list_zone_height(kinds: &[crate::profiles::ChoiceKind], density: RowDensity) -> f32 {
     use crate::profiles::ChoiceKind;
     let mut h = 0.0;
     for (i, kind) in kinds.iter().take(8).enumerate() {
@@ -175,8 +231,8 @@ fn list_zone_height(kinds: &[crate::profiles::ChoiceKind]) -> f32 {
             };
         }
         h += match kind {
-            ChoiceKind::Browser => ROW_H,
-            _ => SUBROW_H,
+            ChoiceKind::Browser => density.browser_h,
+            _ => density.subrow_h,
         };
     }
     h
@@ -198,6 +254,7 @@ fn choices_height(
     remember_row: bool,
     preview: bool,
     search_visible: bool,
+    density: RowDensity,
 ) -> f32 {
     let header = if search_visible {
         HEADER_H_SEARCH
@@ -214,7 +271,7 @@ fn choices_height(
     } else {
         let kinds: Vec<crate::profiles::ChoiceKind> =
             choices.iter().take(8).map(|c| c.kind).collect();
-        list_zone_height(&kinds)
+        list_zone_height(&kinds, density)
     };
     (header + list + remember_extra + preview_extra + HINT_ZONE_H + BOTTOM_MARGIN_H)
         .clamp(200.0, MAX_WINDOW_H)
@@ -628,10 +685,13 @@ pub struct Shots {
     pub(crate) remember: bool,
     /// `--favicon`: снимок picker с выдуманной иконкой сайта у домена (только сцены).
     pub(crate) favicon: bool,
+    /// `--density large|compact`: плотность строк снимков picker (по умолчанию компактно).
+    pub(crate) density: crate::config::PickerDensity,
     /// `--scale 1.0|1.25|1.5`: масштаб текста снимков (зум egui); размер
     /// окна снимков умножен на него в `from_args` (окно создаётся при
     /// факторе 1.0, см. `accent::builder_size`), поэтому в точках макет
     /// тот же, что при 100%, а PNG крупнее пропорционально масштабу.
+    /// С плотностью компонуется: база — ширина/высоты плотности, поверх ×масштаб.
     pub(crate) scale: f32,
 }
 
@@ -644,7 +704,8 @@ impl Shots {
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
     /// [--scene list|collapsed|empty|error|settings|search] [--tab browsers|rules|program]
-    /// [--dialog editor|rule|about] [--remember] [--favicon] [--scale 1.0|1.25|1.5]`.
+    /// [--dialog editor|rule|about] [--remember] [--favicon] [--scale 1.0|1.25|1.5]
+    /// [--density large|compact]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
     /// четыре сочетания светлой/тёмной темы с обоими языками (явный `--theme`
     /// — только он, с `--theme hc` имена файлов получают суффикс `-hc-`).
@@ -718,16 +779,30 @@ impl Shots {
         // снимковое окно создаётся при факторе 1.0 (см. `accent::builder_size`).
         let remember_shot = args.iter().skip(1).any(|a| a == "--remember");
         let favicon_shot = args.iter().skip(1).any(|a| a == "--favicon");
-        let shots_list_h = choices_height(&demo_choices(), true, remember_shot, false);
+        let density_cfg = match value("--density").as_deref() {
+            Some("large") => crate::config::PickerDensity::Large,
+            _ => crate::config::PickerDensity::Compact,
+        };
+        let density = density_of(density_cfg);
+        // Ширина снимков picker — по плотности; сцена настроек остаётся 440.
+        // База (ширина плотности × высоты плотности) ниже умножается на `--scale`.
+        let width = picker_width(density_cfg);
+        let shots_list_h = choices_height(&demo_choices(), true, remember_shot, false, density);
         let base_size = match scene {
-            Scene::Empty => [WIDTH, choices_height(&[], false, false, false)],
+            Scene::Empty => [width, choices_height(&[], false, false, false, density)],
             // Демо-ссылка снимков — example.com: строка запоминания видима, Example развёрнут.
-            Scene::List => [WIDTH, shots_list_h],
+            Scene::List => [width, shots_list_h],
             Scene::Collapsed => [
-                WIDTH,
-                choices_height(&demo_choices_collapsed(), true, remember_shot, false),
+                width,
+                choices_height(
+                    &demo_choices_collapsed(),
+                    true,
+                    remember_shot,
+                    false,
+                    density,
+                ),
             ],
-            Scene::Error => [WIDTH, shots_list_h + 132.0],
+            Scene::Error => [width, shots_list_h + 132.0],
             Scene::Settings => [WIDTH, 420.0],
             // Поиск «exa» по демо-выборам: один отфильтрованный браузер + строка поиска.
             Scene::Search => {
@@ -737,8 +812,8 @@ impl Shots {
                         .into_iter()
                         .map(|i| demo[i].clone())
                         .collect();
-                let search_h = choices_height(&filtered, true, remember_shot, true);
-                [WIDTH, search_h]
+                let search_h = choices_height(&filtered, true, remember_shot, true, density);
+                [width, search_h]
             }
         };
         let size = crate::accent::builder_size(base_size, scale);
@@ -751,6 +826,7 @@ impl Shots {
             failed: Default::default(),
             remember: remember_shot,
             favicon: favicon_shot,
+            density: density_cfg,
             scale,
         })
     }
@@ -821,6 +897,8 @@ struct PickerRow<'a> {
 
 enum UiAction {
     Confirm(usize),
+    /// Кнопка приватного запуска на строке браузера: тот же путь, что Alt+цифра.
+    ConfirmPrivate(usize),
     Retry,
     ChooseOther,
     ToggleExpand(String),
@@ -988,6 +1066,7 @@ impl PickerApp {
             self.remember_visible_flag,
             self.remember && self.remember_visible_flag,
             search_visible,
+            density_of(self.config.picker_density),
         );
         if let Some((name, message)) = &self.error {
             h = (h + error_block_height(name, message)).min(720.0);
@@ -999,10 +1078,13 @@ impl PickerApp {
         // Размеры — в базовых точках (без умножения на зум): зум уже активен,
         // бэкенд умножит команду на текущие `pixels_per_point` (зум × native),
         // физический размер вырастет пропорционально зуму, а точек в окне
-        // останется ровно `window_height`. Умножение здесь дало бы квадрат
-        // масштаба (см. `accent::builder_size`).
+        // останется ровно столько, сколько в базе. Умножение здесь дало бы
+        // квадрат масштаба (см. `accent::builder_size`). Ширина — по плотности
+        // создания (440 компактно / 560 крупно); плотность в открытом picker
+        // не меняется, но каждый apply_height (поиск, ошибка, раскрытие)
+        // шлёт обе стороны заново.
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
-            WIDTH,
+            picker_width(self.config.picker_density),
             self.window_height(search_visible),
         )));
     }
@@ -1019,7 +1101,8 @@ impl PickerApp {
         let demo_list = demo_browsers();
         let remember_visible_flag = remember_visible(demo_url, demo_list.len());
         let discovered = demo_discovered();
-        let config = demo_picker_config();
+        let mut config = demo_picker_config();
+        config.picker_density = shots.density;
         let choices = crate::profiles::build_choices(
             &demo_list,
             &discovered,
@@ -1227,6 +1310,7 @@ impl PickerApp {
             }
             self.discovered = demo_discovered();
             self.config = demo_picker_config();
+            self.config.picker_density = shots.density;
             self.remember = shots.remember;
             self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
             self.choices = crate::profiles::build_choices(
@@ -1550,11 +1634,35 @@ impl PickerApp {
         });
     }
 
+    /// Глаз с диагональю («приватно») по центру прямоугольника: контур глаза,
+    /// зрачок и черта поперёк — своим painter-кодом в сетке 24 (набора eye-off нет).
+    fn paint_eye_off(ui: &egui::Ui, centre: egui::Pos2, size: f32, color: egui::Color32) {
+        let (hw, hh) = (size / 2.0, size * 0.31);
+        let mut pts: Vec<egui::Pos2> = Vec::with_capacity(25);
+        for i in 0..=24 {
+            let a = i as f32 / 24.0 * std::f32::consts::TAU;
+            pts.push(egui::pos2(centre.x + a.cos() * hw, centre.y + a.sin() * hh));
+        }
+        let stroke = egui::Stroke::new(1.5, color);
+        ui.painter().add(egui::Shape::line_segment(
+            [
+                egui::pos2(centre.x - hw * 1.15, centre.y - hh * 1.45),
+                egui::pos2(centre.x + hw * 1.15, centre.y + hh * 1.45),
+            ],
+            egui::Stroke::new(1.6, color),
+        ));
+        pts.push(pts[0]);
+        ui.painter().add(egui::Shape::line(pts, stroke));
+        ui.painter().circle_filled(centre, size * 0.13, color);
+    }
+
     /// Правый кластер строки аналитическими зонами от правого края: шеврон 30,
     /// счётчик 18, бейдж 104, подпись клавиши с цифрой 56 (с зазорами 2/6/8 и
     /// резервом скроллбара снаружи) — слоты занимают свои места всегда, пустые
-    /// тоже, поэтому цифра и моно стоят на одних x в каждой строке.
-    /// Возвращает правый край моно-колонки и клик шеврона.
+    /// тоже, поэтому цифра и моно стоят на одних x в каждой строке. На строках
+    /// браузеров (`show_private`) между бейджем и подписью клавиши — зона 28
+    /// кнопки приватного запуска; подстроки её не получают (моно-колонка прежняя).
+    /// Возвращает правый край моно-колонки, клик шеврона и клик приватной кнопки.
     #[allow(clippy::too_many_arguments)]
     fn right_cluster(
         ui: &mut egui::Ui,
@@ -1565,7 +1673,9 @@ impl PickerApp {
         count: Option<usize>,
         badge: Option<(&str, Tone)>,
         chevron: Option<bool>,
-    ) -> (f32, bool) {
+        show_private: bool,
+        row_idx: usize,
+    ) -> (f32, bool, bool) {
         let right = row_rect.right() - SCROLLBAR_RESERVE;
         let chev_rect = Rect::from_min_size(
             egui::pos2(right - CHEV_ZONE_W, row_rect.top()),
@@ -1579,8 +1689,20 @@ impl PickerApp {
             egui::pos2(count_rect.left() - 6.0 - BADGE_ZONE_W, row_rect.top()),
             Vec2::new(BADGE_ZONE_W, row_rect.height()),
         );
+        // Кнопка приватного (только браузер): зазор 8 + зона 28 + зазор 8 между
+        // бейджем и подписью клавиши; без неё подпись стоит на прежней x.
+        let private_rect = show_private.then(|| {
+            Rect::from_min_size(
+                egui::pos2(badge_rect.left() - 8.0 - PRIVATE_ZONE_W, row_rect.top()),
+                Vec2::new(PRIVATE_ZONE_W, row_rect.height()),
+            )
+        });
+        let digit_left = match &private_rect {
+            Some(r) => r.left() - 8.0 - KEY_LABEL_ZONE_W,
+            None => badge_rect.left() - 8.0 - KEY_LABEL_ZONE_W,
+        };
         let digit_rect = Rect::from_min_size(
-            egui::pos2(badge_rect.left() - 8.0 - KEY_LABEL_ZONE_W, row_rect.top()),
+            egui::pos2(digit_left, row_rect.top()),
             Vec2::new(KEY_LABEL_ZONE_W, row_rect.height()),
         );
         let zone = |ui: &mut egui::Ui, rect: Rect, f: &dyn Fn(&mut egui::Ui)| {
@@ -1621,6 +1743,23 @@ impl PickerApp {
                 widgets::badge(ui, label, tone);
             }
         });
+        // Кнопка приватного запуска: хит-зона 28×28 по центру строки по вертикали;
+        // клик поглощается здесь и строку не выбирает (действие — раньше клика строки).
+        let private_clicked = if let Some(rect) = private_rect {
+            let hit = Rect::from_center_size(rect.center(), Vec2::splat(PRIVATE_ZONE_W));
+            let resp = ui.interact(
+                hit,
+                ui.make_persistent_id(("switcheroo-private-btn", row_idx)),
+                Sense::click(),
+            );
+            let color = if resp.hovered() { p.text } else { p.weak };
+            Self::paint_eye_off(ui, hit.center(), 18.0, color);
+            resp.on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(text(lang, "Приватный режим"))
+                .clicked()
+        } else {
+            false
+        };
         zone(ui, digit_rect, &|ui| {
             // Подпись клавиши: цифра моноширинная, слово перед ней приглушённое.
             if let Some(d) = digit {
@@ -1637,7 +1776,7 @@ impl PickerApp {
                 );
             }
         });
-        (digit_rect.left() - 16.0, chevron_clicked)
+        (digit_rect.left() - 16.0, chevron_clicked, private_clicked)
     }
 
     /// Значок exe по центру слота 28 в боксе 24px с сохранением пропорций:
@@ -1851,6 +1990,7 @@ impl PickerApp {
         expand_key: &str,
         digit: Option<usize>,
         profile_count: Option<usize>,
+        density: RowDensity,
     ) {
         let browser = row.browser;
         let icon = row.icon;
@@ -1861,7 +2001,7 @@ impl PickerApp {
             ui,
             ui.make_persistent_id(("switcheroo-browser-row", idx)),
             selected,
-            ROW_H,
+            density.browser_h,
             &browser.name,
         );
         if selected {
@@ -1882,13 +2022,16 @@ impl PickerApp {
             let rect = response.rect;
             let cy = rect.center().y;
             // Слот значка по центру строки: центр слота = центр rect по вертикали.
-            let slot =
-                Rect::from_center_size(egui::pos2(rect.left() + 26.0, cy), Vec2::splat(28.0));
+            // Слот от левого поля 12: центр = 12 + половина слота (26 при 28).
+            let slot = Rect::from_center_size(
+                egui::pos2(rect.left() + 12.0 + density.icon_slot / 2.0, cy),
+                Vec2::splat(density.icon_slot),
+            );
             match icon {
-                Some(tex) => Self::paint_icon_centred(ui, slot, tex, 24.0),
+                Some(tex) => Self::paint_icon_centred(ui, slot, tex, density.icon_box),
                 None => {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| {
-                        widgets::item_mark(ui, None, Icon::Window, 28.0);
+                        widgets::item_mark(ui, None, Icon::Window, density.icon_slot);
                     });
                 }
             }
@@ -1900,19 +2043,24 @@ impl PickerApp {
             if icon_resp.secondary_clicked() {
                 crate::browsers::open_browser_folder(&browser.exe, browser.exists);
             }
-            // Запущенный браузер: точка success на центре слота по вертикали.
+            // Запущенный браузер: точка success после слота, на центре строки.
             if running {
-                ui.painter()
-                    .circle_filled(egui::pos2(rect.left() + 51.5, cy), 3.5, p.success);
+                ui.painter().circle_filled(
+                    egui::pos2(rect.left() + 12.0 + density.icon_slot + 11.5, cy),
+                    3.5,
+                    p.success,
+                );
             }
-            // Имя — галереей, центр её высоты на центре строки; ширина — до правых зон.
+            // Имя — галереей, центр её высоты на центре строки; ширина — до правых зон
+            // браузера (с кнопкой приватного). Имя после слота с зазором 8.
             let name_font = if selected || running {
-                anvil_ui::semibold(14.0)
+                anvil_ui::semibold(density.browser_name_size)
             } else {
-                egui::FontId::proportional(14.0)
+                egui::FontId::proportional(density.browser_name_size)
             };
-            let name_x = rect.left() + 48.0 + if running { 14.0 } else { 0.0 };
-            let name_max = (rect.right() - RIGHT_ZONES_W - name_x).max(40.0);
+            let name_x =
+                rect.left() + 12.0 + density.icon_slot + 8.0 + if running { 14.0 } else { 0.0 };
+            let name_max = (rect.right() - BROWSER_RIGHT_ZONES_W - name_x).max(40.0);
             let fitted_name =
                 crate::settings::fit_to_width(ui, &browser.name, name_font.clone(), name_max);
             let galley = ui
@@ -1928,7 +2076,7 @@ impl PickerApp {
                 Sense::hover(),
             )
             .on_hover_text(browser.name.clone());
-            let (_, chev_clicked) = Self::right_cluster(
+            let (_, chev_clicked, private_clicked) = Self::right_cluster(
                 ui,
                 p,
                 lang,
@@ -1937,8 +2085,13 @@ impl PickerApp {
                 profile_count,
                 Self::status(browser, lang),
                 has_expand.then_some(expanded),
+                true,
+                idx,
             );
-            if chev_clicked {
+            // Приватная кнопка поглощает клик: строка не выбирается и не раскрывается.
+            if private_clicked {
+                *action = Some(UiAction::ConfirmPrivate(idx));
+            } else if chev_clicked {
                 *action = Some(UiAction::ToggleExpand(expand_key.to_string()));
             }
         });
@@ -1967,12 +2120,13 @@ impl PickerApp {
         dot: Option<egui::Color32>,
         digit: Option<usize>,
         container_count: Option<usize>,
+        density: RowDensity,
     ) {
         let response = widgets::list_row(
             ui,
             ui.make_persistent_id(("switcheroo-profile-row", idx)),
             selected,
-            SUBROW_H,
+            density.subrow_h,
             name,
         );
         if selected {
@@ -1989,15 +2143,18 @@ impl PickerApp {
         let response = response.on_hover_cursor(CursorIcon::PointingHand);
         ui.scope_builder(egui::UiBuilder::new().max_rect(response.rect), |ui| {
             ui.horizontal(|ui| {
-                // Слот-бокс 28px у каждой подстроки (колонка браузера + indent:
-                // профиль +PROFILE_SHIFT, контейнер ещё +36): бокс raised/card —
-                // аватар 24px внутри со скруглением, инициал имени без фото, точка
+                // Слот-бокс по плотности у каждой подстроки (колонка браузера + indent:
+                // профиль +PROFILE_SHIFT, контейнер ещё слот+8): бокс raised/card —
+                // аватар внутри со скруглением, инициал имени без фото, точка
                 // контейнера по центру бокса; имя всегда с одной x.
                 // Слот-бокс по центру строки (центр слота = центр rect по вертикали).
                 let cy = response.rect.center().y;
                 let slot = Rect::from_center_size(
-                    egui::pos2(response.rect.left() + 12.0 + indent + 14.0, cy),
-                    Vec2::splat(28.0),
+                    egui::pos2(
+                        response.rect.left() + 12.0 + indent + density.icon_slot / 2.0,
+                        cy,
+                    ),
+                    Vec2::splat(density.icon_slot),
                 );
                 {
                     let fill = if selected { p.card } else { p.raised };
@@ -2016,13 +2173,16 @@ impl PickerApp {
                             egui::Color32::WHITE,
                         );
                     } else if let Some(color) = dot {
-                        ui.painter().circle_filled(slot.center(), 5.5, color);
+                        let r = if density.icon_slot > 28.0 { 7.0 } else { 5.5 };
+                        ui.painter().circle_filled(slot.center(), r, color);
                     } else if let Some(initial) =
                         name.chars().next().map(|c| c.to_uppercase().to_string())
                     {
-                        let galley =
-                            ui.painter()
-                                .layout_no_wrap(initial, anvil_ui::semibold(11.0), p.weak);
+                        let galley = ui.painter().layout_no_wrap(
+                            initial,
+                            anvil_ui::semibold(density.profile_name_size - 3.0),
+                            p.weak,
+                        );
                         ui.painter()
                             .galley(slot.center() - galley.size() / 2.0, galley, p.weak);
                     }
@@ -2031,7 +2191,7 @@ impl PickerApp {
                 // Ширины имени и моно по фиксированным правым зонам: моно — в колонке
                 // не шире MONO_MAX_W с фиксированным правым краем (у цифры), имя — что осталось.
                 let row_w = response.rect.width();
-                let name_x = 12.0 + indent + 28.0 + 8.0;
+                let name_x = 12.0 + indent + density.icon_slot + 8.0;
                 let mono_font = egui::FontId::monospace(12.5);
                 let mono_full_w = if mono_right.is_empty() {
                     0.0
@@ -2043,9 +2203,9 @@ impl PickerApp {
                 };
                 let mut mono_w = mono_full_w.min(MONO_MAX_W);
                 let name_font = if selected {
-                    anvil_ui::semibold(14.0)
+                    anvil_ui::semibold(density.profile_name_size)
                 } else {
-                    egui::FontId::proportional(14.0)
+                    egui::FontId::proportional(density.profile_name_size)
                 };
                 let name_wanted_w = ui
                     .painter()
@@ -2053,7 +2213,9 @@ impl PickerApp {
                     .size()
                     .x;
                 let avail_for_name_and_mono = row_w - name_x - RIGHT_ZONES_W;
-                if name_wanted_w + mono_w > avail_for_name_and_mono {
+                // Зазор 16 между именем и моно — часть занятой ширины: без него
+                // на крупной плотности имя впритык налезает на моно (снимок search).
+                if name_wanted_w + mono_w + 16.0 > avail_for_name_and_mono {
                     mono_w = (avail_for_name_and_mono - name_wanted_w.min(90.0) - 16.0).max(0.0);
                 }
                 if mono_w < 20.0 {
@@ -2079,7 +2241,7 @@ impl PickerApp {
                 )
                 .on_hover_text(name.to_string());
                 let badge = default_badge.then_some((text(lang, "Основной"), Tone::Accent));
-                let (mono_right_x, chev_clicked) = Self::right_cluster(
+                let (mono_right_x, chev_clicked, _) = Self::right_cluster(
                     ui,
                     p,
                     lang,
@@ -2088,6 +2250,8 @@ impl PickerApp {
                     container_count,
                     badge,
                     has_expand.then_some(expanded),
+                    false,
+                    idx,
                 );
                 if chev_clicked {
                     *action = Some(UiAction::ToggleExpand(expand_key.to_string()));
@@ -2276,6 +2440,7 @@ impl eframe::App for PickerApp {
                         text(lang, "Установите браузер и запустите Switcheroo снова."),
                     );
                 } else {
+                    let density = density_of(self.config.picker_density);
                     let filtered = self.filtered();
                     // Резерв под зоны под списком — те же константы, что в формуле
                     // высоты: иначе вьюпорт области прокрутки оставляет мёртвый
@@ -2299,7 +2464,7 @@ impl eframe::App for PickerApp {
                             .take(8)
                             .map(|&i| self.choices[i].kind)
                             .collect();
-                        list_zone_height(&kinds)
+                        list_zone_height(&kinds, density)
                     };
                     // Пол 0, а не 60: при окне меньше формулы вьюпорт сжимается до
                     // нуля и режется по rect, а не залезает в футер (половинка строки
@@ -2333,7 +2498,7 @@ impl eframe::App for PickerApp {
                                 );
                             }
                             // Рельсы групп: вертикали по центрам слотов профилей
-                            // (12 + сдвиг + 14) и контейнеров (ещё +36) — от строки
+                            // (12 + сдвиг + полслота) и контейнеров (ещё слот+8) — от строки
                             // родителя к центру последнего ребёнка; подложки строк
                             // рисуются поверх, рельса видна в зазорах и за прозрачными
                             // строками, как в макете.
@@ -2353,13 +2518,14 @@ impl eframe::App for PickerApp {
                                     }
                                     tops.push(y);
                                     y += if c.kind == CK::Browser {
-                                        ROW_H
+                                        density.browser_h
                                     } else {
-                                        SUBROW_H
+                                        density.subrow_h
                                     };
                                 }
-                                let rail_x = list_left + 12.0 + PROFILE_SHIFT + 14.0;
-                                let rail_x_cont = rail_x + 36.0;
+                                let rail_x =
+                                    list_left + 12.0 + PROFILE_SHIFT + density.icon_slot / 2.0;
+                                let rail_x_cont = rail_x + density.icon_slot + 8.0;
                                 for (pi, &fi) in filtered.iter().enumerate() {
                                     let c = &self.choices[fi];
                                     let norm = crate::browsers::normalize_exe(
@@ -2380,8 +2546,8 @@ impl eframe::App for PickerApp {
                                         ui.painter().vline(
                                             rail_x,
                                             egui::Rangef::new(
-                                                tops[pi] + ROW_H,
-                                                last + SUBROW_H / 2.0,
+                                                tops[pi] + density.browser_h,
+                                                last + density.subrow_h / 2.0,
                                             ),
                                             egui::Stroke::new(1.0, p.border_strong),
                                         );
@@ -2403,8 +2569,8 @@ impl eframe::App for PickerApp {
                                         ui.painter().vline(
                                             rail_x_cont,
                                             egui::Rangef::new(
-                                                tops[pi] + SUBROW_H,
-                                                last + SUBROW_H / 2.0,
+                                                tops[pi] + density.subrow_h,
+                                                last + density.subrow_h / 2.0,
                                             ),
                                             egui::Stroke::new(1.0, p.border_strong),
                                         );
@@ -2492,6 +2658,7 @@ impl eframe::App for PickerApp {
                                             &norm,
                                             digit,
                                             profile_count,
+                                            density,
                                         );
                                     }
                                     crate::profiles::ChoiceKind::Profile => {
@@ -2561,6 +2728,7 @@ impl eframe::App for PickerApp {
                                             None,
                                             digit,
                                             (cont_count > 0).then_some(cont_count),
+                                            density,
                                         );
                                     }
                                     crate::profiles::ChoiceKind::Container => {
@@ -2583,7 +2751,7 @@ impl eframe::App for PickerApp {
                                             lang,
                                             self.pending_scroll,
                                             &mut action,
-                                            PROFILE_SHIFT + 36.0,
+                                            PROFILE_SHIFT + density.icon_slot + 8.0,
                                             &cname,
                                             "",
                                             false,
@@ -2594,6 +2762,7 @@ impl eframe::App for PickerApp {
                                             dot,
                                             digit,
                                             None,
+                                            density,
                                         );
                                     }
                                 }
@@ -2751,6 +2920,7 @@ impl eframe::App for PickerApp {
         }
         match action {
             Some(UiAction::Confirm(idx)) => self.confirm(&ctx, idx),
+            Some(UiAction::ConfirmPrivate(idx)) => self.confirm_with(&ctx, idx, true),
             Some(UiAction::Retry) => self.confirm(&ctx, self.selected),
             Some(UiAction::ToggleExpand(key)) => {
                 // Развёрнутость — только сессия показа (решение владельца 10.12.2026):
@@ -2853,24 +3023,30 @@ pub fn run_picker_with_preselect(
         Some(entry) => crate::mru::reorder_for_mru(&built_choices, &browsers, entry),
         None => (built_choices, None),
     };
-    let initial_height = choices_height(&initial_choices, remember_row, false, false);
+    let width = picker_width(config.picker_density);
+    let initial_height = choices_height(
+        &initial_choices,
+        remember_row,
+        false,
+        false,
+        density_of(config.picker_density),
+    );
     // Окно у курсора на его мониторе (решение владельца 11.12.2026); курсор
     // недоступен — прежний центр экрана.
-    let position = crate::cursor_placement::picker_position(WIDTH, initial_height);
+    let position = crate::cursor_placement::picker_position(width, initial_height);
     // Стартовый размер и границы — базовые точки × зум из настроек: окно
     // создаётся при факторе 1.0, зум ставится в конструкторе приложения
     // (см. `accent::builder_size`); после зума в окне те же точки, что при
-    // 100%, только пиксели крупнее (дефект D-A аудита HC/масштаба).
+    // 100%, только пиксели крупнее (дефект D-A аудита HC/масштаба). База —
+    // ширина по плотности (440/560) × высота плотности; курсорная позиция
+    // тоже в базовых точках (ширина плотности, не константа WIDTH).
     let zoom = crate::accent::zoom_factor(config.font_scale_pct());
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo")
-            .with_inner_size(crate::accent::builder_size(
-                [WIDTH, initial_height],
-                zoom,
-            ))
-            .with_min_inner_size(crate::accent::builder_size([WIDTH, 180.0], zoom))
-            .with_max_inner_size(crate::accent::builder_size([WIDTH, 720.0], zoom))
+            .with_inner_size(crate::accent::builder_size([width, initial_height], zoom))
+            .with_min_inner_size(crate::accent::builder_size([width, 180.0], zoom))
+            .with_max_inner_size(crate::accent::builder_size([width, 720.0], zoom))
             .with_resizable(true),
         centered: position.is_none(),
         persist_window: false,
@@ -3012,36 +3188,78 @@ mod tests {
         assert_eq!(HEADER_H_SEARCH - HEADER_H, 13.0);
         // 3 браузера, список 44*3 + 2*8 = 148: без запоминания 75+148+50+14 = 287.
         assert_eq!(
-            choices_height(&browsers_only(3), false, false, false),
+            choices_height(&browsers_only(3), false, false, false, DENSITY_COMPACT),
             296.0
         );
-        assert_eq!(choices_height(&browsers_only(3), true, false, false), 350.0);
-        assert_eq!(choices_height(&browsers_only(3), true, true, false), 374.0);
-        // 4 браузера свёрнуты (цель плана §5 ≈372 при шапке 67; замер шапки 87).
-        assert_eq!(choices_height(&browsers_only(4), true, false, false), 402.0);
-        assert_eq!(choices_height(&browsers_only(4), true, true, false), 426.0);
-        // 6 свёрнутых браузеров (сцена-фиксация дефекта): список 6*44 + 5*8 = 304.
-        assert_eq!(choices_height(&browsers_only(6), true, false, false), 506.0);
-        assert_eq!(choices_height(&browsers_only(6), true, true, false), 530.0);
         assert_eq!(
-            choices_height(&browsers_only(6), false, false, false),
+            choices_height(&browsers_only(3), true, false, false, DENSITY_COMPACT),
+            350.0
+        );
+        assert_eq!(
+            choices_height(&browsers_only(3), true, true, false, DENSITY_COMPACT),
+            374.0
+        );
+        // 4 браузера свёрнуты (цель плана §5 ≈372 при шапке 67; замер шапки 87).
+        assert_eq!(
+            choices_height(&browsers_only(4), true, false, false, DENSITY_COMPACT),
+            402.0
+        );
+        assert_eq!(
+            choices_height(&browsers_only(4), true, true, false, DENSITY_COMPACT),
+            426.0
+        );
+        // 6 свёрнутых браузеров (сцена-фиксация дефекта): список 6*44 + 5*8 = 304.
+        assert_eq!(
+            choices_height(&browsers_only(6), true, false, false, DENSITY_COMPACT),
+            506.0
+        );
+        assert_eq!(
+            choices_height(&browsers_only(6), true, true, false, DENSITY_COMPACT),
+            530.0
+        );
+        assert_eq!(
+            choices_height(&browsers_only(6), false, false, false, DENSITY_COMPACT),
             452.0
         );
         // Зоны правого кластера: подпись клавиши с цифрой — шире только вширь.
         assert_eq!(KEY_LABEL_ZONE_W, 56.0);
         assert_eq!(RIGHT_ZONES_W, 254.0);
-        assert_eq!(choices_height(&[], true, false, false), 224.0);
+        // Строка браузера: + кнопка приватного 28 + новый зазор 8.
+        assert_eq!(PRIVATE_ZONE_W, 28.0);
+        assert_eq!(BROWSER_RIGHT_ZONES_W, 290.0);
+        assert_eq!(
+            choices_height(&[], true, false, false, DENSITY_COMPACT),
+            224.0
+        );
         // Поиск: шапка 88 вместо 75 (+13 к базе; поле в слоте подписи).
-        assert_eq!(choices_height(&browsers_only(3), true, false, true), 363.0);
-        assert_eq!(choices_height(&browsers_only(3), true, true, true), 387.0);
-        assert_eq!(choices_height(&browsers_only(3), false, false, true), 309.0);
+        assert_eq!(
+            choices_height(&browsers_only(3), true, false, true, DENSITY_COMPACT),
+            363.0
+        );
+        assert_eq!(
+            choices_height(&browsers_only(3), true, true, true, DENSITY_COMPACT),
+            387.0
+        );
+        assert_eq!(
+            choices_height(&browsers_only(3), false, false, true, DENSITY_COMPACT),
+            309.0
+        );
         // Пустой отфильтрованный список: шапка поиска + empty-state + зоны футера.
-        assert_eq!(choices_height(&[], true, false, true), 350.0);
-        assert_eq!(choices_height(&[], true, true, true), 374.0);
-        assert_eq!(choices_height(&[], false, false, true), 296.0);
+        assert_eq!(
+            choices_height(&[], true, false, true, DENSITY_COMPACT),
+            350.0
+        );
+        assert_eq!(
+            choices_height(&[], true, true, true, DENSITY_COMPACT),
+            374.0
+        );
+        assert_eq!(
+            choices_height(&[], false, false, true, DENSITY_COMPACT),
+            296.0
+        );
         // Ошибка запуска поверх поиска: блок ошибки добавляется к той же базе.
         assert_eq!(
-            choices_height(&browsers_only(3), true, false, true)
+            choices_height(&browsers_only(3), true, false, true, DENSITY_COMPACT)
                 + error_block_height("Example Browser", "The system cannot find x"),
             363.0 + 132.0
         );
@@ -3077,12 +3295,27 @@ mod tests {
             choice(1, ChoiceKind::Browser),
             choice(2, ChoiceKind::Browser),
         ];
-        // Список: 44+36+36+44+44 + зазоры 2+2+8+8 = 224; окно 75+224+50+14 (+41)(+20)(поиск +13).
-        assert_eq!(choices_height(&expanded, false, false, false), 372.0);
-        assert_eq!(choices_height(&expanded, true, false, false), 426.0);
-        assert_eq!(choices_height(&expanded, true, true, false), 450.0);
-        assert_eq!(choices_height(&expanded, false, false, true), 385.0);
-        assert_eq!(choices_height(&expanded, true, false, true), 439.0);
+        // Список: 44+36+36+44+44 + зазоры 2+2+8+8 = 224; окно 75+224+59+14 (+54)(+24)(поиск +13).
+        assert_eq!(
+            choices_height(&expanded, false, false, false, DENSITY_COMPACT),
+            372.0
+        );
+        assert_eq!(
+            choices_height(&expanded, true, false, false, DENSITY_COMPACT),
+            426.0
+        );
+        assert_eq!(
+            choices_height(&expanded, true, true, false, DENSITY_COMPACT),
+            450.0
+        );
+        assert_eq!(
+            choices_height(&expanded, false, false, true, DENSITY_COMPACT),
+            385.0
+        );
+        assert_eq!(
+            choices_height(&expanded, true, false, true, DENSITY_COMPACT),
+            439.0
+        );
         // Цифры видимого порядка — плоский список с раскрытыми профилями:
         // второй браузер после двух профилей — позиция 4 (цифра 5, не 2).
         assert_eq!(visible_digit(0), Some(1));
@@ -3090,6 +3323,100 @@ mod tests {
         assert_eq!(visible_digit(4), Some(5));
         assert_eq!(visible_digit(8), Some(9));
         assert_eq!(visible_digit(9), None);
+    }
+
+    #[test]
+    fn large_density_heights_and_adders() {
+        // Метрики крупной плотности: браузер 80, подстрока 56, слот 44, имена 18/16.
+        assert_eq!(DENSITY_LARGE.browser_h, 80.0);
+        assert_eq!(DENSITY_LARGE.subrow_h, 56.0);
+        assert_eq!(DENSITY_LARGE.icon_slot, 44.0);
+        assert_eq!(DENSITY_LARGE.browser_name_size, 18.0);
+        assert_eq!(DENSITY_LARGE.profile_name_size, 16.0);
+        assert_eq!(
+            density_of(crate::config::PickerDensity::Large),
+            DENSITY_LARGE
+        );
+        assert_eq!(
+            density_of(crate::config::PickerDensity::Compact),
+            DENSITY_COMPACT
+        );
+        // Ширина окна по плотности; колонка имени браузера на large:
+        // (560 − поля 28) − зоны браузера 290 − слот с отступами (12+44+8) = 178px.
+        assert_eq!(picker_width(crate::config::PickerDensity::Compact), 440.0);
+        assert_eq!(picker_width(crate::config::PickerDensity::Large), 560.0);
+        let large_name_budget = (picker_width(crate::config::PickerDensity::Large) - 28.0)
+            - BROWSER_RIGHT_ZONES_W
+            - (12.0 + DENSITY_LARGE.icon_slot + 8.0);
+        assert_eq!(large_name_budget, 178.0);
+        let compact_name_budget = (picker_width(crate::config::PickerDensity::Compact) - 28.0)
+            - BROWSER_RIGHT_ZONES_W
+            - (12.0 + DENSITY_COMPACT.icon_slot + 8.0);
+        assert_eq!(compact_name_budget, 74.0);
+        let browsers_only = |n: usize| {
+            (0..n)
+                .map(|i| crate::profiles::Choice {
+                    browser: i,
+                    kind: crate::profiles::ChoiceKind::Browser,
+                    profile: None,
+                    container: None,
+                    explicit: false,
+                })
+                .collect::<Vec<_>>()
+        };
+        // 3 браузера крупно: список 80*3 + 2*8 = 256; окно 75+256+59+14 = 404,
+        // с запоминанием +54 = 458, с предпросмотром +24 = 482 (зоны even-polish).
+        assert_eq!(
+            choices_height(&browsers_only(3), false, false, false, DENSITY_LARGE),
+            404.0
+        );
+        assert_eq!(
+            choices_height(&browsers_only(3), true, false, false, DENSITY_LARGE),
+            458.0
+        );
+        assert_eq!(
+            choices_height(&browsers_only(3), true, true, false, DENSITY_LARGE),
+            482.0
+        );
+        // Поиск (+13) и ошибка запуска (+132 и высота блока по длине) — те же прибавки.
+        assert_eq!(
+            choices_height(&browsers_only(3), true, false, true, DENSITY_LARGE),
+            471.0
+        );
+        assert_eq!(
+            choices_height(&browsers_only(3), true, false, true, DENSITY_LARGE)
+                + error_block_height("Example Browser", "The system cannot find x"),
+            471.0 + 132.0
+        );
+        // Развёрнуто крупно: 80+56+56+80+80 + зазоры 2+2+8+8 = 372; окно 75+372+59+14 = 520.
+        use crate::profiles::ChoiceKind;
+        let choice = |browser, kind| crate::profiles::Choice {
+            browser,
+            kind,
+            profile: None,
+            container: None,
+            explicit: false,
+        };
+        let expanded = vec![
+            choice(0, ChoiceKind::Browser),
+            choice(0, ChoiceKind::Profile),
+            choice(0, ChoiceKind::Profile),
+            choice(1, ChoiceKind::Browser),
+            choice(2, ChoiceKind::Browser),
+        ];
+        assert_eq!(
+            choices_height(&expanded, false, false, false, DENSITY_LARGE),
+            520.0
+        );
+        assert_eq!(
+            choices_height(&expanded, false, false, true, DENSITY_LARGE),
+            533.0
+        );
+        // Пустой показ от плотности не зависит.
+        assert_eq!(
+            choices_height(&[], true, false, false, DENSITY_LARGE),
+            224.0
+        );
     }
 
     #[test]
@@ -3324,12 +3651,43 @@ mod tests {
         .map(|s| s.to_string())
         .collect();
         let shots = Shots::from_args(&args).unwrap();
-        let base_h = choices_height(&demo_choices_collapsed(), true, false, false);
+        let base_h = choices_height(
+            &demo_choices_collapsed(),
+            true,
+            false,
+            false,
+            DENSITY_COMPACT,
+        );
         assert_eq!(shots.scale, 1.5);
         assert_eq!(
             shots.size,
             crate::accent::builder_size([WIDTH, base_h], 1.5)
         );
         assert_eq!(shots.size[0], WIDTH * 1.5);
+        // Плотность × масштаб в одной сцене: база — ширина/высоты large, поверх ×1.5.
+        let args: Vec<String> = [
+            "switcheroo",
+            "--screenshot",
+            "out.png",
+            "--scene",
+            "collapsed",
+            "--density",
+            "large",
+            "--scale",
+            "1.5",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let shots = Shots::from_args(&args).unwrap();
+        let base_h_large =
+            choices_height(&demo_choices_collapsed(), true, false, false, DENSITY_LARGE);
+        assert_eq!(shots.density, crate::config::PickerDensity::Large);
+        assert_eq!(shots.scale, 1.5);
+        assert_eq!(
+            shots.size,
+            crate::accent::builder_size([WIDTH_LARGE, base_h_large], 1.5)
+        );
+        assert_eq!(shots.size[0], WIDTH_LARGE * 1.5);
     }
 }
