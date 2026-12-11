@@ -741,6 +741,11 @@ struct PickerApp {
     /// Текст поиска по видимым выборам; поле видно при `search_active` или непустом тексте.
     search_query: String,
     search_active: bool,
+    /// MRU по хосту: состояние для отметки успешного запуска и порядка;
+    /// снимки держат пустое (детерминированы, файл не читается и не пишется).
+    mru: crate::mru::MruState,
+    /// Порядок/предвыбор MRU активны на текущий адрес (нет предвыбора правила).
+    mru_active: bool,
 }
 
 /// Одна строка списка выбора: браузер и его извлечённый значок (если есть).
@@ -757,6 +762,7 @@ enum UiAction {
 }
 
 impl PickerApp {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         cc: &eframe::CreationContext<'_>,
         url: String,
@@ -765,21 +771,44 @@ impl PickerApp {
         selected: usize,
         discovered: std::collections::HashMap<String, crate::profiles::Discovered>,
         preselect: Option<crate::profiles::Choice>,
+        mru: crate::mru::MruState,
     ) -> PickerApp {
         let lang = config.language.to_kit();
         crate::accent::install_with_appearance(&cc.egui_ctx, config.theme, config.font_scale_pct());
         anvil_ui::lang::set_language(&cc.egui_ctx, lang);
         let remember_visible_flag = remember_visible(&url, browsers.len());
-        let (expanded_browsers, expanded_profiles) =
+        // MRU по хосту ссылки: предвыбор правила («Показать выбор») сильнее и
+        // порядок не трогает; без него недавний выбор разворачивает свою
+        // группу, уходит первым и выбирается сам (см. mru.rs).
+        let mru_entry = if preselect.is_none() {
+            mru.entry_for_host(&crate::rules::host_of(&url)).cloned()
+        } else {
+            None
+        };
+        let mru_active = mru_entry.is_some();
+        let (mut expanded_browsers, mut expanded_profiles) =
             preselect_expansions(&browsers, preselect.as_ref());
-        let choices = crate::profiles::build_choices(
+        if let Some(synth) = mru_entry
+            .as_ref()
+            .and_then(|entry| crate::mru::synthetic_choice(entry, &browsers))
+        {
+            let (extra_browsers, extra_profiles) = preselect_expansions(&browsers, Some(&synth));
+            expanded_browsers.extend(extra_browsers);
+            expanded_profiles.extend(extra_profiles);
+        }
+        let built = crate::profiles::build_choices(
             &browsers,
             &discovered,
             &config,
             &expanded_browsers,
             &expanded_profiles,
         );
+        let (choices, mru_selected) = match &mru_entry {
+            Some(entry) => crate::mru::reorder_for_mru(&built, &browsers, entry),
+            None => (built, None),
+        };
         // Предвыбор правила — точный выбор; недоступен — строка его браузера.
+        // Без правила — выбор MRU; нет и его — строка `selected` вызывающего.
         let selected = preselect
             .as_ref()
             .and_then(|want| {
@@ -790,6 +819,7 @@ impl PickerApp {
                         && c.container == want.container
                 })
             })
+            .or(mru_selected)
             .unwrap_or_else(|| {
                 choices
                     .iter()
@@ -825,6 +855,8 @@ impl PickerApp {
             pinned: false,
             search_query: String::new(),
             search_active: false,
+            mru,
+            mru_active,
         }
     }
 
@@ -836,6 +868,18 @@ impl PickerApp {
             &self.expanded_browsers,
             &self.expanded_profiles,
         );
+        // Перестройка по развёрнутости не должна терять порядок MRU:
+        // группа недавнего браузера снова первая (выбор не трогаем —
+        // прежняя числовая позиция клампится ниже, как у остальных).
+        if self.mru_active
+            && let Some(entry) = self
+                .mru
+                .entry_for_host(&crate::rules::host_of(&self.url))
+                .cloned()
+        {
+            let (reordered, _) = crate::mru::reorder_for_mru(&self.choices, &self.browsers, &entry);
+            self.choices = reordered;
+        }
         if self.selected >= self.choices.len() {
             self.selected = self.choices.len().saturating_sub(1);
         }
@@ -954,6 +998,8 @@ impl PickerApp {
             pinned: false,
             search_query: String::new(),
             search_active: false,
+            mru: crate::mru::MruState::default(),
+            mru_active: false,
         }
     }
 
@@ -997,6 +1043,16 @@ impl PickerApp {
             &current_env(),
         ) {
             Ok(_child) => {
+                // MRU: успешный запуск — недавний выбор хоста, по любому пути
+                // сюда (клик/Enter/цифра/Alt+цифра/повтор; приватный запуск
+                // отмечает тот же базовый выбор). Снимки сюда не доходят,
+                // но флаг страхует: демо-окно реальный файл не трогает.
+                if self.shots.is_none() {
+                    self.mru.mark(&self.url, &norm, &choice);
+                    if let Err(err) = self.mru.save() {
+                        eprintln!("switcheroo: could not save recent choice: {err}");
+                    }
+                }
                 // Запоминаем только после успешного запуска; ошибка сохранения
                 // не отменяет уже открытый браузер — только журнал в stderr.
                 if self.remember && self.remember_visible_flag {
@@ -2045,6 +2101,32 @@ impl PickerApp {
                     .position(|c| c.browser == bi && c.kind == crate::profiles::ChoiceKind::Browser)
             })
             .unwrap_or(0);
+        // MRU нового адреса — как при открытии: правило сильнее, без него
+        // недавний выбор этого хоста разворачивается, уходит первым и
+        // выбирается сам.
+        if preselect_browser.is_some() {
+            self.mru_active = false;
+        } else {
+            let entry = self
+                .mru
+                .entry_for_host(&crate::rules::host_of(&self.url))
+                .cloned();
+            self.mru_active = entry.is_some();
+            if let Some(entry) = entry {
+                if let Some(synth) = crate::mru::synthetic_choice(&entry, &self.browsers) {
+                    let (extra_browsers, extra_profiles) =
+                        preselect_expansions(&self.browsers, Some(&synth));
+                    self.expanded_browsers.extend(extra_browsers);
+                    self.expanded_profiles.extend(extra_profiles);
+                }
+                self.rebuild_choices();
+                let (_, selected) =
+                    crate::mru::reorder_for_mru(&self.choices, &self.browsers, &entry);
+                if let Some(selected) = selected {
+                    self.selected = selected;
+                }
+            }
+        }
         self.apply_height(ctx, false);
         false
     }
@@ -2663,29 +2745,55 @@ pub fn run_picker_with_preselect(
             (norm, disc)
         })
         .collect();
-    let (expanded_browsers, expanded_profiles) =
+    // MRU хоста ссылки считается до первого кадра — тем же путём, что в
+    // PickerApp::new: развёрнутость и порядок влияют на начальную высоту.
+    let mru_state = crate::mru::MruState::load();
+    let mru_entry = if preselect.is_none() {
+        mru_state
+            .entry_for_host(&crate::rules::host_of(&url))
+            .cloned()
+    } else {
+        None
+    };
+    let (mut expanded_browsers, mut expanded_profiles) =
         preselect_expansions(&browsers, preselect.as_ref());
-    let initial_choices = crate::profiles::build_choices(
+    if let Some(synth) = mru_entry
+        .as_ref()
+        .and_then(|entry| crate::mru::synthetic_choice(entry, &browsers))
+    {
+        let (extra_browsers, extra_profiles) = preselect_expansions(&browsers, Some(&synth));
+        expanded_browsers.extend(extra_browsers);
+        expanded_profiles.extend(extra_profiles);
+    }
+    let built_choices = crate::profiles::build_choices(
         &browsers,
         &discovered,
         &config,
         &expanded_browsers,
         &expanded_profiles,
     );
+    let (initial_choices, _) = match &mru_entry {
+        Some(entry) => crate::mru::reorder_for_mru(&built_choices, &browsers, entry),
+        None => (built_choices, None),
+    };
+    let initial_height = choices_height(&initial_choices, remember_row, false, false);
+    // Окно у курсора на его мониторе (решение владельца 11.12.2026); курсор
+    // недоступен — прежний центр экрана.
+    let position = crate::cursor_placement::picker_position(WIDTH, initial_height);
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo")
-            .with_inner_size([
-                WIDTH,
-                choices_height(&initial_choices, remember_row, false, false),
-            ])
+            .with_inner_size([WIDTH, initial_height])
             .with_min_inner_size([WIDTH, 180.0])
             .with_max_inner_size([WIDTH, 720.0])
             .with_resizable(true),
-        centered: true,
+        centered: position.is_none(),
         persist_window: false,
         ..Default::default()
     };
+    if let Some(position) = position {
+        options.viewport = options.viewport.with_position(position);
+    }
     if let Some(icon) = window_icon_data() {
         options.viewport = options.viewport.with_icon(icon);
     }
@@ -2694,7 +2802,7 @@ pub fn run_picker_with_preselect(
         options,
         Box::new(move |cc| {
             Ok(Box::new(PickerApp::new(
-                cc, url, browsers, config, selected, discovered, preselect,
+                cc, url, browsers, config, selected, discovered, preselect, mru_state,
             )))
         }),
     ) {

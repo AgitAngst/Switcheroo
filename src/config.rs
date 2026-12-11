@@ -325,7 +325,8 @@ pub fn reset_settings_file(active_path: &Path) -> Result<Settings, String> {
 }
 
 /// Атомарная запись байтов: временный файл рядом, затем rename поверх.
-fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+/// Общая с MRU-состоянием (`mru.rs`): тот же приём записи рядом с файлом.
+pub(crate) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
