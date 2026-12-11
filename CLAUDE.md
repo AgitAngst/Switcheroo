@@ -29,7 +29,9 @@
 - По ходу работы — только затронутые крейты (`cargo check -p switcheroo`, `cargo test -p switcheroo`),
   `-j 4`: параллельные сборки Rust валят `rustc` по памяти.
 - Перед сдачей один раз: `python E:/dev_personal/tools/checks.py all` (fmt без `--all`, clippy
-  `-D warnings`, тесты, clippy под Linux через cargo-zigbuild — если есть код под Linux).
+  `-D warnings`, тесты, clippy под Linux через cargo-zigbuild — если есть код под Linux). Шаг zig
+  ищет `zig.exe` в PATH: если он упал с «cannot find zig», добавить каталог scoop-версии
+  (`C:\Users\<user>\scoop\apps\zig\current\...`) в PATH и повторить прогон.
 - Результат — по коду выхода; вывод в файл, в разговор хвост и счётчики. В отчёте различать
   «зелёное на ПК» и «CI зелёный».
 
