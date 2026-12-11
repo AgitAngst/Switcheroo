@@ -3031,16 +3031,18 @@ pub fn run_picker_with_preselect(
         false,
         density_of(config.picker_density),
     );
+    let zoom = crate::accent::zoom_factor(config.font_scale_pct());
     // Окно у курсора на его мониторе (решение владельца 11.12.2026); курсор
-    // недоступен — прежний центр экрана.
-    let position = crate::cursor_placement::picker_position(width, initial_height);
+    // недоступен — прежний центр экрана. Позиция считается по выросшему
+    // размеру (база по плотности × zoom, как `builder_size` ниже): окно
+    // создаётся при факторе 1.0 и вырастает на зум, а зум окно не двигает —
+    // кламп по базе при 125/150% у края уводил окно за рабочую область (J1).
+    let position = crate::cursor_placement::picker_position(width, initial_height, zoom);
     // Стартовый размер и границы — базовые точки × зум из настроек: окно
     // создаётся при факторе 1.0, зум ставится в конструкторе приложения
     // (см. `accent::builder_size`); после зума в окне те же точки, что при
     // 100%, только пиксели крупнее (дефект D-A аудита HC/масштаба). База —
-    // ширина по плотности (440/560) × высота плотности; курсорная позиция
-    // тоже в базовых точках (ширина плотности, не константа WIDTH).
-    let zoom = crate::accent::zoom_factor(config.font_scale_pct());
+    // ширина по плотности (440/560) × высота плотности.
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Switcheroo")
