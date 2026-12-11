@@ -1,6 +1,6 @@
 [package]
 name = "switcheroo"
-version = "0.3.15"
+version = "0.3.16"
 edition = "2024"
 description = "Browser chooser for Windows: pick which browser opens a link"
 publish = false
