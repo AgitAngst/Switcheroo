@@ -3588,7 +3588,7 @@ dependencies = [
 
 [[package]]
 name = "switcheroo"
-version = "0.3.18"
+version = "0.3.19"
 dependencies = [
  "anvil-ui",
  "anvil-update",
