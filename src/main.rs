@@ -33,6 +33,7 @@ mod rules;
 mod running;
 mod settings;
 mod single_instance;
+mod switcheroo_ui;
 mod updates;
 
 use std::env;
