@@ -34,6 +34,36 @@ pub(crate) struct AvatarCache {
 }
 
 impl AvatarCache {
+    /// Снимки `--screenshot`: синтетическая текстура аватара в кэш по ключу
+    /// профиля (демо-данные; реальный путь файла не читается).
+    pub(crate) fn seed_synthetic(
+        &mut self,
+        ctx: &egui::Context,
+        exe: &str,
+        profile_id: &str,
+        rgba: [u8; 4],
+    ) {
+        let key = format!("{}|{}", normalize_exe(exe), profile_id);
+        let dark = [rgba[0] / 2, rgba[1] / 2, rgba[2] / 2, 255];
+        let pixels: Vec<egui::Color32> = (0..32 * 32)
+            .map(|i| {
+                let (x, y) = (i % 32, i / 32);
+                let c = if x < 2 || y < 2 || x >= 30 || y >= 30 {
+                    dark
+                } else {
+                    rgba
+                };
+                egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
+            })
+            .collect();
+        let tex = ctx.load_texture(
+            format!("profile-avatar-seed-{key}"),
+            egui::ColorImage::new([32, 32], pixels),
+            egui::TextureOptions::default(),
+        );
+        self.map.insert(key, Some(tex));
+    }
+
     pub(crate) fn texture_for_profile(
         &mut self,
         ctx: &egui::Context,
