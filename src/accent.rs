@@ -211,8 +211,28 @@ pub(crate) fn appearance_plan(
 ) -> AppearancePlan {
     AppearancePlan {
         override_hc: theme == crate::config::ThemeCfg::HighContrastSystem,
-        zoom: f32::from(font_scale_pct) / 100.0,
+        zoom: zoom_factor(font_scale_pct),
     }
+}
+
+/// Масштаб текста (100/125/150%) в фактор зума egui.
+pub(crate) fn zoom_factor(font_scale_pct: u8) -> f32 {
+    f32::from(font_scale_pct) / 100.0
+}
+
+/// Размер для `ViewportBuilder` при старте окна: базовые точки, умноженные
+/// на зум. Окно создаётся до того, как `install_with_appearance` поставит
+/// зум (конструктор приложения работает после создания окна, а
+/// `set_zoom_factor` применяется лишь со следующего кадра), поэтому бэкенд
+/// умножает размер конструктора на старый фактор 1.0 — физический размер
+/// выходит базовый × зум × native, и после включения зума в окне остаётся
+/// ровно столько точек, сколько в базе (тот же макет, крупнее пиксели).
+/// Рантайм-команда `ViewportCommand::InnerSize` шлётся уже при активном
+/// зуме: бэкенд умножает её на текущие `pixels_per_point` (= зум × native),
+/// поэтому там базовые точки идут без умножения — физический размер всё
+/// равно пропорционален зуму. Умножать там на зум было бы квадратом.
+pub(crate) fn builder_size(base: [f32; 2], zoom: f32) -> [f32; 2] {
+    [base[0] * zoom, base[1] * zoom]
 }
 
 /// Полная установка окна: MAGENTA-акцент, тема из настроек (HC — override
@@ -385,5 +405,26 @@ mod tests {
         assert_eq!(appearance_plan(ThemeCfg::Dark, 125).zoom, 1.25);
         assert_eq!(appearance_plan(ThemeCfg::Light, 150).zoom, 1.5);
         assert_eq!(appearance_plan(ThemeCfg::HighContrastSystem, 150).zoom, 1.5);
+    }
+
+    #[test]
+    fn zoom_factor_maps_offered_percents() {
+        assert_eq!(zoom_factor(100), 1.0);
+        assert_eq!(zoom_factor(125), 1.25);
+        assert_eq!(zoom_factor(150), 1.5);
+    }
+
+    /// Стартовые размеры окон умножаются на зум (окно создаётся при факторе
+    /// 1.0, см. `builder_size`): picker 440×h и настройки 440×420 вместе с
+    /// границами высоты остаются 440pt/базовой высоты в точках после зума.
+    #[test]
+    fn builder_size_scales_base_points_by_zoom() {
+        assert_eq!(builder_size([440.0, 420.0], 1.0), [440.0, 420.0]);
+        assert_eq!(builder_size([440.0, 420.0], 1.25), [550.0, 525.0]);
+        assert_eq!(builder_size([440.0, 420.0], 1.5), [660.0, 630.0]);
+        // Границы высоты настроек и picker — тот же множитель.
+        assert_eq!(builder_size([440.0, 300.0], 1.5), [660.0, 450.0]);
+        assert_eq!(builder_size([440.0, 720.0], 1.5), [660.0, 1080.0]);
+        assert_eq!(builder_size([440.0, 180.0], 1.25), [550.0, 225.0]);
     }
 }
