@@ -52,6 +52,19 @@ fn density_of(density: crate::config::PickerDensity) -> RowDensity {
         crate::config::PickerDensity::Large => DENSITY_LARGE,
     }
 }
+
+/// Ширина окна выбора по плотности: компактно прежние 440, крупно 560 —
+/// иначе слот 44 и зоны 290 оставляют именам ~58px («Exa…»); на 560 колонка
+/// имени на large — 532 − 290 − 64 = 178px, длинные демо-имена влезают целиком.
+/// Окно настроек ширины не меняет (440 всегда, сцена снимков настроек — `WIDTH`).
+fn picker_width(density: crate::config::PickerDensity) -> f32 {
+    match density {
+        crate::config::PickerDensity::Compact => WIDTH,
+        crate::config::PickerDensity::Large => WIDTH_LARGE,
+    }
+}
+
+const WIDTH_LARGE: f32 = 560.0;
 /// Полоса скроллбара списка: правый край подстрок не доходит до неё — моноширинная
 /// идентичность режется ellipsis по доступной ширине, а не уезжает под скроллбар.
 const SCROLLBAR_RESERVE: f32 = 14.0;
@@ -727,13 +740,15 @@ impl Shots {
             _ => crate::config::PickerDensity::Compact,
         };
         let density = density_of(density_cfg);
+        // Ширина снимков picker — по плотности; сцена настроек остаётся 440.
+        let width = picker_width(density_cfg);
         let shots_list_h = choices_height(&demo_choices(), true, remember_shot, false, density);
         let size = match scene {
-            Scene::Empty => [WIDTH, choices_height(&[], false, false, false, density)],
+            Scene::Empty => [width, choices_height(&[], false, false, false, density)],
             // Демо-ссылка снимков — example.com: строка запоминания видима, Example развёрнут.
-            Scene::List => [WIDTH, shots_list_h],
+            Scene::List => [width, shots_list_h],
             Scene::Collapsed => [
-                WIDTH,
+                width,
                 choices_height(
                     &demo_choices_collapsed(),
                     true,
@@ -742,7 +757,7 @@ impl Shots {
                     density,
                 ),
             ],
-            Scene::Error => [WIDTH, shots_list_h + 132.0],
+            Scene::Error => [width, shots_list_h + 132.0],
             Scene::Settings => [WIDTH, 420.0],
             // Поиск «exa» по демо-выборам: один отфильтрованный браузер + строка поиска.
             Scene::Search => {
@@ -753,7 +768,7 @@ impl Shots {
                         .map(|i| demo[i].clone())
                         .collect();
                 let search_h = choices_height(&filtered, true, remember_shot, true, density);
-                [WIDTH, search_h]
+                [width, search_h]
             }
         };
         Some(Shots {
@@ -992,8 +1007,11 @@ impl PickerApp {
     }
 
     fn apply_height(&self, ctx: &egui::Context, search_visible: bool) {
+        // Ширина — та же, что при создании (440 компактно / 560 крупно): плотность
+        // в открытом picker не меняется (настройка — в окне настроек), но каждый
+        // apply_height (поиск, ошибка, раскрытие) шлёт обе стороны заново.
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
-            WIDTH,
+            picker_width(self.config.picker_density),
             self.window_height(search_visible),
         )));
     }
@@ -3240,6 +3258,18 @@ mod tests {
             density_of(crate::config::PickerDensity::Compact),
             DENSITY_COMPACT
         );
+        // Ширина окна по плотности; колонка имени браузера на large:
+        // (560 − поля 28) − зоны браузера 290 − слот с отступами (12+44+8) = 178px.
+        assert_eq!(picker_width(crate::config::PickerDensity::Compact), 440.0);
+        assert_eq!(picker_width(crate::config::PickerDensity::Large), 560.0);
+        let large_name_budget = (picker_width(crate::config::PickerDensity::Large) - 28.0)
+            - BROWSER_RIGHT_ZONES_W
+            - (12.0 + DENSITY_LARGE.icon_slot + 8.0);
+        assert_eq!(large_name_budget, 178.0);
+        let compact_name_budget = (picker_width(crate::config::PickerDensity::Compact) - 28.0)
+            - BROWSER_RIGHT_ZONES_W
+            - (12.0 + DENSITY_COMPACT.icon_slot + 8.0);
+        assert_eq!(compact_name_budget, 74.0);
         let browsers_only = |n: usize| {
             (0..n)
                 .map(|i| crate::profiles::Choice {
