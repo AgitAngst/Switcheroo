@@ -2495,6 +2495,14 @@ impl SettingsApp {
                     ui.add_space(24.0);
                 }
                 ui.add_space(8.0);
+                // Точная подсказка у имени и id: ext+container: без расширения
+                // не открывается (тот же текст RU/EN, что в picker). Полные
+                // имя/id — первыми строками подсказок; видимая вёрстка строки
+                // (статус второй строкой, моно-id) не меняется.
+                let container_hint = text(
+                    lang,
+                    "Для открытия ссылки в контейнере нужно расширение «Open external links in a container» — оно обрабатывает ext+container:; без него Firefox такой адрес не откроет.",
+                );
                 let text_w = row_text_width(ui, RAIL_PROFILE_W);
                 let cont_status = if is_default {
                     Some((text(lang, "Основной"), Tone::Accent))
@@ -2512,7 +2520,7 @@ impl SettingsApp {
                         let name_text =
                             fit_to_width(ui, &cont.name, FontId::proportional(14.0), text_w);
                         ui.label(RichText::new(name_text).size(14.0).color(name_color))
-                            .on_hover_text(cont.name.clone());
+                            .on_hover_text(format!("{}\n{container_hint}", cont.name));
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
@@ -2525,7 +2533,7 @@ impl SettingsApp {
                                 (text_w - used).max(20.0),
                             );
                             widgets::mono(ui, &mono_text, path_color)
-                                .on_hover_text(cont.id.clone());
+                                .on_hover_text(format!("{}\n{container_hint}", cont.id));
                         });
                     },
                 );
@@ -4155,6 +4163,25 @@ mod tests {
                 "нет перевода для «{key}»"
             );
         }
+    }
+
+    #[test]
+    fn container_extension_hint_matches_picker_in_both_languages() {
+        // Подсказка строки контейнера настроек — тот же текст, что в picker
+        // (по имени строки): RU-ключ и EN-перевод совпадают дословно.
+        const HINT: &str = "Для открытия ссылки в контейнере нужно расширение «Open external links in a container» — оно обрабатывает ext+container:; без него Firefox такой адрес не откроет.";
+        assert_eq!(text(Lang::Ru, HINT), HINT);
+        assert_eq!(
+            text(Lang::En, HINT),
+            crate::picker::text(Lang::En, HINT),
+            "EN-подсказка настроек разошлась с picker"
+        );
+        assert_eq!(
+            crate::picker::text(Lang::Ru, HINT),
+            HINT,
+            "picker не знает RU-ключ подсказки контейнера"
+        );
+        assert!(text(Lang::En, HINT).contains("Open external links in a container"));
     }
 
     #[test]
