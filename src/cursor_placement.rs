@@ -12,12 +12,14 @@
 //! выросший размер (`window × zoom`); при зуме 1.0 расчёт прежний побайтно.
 //!
 //! Режимы положения окна выбора (`PickerPosition`): у курсора — этот файл
-//! как раньше; по центру экрана — центр рабочей области монитора курсора
-//! (`place_centered`); последнее положение — фактическая внешняя позиция
-//! хранится в физических px виртуального экрана (не зависит от DPI/зума
-//! между запусками), восстанавливается прижатием выросшего прямоугольника
-//! в рабочую область сохранённого монитора (`restore_physical`); монитор
-//! отключён или сохранения нет — центр монитора курсора.
+//! как раньше; по центру экрана — центр внешнего окна в рабочей области
+//! монитора курсора (`place_centered`: выросший внутренний прямоугольник
+//! плюс нативная рамка монитора по его DPI); последнее положение —
+//! фактическая внешняя позиция хранится в физических px виртуального
+//! экрана (не зависит от DPI/зума между запусками), восстанавливается
+//! прижатием внешнего прямоугольника целиком в рабочую область
+//! сохранённого монитора (`restore_physical`); монитор отключён или
+//! сохранения нет — тот же центр внешнего окна у курсора.
 
 /// Рабочая область монитора в логических пикселях: левый верхний угол и размер.
 /// Под не-Windows её строит только нативный запрос (там его нет) — чистый
@@ -94,19 +96,40 @@ fn center_axis(work_min: f32, work_size: f32, window_size: f32) -> f32 {
     work_min + (work_size - window_size) / 2.0
 }
 
-/// Центр окна в рабочей области `work`: выросший прямоугольник
-/// (`window × zoom`, как при создании) ставится по центру области; окно
-/// больше области по оси — её начало. Неположительный/не-конечный размер
-/// окна — начало области (размер всегда из констант picker, это только страховка).
-pub fn place_centered(work: WorkArea, window: (f32, f32), zoom: f32) -> (f32, f32) {
+fn sanitized_frame(frame: (f32, f32)) -> (f32, f32) {
+    let axis = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+    (axis(frame.0), axis(frame.1))
+}
+
+/// Внешний размер окна при создании: выросший внутренний прямоугольник
+/// (`window × zoom`) плюс полная нативная рамка `frame` в тех же точках
+/// создания окна (горизонталь/вертикаль суммарно; см. `frame_logical_for_dpi`).
+fn outer_size(window: (f32, f32), zoom: f32, frame: (f32, f32)) -> (f32, f32) {
+    let frame = sanitized_frame(frame);
+    (window.0 * zoom + frame.0, window.1 * zoom + frame.1)
+}
+
+/// Центр внешнего окна в рабочей области `work`: внешний прямоугольник
+/// (выросший внутренний `window × zoom` + нативная рамка `frame` целевого
+/// монитора, точки создания окна) ставится по центру области; окно шире
+/// области по оси — её начало. Позиция в точках создания — внешний левый
+/// верхний угол, поэтому центрируется именно внешний прямоугольник:
+/// без рамки центр уезжал на пол-рамки (live-замер +7/+18 логических px
+/// при 125%). Неположительный/не-конечный размер окна — начало области
+/// (размер всегда из констант picker, это только страховка).
+pub fn place_centered(
+    work: WorkArea,
+    window: (f32, f32),
+    zoom: f32,
+    frame: (f32, f32),
+) -> (f32, f32) {
     if !window.0.is_finite() || !window.1.is_finite() || window.0 <= 0.0 || window.1 <= 0.0 {
         return (work.x, work.y);
     }
-    let zoom = sanitized_zoom(zoom);
-    let grown = (window.0 * zoom, window.1 * zoom);
+    let outer = outer_size(window, sanitized_zoom(zoom), frame);
     (
-        center_axis(work.x, work.w, grown.0),
-        center_axis(work.y, work.h, grown.1),
+        center_axis(work.x, work.w, outer.0),
+        center_axis(work.y, work.h, outer.1),
     )
 }
 
@@ -121,6 +144,10 @@ pub struct PhysicalWorkArea {
     pub right: i32,
     pub bottom: i32,
     pub scale: f32,
+    /// Полная нативная рамка окна этого монитора в точках создания окна
+    /// (физические px метрик / `scale`): внешний размер = внутренний
+    /// выросший + эта рамка; кламп восстановления считает внешний.
+    pub frame: (f32, f32),
 }
 
 impl PhysicalWorkArea {
@@ -152,11 +179,12 @@ impl PhysicalWorkArea {
 
 /// Восстановление последнего положения: `saved` — физические px, `monitors` —
 /// рабочие области физических px. Монитор выбирается по точке окна, иначе —
-/// по пересечению прямоугольника окна; нет ни того ни другого (монитор
-/// отключён) — `None`. Выбранный монитор переводится в логику создания окна
-/// делением на его native scale, выросший прямоугольник (`window × zoom`)
-/// прижимается в его рабочую область — смена монитора/DPI/зума/плотности
-/// между сохранениями не уводит окно за край.
+/// по пересечению внешнего прямоугольника окна; нет ни того ни другого
+/// (монитор отключён) — `None`. Выбранный монитор переводится в логику
+/// создания окна делением на его native scale, внешний прямоугольник
+/// (выросший внутренний `window × zoom` + его рамка) прижимается целиком
+/// в рабочую область — смена монитора/DPI/зума/плотности между сохранениями
+/// не уводит окно за край.
 pub fn restore_physical(
     saved: [i32; 2],
     monitors: &[PhysicalWorkArea],
@@ -167,14 +195,14 @@ pub fn restore_physical(
         return None;
     }
     let zoom = sanitized_zoom(zoom);
-    let grown = (window.0 * zoom, window.1 * zoom);
     let monitor = monitors
         .iter()
         .find(|m| m.contains_point(saved))
         .or_else(|| {
             monitors.iter().find(|m| {
                 let s = m.sanitized_scale();
-                m.intersects(saved, (grown.0 * s, grown.1 * s))
+                let outer = outer_size(window, zoom, m.frame);
+                m.intersects(saved, (outer.0 * s, outer.1 * s))
             })
         })?;
     let scale = monitor.sanitized_scale();
@@ -184,26 +212,29 @@ pub fn restore_physical(
         w: (monitor.right - monitor.left) as f32 / scale,
         h: (monitor.bottom - monitor.top) as f32 / scale,
     };
+    let outer = outer_size(window, zoom, monitor.frame);
     let saved_logical = (saved[0] as f32 / scale, saved[1] as f32 / scale);
     Some((
-        clamp_axis(saved_logical.0, work.x, work.w, grown.0),
-        clamp_axis(saved_logical.1, work.y, work.h, grown.1),
+        clamp_axis(saved_logical.0, work.x, work.w, outer.0),
+        clamp_axis(saved_logical.1, work.y, work.h, outer.1),
     ))
 }
 
 /// Итог режима «Последнее положение»: сохранённое, восстановленное на живом
-/// мониторе, иначе центр монитора курсора (`cursor_work`); центры нет —
-/// `None` (окно создаётся по центру экрана средствами бэкенда).
+/// мониторе, иначе центр внешнего окна в рабочей области монитора курсора
+/// (`cursor_work` + его рамка `cursor_frame`, тот же принцип, что режим
+/// «По центру экрана»); курсора нет — `None` (окно по центру средствами бэкенда).
 pub fn resolve_saved_or_center(
     saved: Option<[i32; 2]>,
     monitors: &[PhysicalWorkArea],
     cursor_work: Option<WorkArea>,
+    cursor_frame: (f32, f32),
     window: (f32, f32),
     zoom: f32,
 ) -> Option<(f32, f32)> {
     saved
         .and_then(|s| restore_physical(s, monitors, window, zoom))
-        .or_else(|| cursor_work.map(|work| place_centered(work, window, zoom)))
+        .or_else(|| cursor_work.map(|work| place_centered(work, window, zoom, cursor_frame)))
 }
 
 /// Внешняя позиция окна (логические точки egui) в физические px виртуального
@@ -225,11 +256,41 @@ pub fn outer_to_physical(min: (f32, f32), pixels_per_point: f32) -> Option<[i32;
     Some([to_px(min.0), to_px(min.1)])
 }
 
-/// Курсор и рабочая область его монитора: точка — логические пиксели egui.
+/// Курсор, рабочая область его монитора и полная нативная рамка окна этого
+/// монитора — все в точках создания окна (логических px).
+type CursorWork = ((f32, f32), WorkArea, (f32, f32));
+
+/// Полная нативная рамка окна для монитора с заданным DPI в точках создания
+/// окна: `GetSystemMetricsForDpi` даёт физические px метрик при этом DPI,
+/// деление на native scale переводит их в точки создания. Горизонталь —
+/// обе стороны `SM_CXSIZEFRAME + SM_CXPADDEDBORDER`; вертикаль — верх
+/// (`SM_CYCAPTION + SM_CYSIZEFRAME + SM_CXPADDEDBORDER`) плюс низ
+/// (`SM_CYSIZEFRAME + SM_CXPADDEDBORDER`). Никаких подобранных констант:
+/// метрики спрашиваются у системы под DPI целевого монитора.
+#[cfg(windows)]
+fn frame_logical_for_dpi(dpi: u32, scale: f32) -> (f32, f32) {
+    use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYCAPTION, SM_CYSIZEFRAME,
+    };
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let metric = |index: i32| unsafe { GetSystemMetricsForDpi(index, dpi) }.max(0) as f32;
+    let side_x = metric(SM_CXSIZEFRAME) + metric(SM_CXPADDEDBORDER);
+    let side_y = metric(SM_CYSIZEFRAME) + metric(SM_CXPADDEDBORDER);
+    let frame_physical = (2.0 * side_x, metric(SM_CYCAPTION) + side_y + side_y);
+    (frame_physical.0 / scale, frame_physical.1 / scale)
+}
+
+/// Курсор, рабочая область его монитора (точка — логические пиксели egui)
+/// и полная нативная рамка окна этого монитора в тех же точках.
 /// `None` — позиция недоступна (не Windows или сбой Win32), вызывающий
 /// показывает окно по центру, как раньше.
 #[cfg(windows)]
-fn cursor_and_workarea() -> Option<((f32, f32), WorkArea)> {
+fn cursor_and_workarea() -> Option<CursorWork> {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -267,6 +328,7 @@ fn cursor_and_workarea() -> Option<((f32, f32), WorkArea)> {
                     1.0
                 };
                 let work = info.rcWork;
+                let frame = frame_logical_for_dpi(if dpi_x > 0 { dpi_x } else { 96 }, scale);
                 Some((
                     (point.x as f32 / scale, point.y as f32 / scale),
                     WorkArea {
@@ -275,6 +337,7 @@ fn cursor_and_workarea() -> Option<((f32, f32), WorkArea)> {
                         w: (work.right - work.left) as f32 / scale,
                         h: (work.bottom - work.top) as f32 / scale,
                     },
+                    frame,
                 ))
             }
         };
@@ -285,7 +348,7 @@ fn cursor_and_workarea() -> Option<((f32, f32), WorkArea)> {
 
 /// Курсор вне Windows не спрашиваем: всегда `None` (окно по центру).
 #[cfg(not(windows))]
-fn cursor_and_workarea() -> Option<((f32, f32), WorkArea)> {
+fn cursor_and_workarea() -> Option<CursorWork> {
     None
 }
 
@@ -293,17 +356,18 @@ fn cursor_and_workarea() -> Option<((f32, f32), WorkArea)> {
 /// курсора, логические px точек создания окна (см. модуль).
 /// `None` — курсор недоступен: окно по центру (прежнее поведение).
 pub fn picker_position(window_w: f32, window_h: f32, zoom: f32) -> Option<[f32; 2]> {
-    let (cursor, work) = cursor_and_workarea()?;
+    let (cursor, work, _frame) = cursor_and_workarea()?;
     let (x, y) = place_near_cursor(cursor, work, (window_w, window_h), CURSOR_OFFSET, zoom);
     Some([x, y])
 }
 
-/// Центр рабочей области монитора у курсора в точках создания окна
-/// (размер — база по плотности × `zoom`, как везде в этом модуле).
+/// Центр внешнего окна в рабочей области монитора у курсора в точках
+/// создания окна (внутренний размер — база по плотности × `zoom`, рамка —
+/// нативная рамка этого монитора, как везде в этом модуле).
 /// `None` — курсор недоступен: окно по центру средствами бэкенда.
 pub fn centered_picker_position(window_w: f32, window_h: f32, zoom: f32) -> Option<[f32; 2]> {
-    let (_, work) = cursor_and_workarea()?;
-    let (x, y) = place_centered(work, (window_w, window_h), zoom);
+    let (_, work, frame) = cursor_and_workarea()?;
+    let (x, y) = place_centered(work, (window_w, window_h), zoom, frame);
     Some([x, y])
 }
 
@@ -317,9 +381,18 @@ pub fn last_picker_position(
     zoom: f32,
 ) -> Option<[f32; 2]> {
     let monitors = physical_workareas();
-    let cursor_work = cursor_and_workarea().map(|(_, work)| work);
-    resolve_saved_or_center(saved, &monitors, cursor_work, (window_w, window_h), zoom)
-        .map(|(x, y)| [x, y])
+    let cursor = cursor_and_workarea();
+    let cursor_work = cursor.as_ref().map(|(_, work, _)| *work);
+    let cursor_frame = cursor.map(|(_, _, frame)| frame).unwrap_or((0.0, 0.0));
+    resolve_saved_or_center(
+        saved,
+        &monitors,
+        cursor_work,
+        cursor_frame,
+        (window_w, window_h),
+        zoom,
+    )
+    .map(|(x, y)| [x, y])
 }
 
 /// Все мониторы: рабочие области в физических px и native scale каждого.
@@ -364,6 +437,7 @@ fn physical_workareas() -> Vec<PhysicalWorkArea> {
                 right: work.right,
                 bottom: work.bottom,
                 scale,
+                frame: frame_logical_for_dpi(if dpi_x > 0 { dpi_x } else { 96 }, scale),
             });
             1
         }
@@ -573,25 +647,40 @@ mod tests {
     }
 
     fn physical(left: i32, top: i32, right: i32, bottom: i32, scale: f32) -> PhysicalWorkArea {
+        physical_f(left, top, right, bottom, scale, (0.0, 0.0))
+    }
+
+    fn physical_f(
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        scale: f32,
+        frame: (f32, f32),
+    ) -> PhysicalWorkArea {
         PhysicalWorkArea {
             left,
             top,
             right,
             bottom,
             scale,
+            frame,
         }
     }
 
+    /// Пример нативной рамки монитора 125% в точках создания (≈14×38).
+    const FRAME: (f32, f32) = (14.0, 37.0);
+
     #[test]
     fn centered_places_grown_window_in_work_area_centre() {
-        // 1920×1040, окно 440×376: центр (740, 332) при ×1.0.
-        let pos = place_centered(WORK, WIN, 1.0);
+        // Без рамки (чистая арифметика): 1920×1040, окно 440×376 — центр (740, 332) при ×1.0.
+        let pos = place_centered(WORK, WIN, 1.0, (0.0, 0.0));
         assert_eq!(pos, (740.0, 332.0));
         // ×1.5 выросшее 660×564: центр (630, 238).
-        let pos = place_centered(WORK, WIN, 1.5);
+        let pos = place_centered(WORK, WIN, 1.5, (0.0, 0.0));
         assert_eq!(pos, (630.0, 238.0));
         // Крупная плотность: ширина 560 при ×1.0 — центр (680, 332).
-        let pos = place_centered(WORK, (560.0, 376.0), 1.0);
+        let pos = place_centered(WORK, (560.0, 376.0), 1.0, (0.0, 0.0));
         assert_eq!(pos, (680.0, 332.0));
         // Отрицательный монитор: та же арифметика от его начала.
         let left = WorkArea {
@@ -600,7 +689,7 @@ mod tests {
             w: 1920.0,
             h: 1040.0,
         };
-        let pos = place_centered(left, WIN, 1.0);
+        let pos = place_centered(left, WIN, 1.0, (0.0, 0.0));
         assert_eq!(pos, (-1180.0, -748.0));
         // Окно больше рабочей области — её начало по переполненной оси.
         let small = WorkArea {
@@ -609,7 +698,35 @@ mod tests {
             w: 300.0,
             h: 1040.0,
         };
-        assert_eq!(place_centered(small, WIN, 1.0), (100.0, 382.0));
+        assert_eq!(place_centered(small, WIN, 1.0, (0.0, 0.0)), (100.0, 382.0));
+    }
+
+    #[test]
+    fn centered_centres_outer_rect_including_native_frame() {
+        // Внешнее окно 454×413 (440×376 + рамка 14×37): центр области — по внешнему.
+        let pos = place_centered(WORK, WIN, 1.0, FRAME);
+        assert_eq!(pos, (733.0, 313.5));
+        assert_eq!(pos.0 + 454.0 / 2.0, WORK.w / 2.0);
+        assert_eq!(pos.1 + 413.0 / 2.0, WORK.h / 2.0);
+        // ×1.5: внешнее 674×601 — центр (623, 219.5).
+        let pos = place_centered(WORK, WIN, 1.5, FRAME);
+        assert_eq!(pos, (623.0, 219.5));
+        // Край: внешнее окно шире рабочей области — начало по этой оси, Y по центру внешнего.
+        let small = WorkArea {
+            x: 100.0,
+            y: 50.0,
+            w: 300.0,
+            h: 1040.0,
+        };
+        assert_eq!(place_centered(small, WIN, 1.0, FRAME), (100.0, 363.5));
+        // Отрицательный монитор с рамкой: внешний центр от его начала.
+        let left = WorkArea {
+            x: -1920.0,
+            y: -1080.0,
+            w: 1920.0,
+            h: 1040.0,
+        };
+        assert_eq!(place_centered(left, WIN, 1.0, FRAME), (-1187.0, -766.5));
     }
 
     #[test]
@@ -635,6 +752,28 @@ mod tests {
         // Точка у нижнего края рабочей области, окно выходит за него — прижато вверх.
         let pos = restore_physical([960, 1030], &monitors, WIN, 1.0).unwrap();
         assert_eq!(pos, (960.0, 664.0));
+    }
+
+    #[test]
+    fn restore_clamps_outer_rect_at_work_area_edge() {
+        // Монитор с рамкой 14×37 (scale 1): внешнее окно 454×413 целиком внутри области.
+        let monitors = [physical_f(0, 0, 1920, 1040, 1.0, FRAME)];
+        let pos = restore_physical([1900, 1000], &monitors, WIN, 1.0).unwrap();
+        assert_eq!(pos, (1466.0, 627.0));
+        assert_eq!(pos.0 + 454.0, 1920.0);
+        assert_eq!(pos.1 + 413.0, 1040.0);
+        // Ровно у края уже не двигается.
+        let pos = restore_physical([1466, 627], &monitors, WIN, 1.0).unwrap();
+        assert_eq!(pos, (1466.0, 627.0));
+        // Крупная плотность при ×1.5: внешнее (840+14)×(564+37) — край в край.
+        let pos = restore_physical([1900, 1000], &monitors, (560.0, 376.0), 1.5).unwrap();
+        assert_eq!(pos, (1066.0, 439.0));
+        assert_eq!(pos.0 + 854.0, 1920.0);
+        assert_eq!(pos.1 + 601.0, 1040.0);
+        // Левый верхний край отрицательного монитора с рамкой.
+        let monitors = [physical_f(-1920, 0, 0, 1040, 1.0, FRAME)];
+        let pos = restore_physical([-1930, -5], &monitors, WIN, 1.0).unwrap();
+        assert_eq!(pos, (-1920.0, 0.0));
     }
 
     #[test]
@@ -668,19 +807,21 @@ mod tests {
     #[test]
     fn resolve_falls_back_to_centre_without_save_or_monitor() {
         let monitors = [physical(0, 0, 1920, 1040, 1.0)];
-        // Нет сохранения — центр монитора курсора.
-        let pos = resolve_saved_or_center(None, &monitors, Some(WORK), WIN, 1.0).unwrap();
-        assert_eq!(pos, (740.0, 332.0));
-        // Монитор отключён — тоже центр курсора.
+        // Нет сохранения — центр внешнего окна монитора курсора (рамка курсора).
+        let pos = resolve_saved_or_center(None, &monitors, Some(WORK), FRAME, WIN, 1.0).unwrap();
+        assert_eq!(pos, (733.0, 313.5));
+        // Монитор отключён — тоже центр курсора с его рамкой.
         let pos =
-            resolve_saved_or_center(Some([4000, 4000]), &monitors, Some(WORK), WIN, 1.0).unwrap();
-        assert_eq!(pos, (740.0, 332.0));
+            resolve_saved_or_center(Some([4000, 4000]), &monitors, Some(WORK), FRAME, WIN, 1.0)
+                .unwrap();
+        assert_eq!(pos, (733.0, 313.5));
         // Сохранение живо — оно выигрывает у центра.
-        let pos = resolve_saved_or_center(Some([10, 20]), &monitors, Some(WORK), WIN, 1.0).unwrap();
+        let pos = resolve_saved_or_center(Some([10, 20]), &monitors, Some(WORK), FRAME, WIN, 1.0)
+            .unwrap();
         assert_eq!(pos, (10.0, 20.0));
         // Ни сохранения, ни курсора — None (центр средствами бэкенда).
         assert_eq!(
-            resolve_saved_or_center(None, &monitors, None, WIN, 1.0),
+            resolve_saved_or_center(None, &monitors, None, FRAME, WIN, 1.0),
             None
         );
     }
