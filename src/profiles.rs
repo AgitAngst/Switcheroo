@@ -663,7 +663,8 @@ pub fn profile_launch_args(family: Family, profile: &DiscoveredProfile) -> Vec<S
 /// `--incognito`, Edge — `-inprivate`, Firefox/Dev и Zen — `-private-window`,
 /// Opera — `--private`. Голый Chromium из таблицы mortenn отсутствует: его флаг
 /// тот же upstream `--incognito`, что у Chrome. Неизвестный stem и свои записи
-/// (`is_custom`) флага не дают — вызывающий запускает обычно.
+/// (`is_custom`) флага не дают — приватный запуск такого браузера блокируется
+/// гейтом [`privacy_gate`], а не запускается обычным способом молча.
 pub fn privacy_launch_arg(exe: &str, is_custom: bool) -> Option<&'static str> {
     if is_custom {
         return None;
@@ -680,8 +681,47 @@ pub fn privacy_launch_arg(exe: &str, is_custom: bool) -> Option<&'static str> {
     }
 }
 
+/// Итог проверки приватного запуска одного выбора перед любым запуском.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivacyGate {
+    /// Приватный запуск разрешён: известный флаг можно передать.
+    Allowed,
+    /// Выбор несёт контейнер: приватное окно контейнеры не поддерживает.
+    BlockedByContainer,
+    /// Для этого браузера нет достоверно известного приватного флага
+    /// (неизвестный stem, своя запись или пустой exe): приватного запуска
+    /// не обещаем и обычный вместо него не подставляем.
+    BlockedUnknownFlag,
+}
+
+/// Гейт приватного запуска: вызывающий при любом `Blocked*` сообщает
+/// ограничение и ничего не запускает — ни URL, ни MRU, ни правило; обычный
+/// запуск того же выбора остаётся отдельным явным действием вызывающего.
+/// Контейнер проверяется раньше флага: его сообщение точнее, когда применимы
+/// оба запрета. Без приватности гейт всегда пропускает выбор.
+pub fn privacy_gate(
+    choice: &Choice,
+    disc: &Discovered,
+    exe: &str,
+    is_custom: bool,
+    privacy: bool,
+) -> PrivacyGate {
+    if !privacy {
+        return PrivacyGate::Allowed;
+    }
+    if resolve_choice(choice, disc).container_name.is_some() {
+        return PrivacyGate::BlockedByContainer;
+    }
+    if privacy_launch_arg(exe, is_custom).is_none() {
+        return PrivacyGate::BlockedUnknownFlag;
+    }
+    PrivacyGate::Allowed
+}
+
 /// Как [`resolve_choice`], но при приватном запуске приватный флаг идёт после
 /// аргументов профиля и перед URL (порядок mortenn `LaunchArguments.Build`).
+/// Только часть после гейта [`privacy_gate`]: без известного флага добавляет
+/// ничего, и вызывающий полагается на гейт, а не на этот резолв.
 pub fn resolve_choice_privacy(
     choice: &Choice,
     disc: &Discovered,
@@ -694,15 +734,6 @@ pub fn resolve_choice_privacy(
         resolved.args.push(arg.to_string());
     }
     resolved
-}
-
-/// Блокирует ли приватный запуск именно этот выбор: приватность вместе с
-/// контейнером (`container_name` из резолва) — комбинацию не обещаем:
-/// `ext+container:` обрабатывает расширение в обычном окне, а приватное окно
-/// контейнеры не поддерживает. Вызывающий при `true` сообщает ограничение и
-/// ничего не запускает — ни обычную сессию, ни иной профиль/контейнер.
-pub fn privacy_blocked_by_container(choice: &Choice, disc: &Discovered, privacy: bool) -> bool {
-    privacy && resolve_choice(choice, disc).container_name.is_some()
 }
 
 /// Эффективный профиль по умолчанию: конфиг-default бьёт нативный, нативный — первый.
@@ -1371,7 +1402,8 @@ mod tests {
             privacy_launch_arg(r"C:\Users\X\AppData\Local\Opera\opera\Launcher.exe", false),
             Some("--private")
         );
-        // Неизвестные и свои записи: приватного флага нет (обычный запуск).
+        // Неизвестные и свои записи: приватного флага нет; приватный запуск
+        // их гейт блокирует (см. privacy_gate_*), флаг не додумываем.
         assert_eq!(privacy_launch_arg(r"C:\X\arc.exe", false), None);
         assert_eq!(privacy_launch_arg(r"C:\X\chrome.exe", true), None);
         assert_eq!(privacy_launch_arg("", false), None);
@@ -1394,10 +1426,102 @@ mod tests {
             ["--profile-directory=Profile 1", "--incognito"]
         );
         // Без приватности и у своих записей — только профильный аргумент.
+        // Своя запись сюда доходит только обычным запуском: приватный путь
+        // picker на ней останавливает гейт до резолва (privacy_gate_*).
         let plain = resolve_choice_privacy(&choice, &disc, r"C:\X\chrome.exe", false, false);
         assert_eq!(plain.args, ["--profile-directory=Profile 1"]);
         let custom = resolve_choice_privacy(&choice, &disc, r"C:\X\chrome.exe", true, true);
         assert_eq!(custom.args, ["--profile-directory=Profile 1"]);
+    }
+
+    #[test]
+    fn privacy_gate_allows_supported_and_plain_choices() {
+        let disc = disc_chromium();
+        let browser = Choice {
+            browser: 0,
+            kind: ChoiceKind::Browser,
+            profile: None,
+            container: None,
+            explicit: false,
+        };
+        let profile = Choice {
+            browser: 0,
+            kind: ChoiceKind::Profile,
+            profile: Some("Profile 1".to_string()),
+            container: None,
+            explicit: true,
+        };
+        // Все поддерживаемые stem из таблицы: строка браузера и профиль.
+        for exe in [
+            r"C:\X\chrome.exe",
+            r"C:\X\chromium.exe",
+            r"C:\X\brave.exe",
+            r"C:\X\vivaldi.exe",
+            r"C:\X\msedge.exe",
+            r"C:\X\firefox.exe",
+            r"C:\X\zen.exe",
+            r"C:\X\opera.exe",
+            r"C:\Users\X\AppData\Local\Opera\opera\Launcher.exe",
+        ] {
+            assert_eq!(
+                privacy_gate(&browser, &disc, exe, false, true),
+                PrivacyGate::Allowed,
+                "{exe}"
+            );
+            assert_eq!(
+                privacy_gate(&profile, &disc, exe, false, true),
+                PrivacyGate::Allowed,
+                "{exe}"
+            );
+        }
+        // Обычный запуск гейт не трогает — даже у неизвестного браузера.
+        assert_eq!(
+            privacy_gate(&browser, &disc, r"C:\X\arc.exe", false, false),
+            PrivacyGate::Allowed
+        );
+    }
+
+    #[test]
+    fn privacy_gate_blocks_unknown_and_custom_without_flag() {
+        let disc = disc_chromium();
+        let browser = Choice {
+            browser: 0,
+            kind: ChoiceKind::Browser,
+            profile: None,
+            container: None,
+            explicit: false,
+        };
+        let profile = Choice {
+            browser: 0,
+            kind: ChoiceKind::Profile,
+            profile: Some("Profile 1".to_string()),
+            container: None,
+            explicit: true,
+        };
+        for (exe, custom) in [
+            (r"C:\X\arc.exe", false),
+            (r"C:\X\waterfox.exe", false),
+            (r"C:\X\example.exe", false),
+            (r"C:\X\chrome.exe", true),
+            ("", false),
+        ] {
+            assert_eq!(
+                privacy_gate(&browser, &disc, exe, custom, true),
+                PrivacyGate::BlockedUnknownFlag,
+                "{exe} custom={custom}"
+            );
+            assert_eq!(
+                privacy_gate(&profile, &disc, exe, custom, true),
+                PrivacyGate::BlockedUnknownFlag,
+                "{exe} custom={custom}"
+            );
+            // Тот же выбор обычным путём проходит.
+            assert_eq!(
+                privacy_gate(&profile, &disc, exe, custom, false),
+                PrivacyGate::Allowed,
+                "{exe} custom={custom}"
+            );
+        }
     }
 
     #[test]
@@ -1428,16 +1552,36 @@ mod tests {
             ..profile_with_container.clone()
         };
         // Приватный запуск профиля без контейнера не блокируется.
-        assert!(!privacy_blocked_by_container(&profile_only, &disc, true));
+        assert_eq!(
+            privacy_gate(&profile_only, &disc, r"C:\X\firefox.exe", false, true),
+            PrivacyGate::Allowed
+        );
         // Контейнер (строка контейнера или профиль с контейнером по умолчанию)
         // блокирует только приватный запуск; обычный проходит как раньше.
-        assert!(privacy_blocked_by_container(
-            &profile_with_container,
-            &disc,
-            true
-        ));
-        assert!(privacy_blocked_by_container(&container, &disc, true));
-        assert!(!privacy_blocked_by_container(&container, &disc, false));
+        assert_eq!(
+            privacy_gate(
+                &profile_with_container,
+                &disc,
+                r"C:\X\firefox.exe",
+                false,
+                true
+            ),
+            PrivacyGate::BlockedByContainer
+        );
+        assert_eq!(
+            privacy_gate(&container, &disc, r"C:\X\firefox.exe", false, true),
+            PrivacyGate::BlockedByContainer
+        );
+        assert_eq!(
+            privacy_gate(&container, &disc, r"C:\X\firefox.exe", false, false),
+            PrivacyGate::Allowed
+        );
+        // Контейнер важнее флага: даже без известного флага сообщение —
+        // про контейнер, а запуск заблокирован в любом случае.
+        assert_eq!(
+            privacy_gate(&container, &disc, r"C:\X\arc.exe", false, true),
+            PrivacyGate::BlockedByContainer
+        );
     }
 
     #[test]

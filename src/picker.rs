@@ -176,6 +176,14 @@ const STRINGS: &[(&str, &str)] = &[
         "Приватный контейнер недоступен: приватное окно не поддерживает контейнеры; ссылка не открыта.",
         "Private container unavailable: a private window does not support containers; the link was not opened.",
     ),
+    (
+        "Приватно не открывается: нет известного флага приватного запуска",
+        "Cannot open privately: no known private-launch flag",
+    ),
+    (
+        "Приватный запуск недоступен: нет известного флага приватного запуска для этого браузера; ссылка не открыта. Откройте ссылку обычным выбором строки.",
+        "Private launch unavailable: there is no known private-launch flag for this browser; the link was not opened. Open the link with a normal row choice.",
+    ),
 ];
 
 /// Id поля поиска picker — по нему Ctrl+F/Ctrl+K передают фокус полю.
@@ -1035,6 +1043,11 @@ struct PickerApp {
     lang: Lang,
     /// Ошибка запуска: имя браузера и текст ошибки из ОС.
     error: Option<(String, String)>,
+    /// Показанный блок ошибки — отказ приватного гейта (контейнер или нет
+    /// известного флага): «Повторить» повторяет приватную попытку и снова
+    /// показывает отказ, а не запускает обычным способом молча. Ошибки
+    /// самого запуска флаг не ставят (прежний «Повторить»).
+    error_retry_privacy: bool,
     /// Выбор двигали клавишами: выбранную строку нужно прокрутить в экран.
     pending_scroll: bool,
     shots: Option<Shots>,
@@ -1126,6 +1139,7 @@ struct SubPaint {
     is_container: bool,
     profile_id: String,
     mask: crate::switcheroo_ui::MaskKind,
+    mask_tip: String,
 }
 
 /// Одна строка списка выбора: браузер и его извлечённый значок (если есть).
@@ -1251,6 +1265,7 @@ impl PickerApp {
             selected,
             lang,
             error: None,
+            error_retry_privacy: false,
             pending_scroll: false,
             shots: None,
             icons: crate::exe_icons::IconCache::default(),
@@ -1527,6 +1542,7 @@ impl PickerApp {
             selected: 0,
             lang: Lang::Ru,
             error: None,
+            error_retry_privacy: false,
             pending_scroll: false,
             shots: Some(shots),
             running,
@@ -1552,6 +1568,52 @@ impl PickerApp {
         }
     }
 
+    /// Своя ли запись браузера (по нормализованному exe из настроек):
+    /// приватного флага у своих записей нет ни при известном stem.
+    fn choice_is_custom(&self, norm: &str) -> bool {
+        self.config
+            .custom
+            .iter()
+            .any(|c| crate::config::custom_norm(&c.command) == norm)
+    }
+
+    /// Вид маски строки по гейту приватного запуска этого выбора: рабочая,
+    /// когда приватно открыть можно; приглушённая с подсказкой-причиной —
+    /// для контейнера и для браузера без известного флага. Клик по любой
+    /// маске уходит тем же приватным путём в гейт `confirm_with`.
+    fn privacy_mask(
+        &self,
+        choice: &crate::profiles::Choice,
+    ) -> (crate::switcheroo_ui::MaskKind, String) {
+        let Some(browser) = self.browsers.get(choice.browser) else {
+            return (crate::switcheroo_ui::MaskKind::Blocked, String::new());
+        };
+        let norm = crate::browsers::normalize_exe(&browser.exe);
+        let disc = self.discovered.get(&norm).cloned().unwrap_or_default();
+        let is_custom = self.choice_is_custom(&norm);
+        match crate::profiles::privacy_gate(choice, &disc, &browser.exe, is_custom, true) {
+            crate::profiles::PrivacyGate::Allowed => {
+                (crate::switcheroo_ui::MaskKind::Active, String::new())
+            }
+            crate::profiles::PrivacyGate::BlockedByContainer => (
+                crate::switcheroo_ui::MaskKind::Blocked,
+                text(
+                    self.lang,
+                    "Приватно в контейнере не открывается: приватное окно не поддерживает контейнеры",
+                )
+                .to_string(),
+            ),
+            crate::profiles::PrivacyGate::BlockedUnknownFlag => (
+                crate::switcheroo_ui::MaskKind::Blocked,
+                text(
+                    self.lang,
+                    "Приватно не открывается: нет известного флага приватного запуска",
+                )
+                .to_string(),
+            ),
+        }
+    }
+
     fn confirm(&mut self, ctx: &egui::Context, idx: usize) {
         self.confirm_with(ctx, idx, false);
     }
@@ -1573,11 +1635,44 @@ impl PickerApp {
         let disc = self.discovered.get(&norm).cloned().unwrap_or_default();
         // Приватность Alt+цифра: аргументы профиля и приватный флаг — оба перед ссылкой;
         // у неизвестного/`своего` браузера приватного флага нет, запуск обычный.
-        let is_custom = self
-            .config
-            .custom
-            .iter()
-            .any(|c| crate::config::custom_norm(&c.command) == norm);
+        let is_custom = self.choice_is_custom(&norm);
+        // Приватный гейт до любого запуска — единственный путь приватности
+        // (мышь по маске, Alt+цифра и Tab-активация маски все сюда сходятся):
+        // контейнер приватное окно не поддерживает, а без достоверно
+        // известного флага этого браузера приватности не обещаем. В обоих
+        // случаях ничего не запускаем — ни URL, ни MRU, ни правило; обычный
+        // запуск того же выбора остаётся явным отдельным выбором строки.
+        match crate::profiles::privacy_gate(&choice, &disc, &browser.exe, is_custom, privacy) {
+            crate::profiles::PrivacyGate::BlockedByContainer => {
+                self.error = Some((
+                    browser.name.clone(),
+                    text(
+                        self.lang,
+                        "Приватный контейнер недоступен: приватное окно не поддерживает контейнеры; ссылка не открыта.",
+                    )
+                    .to_string(),
+                ));
+                self.error_retry_privacy = true;
+                let search_visible = self.search_visible();
+                self.apply_height(ctx, search_visible);
+                return;
+            }
+            crate::profiles::PrivacyGate::BlockedUnknownFlag => {
+                self.error = Some((
+                    browser.name.clone(),
+                    text(
+                        self.lang,
+                        "Приватный запуск недоступен: нет известного флага приватного запуска для этого браузера; ссылка не открыта. Откройте ссылку обычным выбором строки.",
+                    )
+                    .to_string(),
+                ));
+                self.error_retry_privacy = true;
+                let search_visible = self.search_visible();
+                self.apply_height(ctx, search_visible);
+                return;
+            }
+            crate::profiles::PrivacyGate::Allowed => {}
+        }
         let resolved = crate::profiles::resolve_choice_privacy(
             &choice,
             &disc,
@@ -1585,23 +1680,6 @@ impl PickerApp {
             is_custom,
             privacy,
         );
-        // Приватный контейнер не обещаем: комбинацию приватного окна с
-        // контейнером обработчик ext+container: не поддерживает. Сообщаем
-        // ограничение блоком ошибки и ничего не запускаем — ни обычную
-        // сессию, ни иной профиль/контейнер вместо выбранного.
-        if crate::profiles::privacy_blocked_by_container(&choice, &disc, privacy) {
-            self.error = Some((
-                browser.name.clone(),
-                text(
-                    self.lang,
-                    "Приватный контейнер недоступен: приватное окно не поддерживает контейнеры; ссылка не открыта.",
-                )
-                .to_string(),
-            ));
-            let search_visible = self.search_visible();
-            self.apply_height(ctx, search_visible);
-            return;
-        }
         let transformed = resolved
             .container_name
             .as_ref()
@@ -1660,6 +1738,7 @@ impl PickerApp {
                 // Окно растёт под блок ошибки, а не сжимает список.
 
                 self.error = Some((browser.name.clone(), message));
+                self.error_retry_privacy = false;
                 let search_visible = self.search_visible();
                 self.apply_height(ctx, search_visible);
             }
@@ -1711,16 +1790,19 @@ impl PickerApp {
                 Scene::List | Scene::Help | Scene::HelpSmall | Scene::HelpMin => {
                     self.browsers = demo_browsers();
                     self.error = None;
+                    self.error_retry_privacy = false;
                 }
                 Scene::Collapsed => {
                     self.browsers = demo_browsers();
                     self.error = None;
+                    self.error_retry_privacy = false;
                     self.expanded_browsers.clear();
                     self.expanded_profiles.clear();
                 }
                 Scene::Empty => {
                     self.browsers = Vec::new();
                     self.error = None;
+                    self.error_retry_privacy = false;
                     self.empty_reason = Some(PickerEmptyReason::NoInstalled);
                     self.empty_settings_focused = false;
                     self.empty_needed_h = 0.0;
@@ -1729,6 +1811,7 @@ impl PickerApp {
                 Scene::EmptyHidden => {
                     self.browsers = Vec::new();
                     self.error = None;
+                    self.error_retry_privacy = false;
                     self.empty_reason = Some(PickerEmptyReason::AllHiddenOrRemoved);
                     self.empty_settings_focused = false;
                     self.empty_needed_h = 0.0;
@@ -1736,6 +1819,7 @@ impl PickerApp {
                 }
                 Scene::Error => {
                     self.browsers = demo_browsers();
+                    self.error_retry_privacy = false;
                     self.error = Some((
                         "Example Browser".to_string(),
                         "The system cannot find the file specified. (os error 2)".to_string(),
@@ -1745,14 +1829,17 @@ impl PickerApp {
                 Scene::Settings => {
                     self.browsers = demo_browsers();
                     self.error = None;
+                    self.error_retry_privacy = false;
                 }
                 Scene::Search | Scene::SearchEmpty => {
                     self.browsers = demo_browsers();
                     self.error = None;
+                    self.error_retry_privacy = false;
                 }
                 Scene::SaveError | Scene::RememberWarning => {
                     self.browsers = demo_browsers();
                     self.error = None;
+                    self.error_retry_privacy = false;
                 }
             }
             if !matches!(item.scene, Scene::Empty | Scene::EmptyHidden) {
@@ -2463,6 +2550,8 @@ impl PickerApp {
         expand_key: &str,
         digit: Option<usize>,
         profile_count: Option<(usize, crate::switcheroo_ui::CountKind)>,
+        mask: crate::switcheroo_ui::MaskKind,
+        mask_tip: &str,
         density: RowDensity,
     ) {
         let browser = row.browser;
@@ -2483,6 +2572,8 @@ impl PickerApp {
                 selected,
                 has_expand,
                 expanded,
+                mask,
+                mask_tip,
                 density,
                 grouped: true,
             },
@@ -2557,6 +2648,7 @@ impl PickerApp {
                 });
                 let avatar = profile
                     .and_then(|prof| self.avatars.texture_for_profile(ctx, &browser.exe, prof));
+                let (mask, mask_tip) = self.privacy_mask(&choice);
                 SubPaint {
                     idx,
                     indent: PROFILE_SHIFT,
@@ -2574,14 +2666,11 @@ impl PickerApp {
                     is_profile: true,
                     is_container: false,
                     profile_id: pid,
-                    // Маска профиля рабочая тем же путём, что Alt+цифра; профиль
-                    // с контейнером по умолчанию — приглушённая: приватный
-                    // контейнер не обещаем, гейт в confirm_with всё объяснит.
-                    mask: if choice.container.is_some() {
-                        crate::switcheroo_ui::MaskKind::Blocked
-                    } else {
-                        crate::switcheroo_ui::MaskKind::Active
-                    },
+                    // Маска по гейту приватного запуска этого выбора: рабочая
+                    // тем же путём, что Alt+цифра; приглушённая с причиной —
+                    // контейнер по умолчанию и браузер без флага.
+                    mask,
+                    mask_tip,
                 }
             }
             crate::profiles::ChoiceKind::Container => {
@@ -2596,6 +2685,7 @@ impl PickerApp {
                     .and_then(|c| c.color.as_deref())
                     .and_then(crate::profiles::container_color_hex)
                     .map(|(r, g, b)| egui::Color32::from_rgb(r, g, b));
+                let (mask, mask_tip) = self.privacy_mask(&choice);
                 SubPaint {
                     idx,
                     indent: PROFILE_SHIFT + density.icon_slot + 8.0,
@@ -2613,7 +2703,8 @@ impl PickerApp {
                     is_profile: false,
                     is_container: true,
                     profile_id: pid,
-                    mask: crate::switcheroo_ui::MaskKind::Blocked,
+                    mask,
+                    mask_tip,
                 }
             }
             crate::profiles::ChoiceKind::Browser => SubPaint {
@@ -2634,6 +2725,7 @@ impl PickerApp {
                 is_container: false,
                 profile_id: String::new(),
                 mask: crate::switcheroo_ui::MaskKind::Hidden,
+                mask_tip: String::new(),
             },
         }
     }
@@ -2669,6 +2761,7 @@ impl PickerApp {
             sub.digit,
             sub.container_count,
             sub.mask,
+            &sub.mask_tip,
             sub.is_container,
             density,
         );
@@ -2695,6 +2788,7 @@ impl PickerApp {
         digit: Option<usize>,
         container_count: Option<usize>,
         mask_kind: crate::switcheroo_ui::MaskKind,
+        mask_tip: &str,
         is_container: bool,
         density: RowDensity,
     ) {
@@ -2769,10 +2863,7 @@ impl PickerApp {
                 response.rect,
                 digit,
                 mask_kind,
-                text(
-                    lang,
-                    "Приватно в контейнере не открывается: приватное окно не поддерживает контейнеры",
-                ),
+                mask_tip,
                 p.card,
                 has_expand.then_some(expanded),
                 text(lang, "Контейнеры"),
@@ -2850,6 +2941,7 @@ impl PickerApp {
         self.remember = false;
         self.remember_visible_flag = remember_visible(&url, self.browsers.len());
         self.error = None;
+        self.error_retry_privacy = false;
         // Новый адрес — новый показ по смыслу: прежний успешный запуск и его
         // ошибка сохранения к нему не относятся.
         self.launched = false;
@@ -3279,6 +3371,7 @@ impl eframe::App for PickerApp {
                                         } else {
                                             None
                                         };
+                                        let (mask, mask_tip) = self.privacy_mask(choice);
                                         Self::browser_row(
                                             ui,
                                             &p,
@@ -3297,6 +3390,8 @@ impl eframe::App for PickerApp {
                                             &norm,
                                             digit,
                                             profile_count,
+                                            mask,
+                                            &mask_tip,
                                             density,
                                         );
 
@@ -3447,6 +3542,7 @@ impl eframe::App for PickerApp {
                                                 prof,
                                             )
                                         });
+                                        let (mask, mask_tip) = self.privacy_mask(choice);
                                         Self::sub_row(
                                             ui,
                                             &p,
@@ -3467,11 +3563,8 @@ impl eframe::App for PickerApp {
                                             None,
                                             digit,
                                             (cont_count > 0).then_some(cont_count),
-                                            if choice.container.is_some() {
-                                                crate::switcheroo_ui::MaskKind::Blocked
-                                            } else {
-                                                crate::switcheroo_ui::MaskKind::Active
-                                            },
+                                            mask,
+                                            &mask_tip,
                                             false,
                                             density,
                                         );
@@ -3488,6 +3581,7 @@ impl eframe::App for PickerApp {
                                             .and_then(|c| c.color.as_deref())
                                             .and_then(crate::profiles::container_color_hex)
                                             .map(|(r, g, b)| egui::Color32::from_rgb(r, g, b));
+                                        let (mask, mask_tip) = self.privacy_mask(choice);
                                         Self::sub_row(
                                             ui,
                                             &p,
@@ -3507,7 +3601,8 @@ impl eframe::App for PickerApp {
                                             dot,
                                             digit,
                                             None,
-                                            crate::switcheroo_ui::MaskKind::Blocked,
+                                            mask,
+                                            &mask_tip,
                                             true,
                                             density,
                                         );
@@ -3740,7 +3835,9 @@ impl eframe::App for PickerApp {
         match action {
             Some(UiAction::Confirm(idx)) => self.confirm(&ctx, idx),
             Some(UiAction::ConfirmPrivate(idx)) => self.confirm_with(&ctx, idx, true),
-            Some(UiAction::Retry) => self.confirm(&ctx, self.selected),
+            Some(UiAction::Retry) => {
+                self.confirm_with(&ctx, self.selected, self.error_retry_privacy)
+            }
             Some(UiAction::RetrySave) => self.retry_pending_save(&ctx),
             Some(UiAction::CloseLaunched) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -3761,6 +3858,7 @@ impl eframe::App for PickerApp {
             }
             Some(UiAction::ChooseOther) => {
                 self.error = None;
+                self.error_retry_privacy = false;
                 let search_visible = self.search_visible();
                 self.apply_height(&ctx, search_visible);
             }
@@ -4174,6 +4272,7 @@ mod tests {
             selected: 0,
             lang: Lang::Ru,
             error: None,
+            error_retry_privacy: false,
             pending_scroll: false,
             shots: None,
             icons: crate::exe_icons::IconCache::default(),
@@ -4314,6 +4413,8 @@ mod tests {
             selected: false,
             has_expand: true,
             expanded: false,
+            mask: crate::switcheroo_ui::MaskKind::Active,
+            mask_tip: "",
             density: DENSITY_COMPACT,
             grouped: false,
         };
@@ -4328,6 +4429,8 @@ mod tests {
             selected: false,
             has_expand: true,
             expanded: false,
+            mask: crate::switcheroo_ui::MaskKind::Active,
+            mask_tip: "",
             density: DENSITY_COMPACT,
             grouped: false,
         };
@@ -4426,7 +4529,9 @@ mod tests {
         app.confirm_with(&ctx, container_idx, false);
         let (_, plain) = app.error.clone().expect("подставной exe не запустится");
         assert!(!plain.contains("Приватный контейнер недоступен"), "{plain}");
-        // Профиль без контейнера приватно тоже не блокируется гейтом.
+        // Профиль демо-браузеров без контейнера: у выдуманных exe флага нет,
+        // поэтому приватная попытка блокируется гейтом не флага, а сообщение
+        // — не контейнерное и запуск даже не пытается (не ошибка ОС).
         let profile_idx = app
             .choices
             .iter()
@@ -4434,11 +4539,198 @@ mod tests {
             .expect("демо-выборы содержат профиль без контейнера");
         app.error = None;
         app.confirm_with(&ctx, profile_idx, true);
-        let (_, profile_message) = app.error.clone().expect("подставной exe не запустится");
+        let (_, profile_message) = app
+            .error
+            .clone()
+            .expect("отказ приватного гейта показан вместо запуска");
         assert!(
-            !profile_message.contains("Приватный контейнер недоступен"),
+            profile_message.contains("Приватный запуск недоступен"),
             "{profile_message}"
         );
+        assert!(!app.launched, "гейт ничего не запустил");
+    }
+
+    #[test]
+    fn private_unknown_flag_blocks_launch_mru_and_rule_then_plain_works() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        app.remember = true;
+        let rules_before = app.config.rules.len();
+        let mru_before = app.mru.entries.len();
+        let browser_idx = app
+            .choices
+            .iter()
+            .position(|c| c.kind == crate::profiles::ChoiceKind::Browser)
+            .expect("демо-выборы содержат строку браузера");
+        // Приватная попытка (маска и Alt+цифра сходятся сюда): ни запуска,
+        // ни MRU, ни правила — только понятный отказ поименованного браузера.
+        app.confirm_with(&ctx, browser_idx, true);
+        let (name, message) = app.error.clone().expect("отказ показан вместо запуска");
+        assert_eq!(name, "Example Browser");
+        assert!(
+            message.contains("Приватный запуск недоступен")
+                && message.contains("ссылка не открыта"),
+            "{message}"
+        );
+        assert!(!app.launched, "URL не открыта");
+        assert_eq!(app.config.rules.len(), rules_before, "правило не записано");
+        assert_eq!(app.mru.entries.len(), mru_before, "MRU не записан");
+        assert!(
+            app.error_retry_privacy,
+            "«Повторить» — снова приватная попытка"
+        );
+        // Повтор после отказа не превращается в обычный запуск молча.
+        let selected = app.selected;
+        app.confirm_with(&ctx, selected, app.error_retry_privacy);
+        assert!(!app.launched, "повтор приватной попытки URL не открыл");
+        assert_eq!(app.config.rules.len(), rules_before);
+        assert_eq!(app.mru.entries.len(), mru_before);
+        // Дальнейший явный обычный выбор работает: доходит до запуска
+        // (подставной exe отвечает ошибкой ОС, а не текстом гейта).
+        app.error = None;
+        app.error_retry_privacy = false;
+        app.confirm_with(&ctx, browser_idx, false);
+        let (_, plain) = app
+            .error
+            .clone()
+            .expect("обычный запуск попытался открыться");
+        assert!(
+            !plain.contains("Приватный запуск недоступен"),
+            "обычный выбор пропущен гейтом: {plain}"
+        );
+        // Тот же отказ на английском.
+        app.lang = Lang::En;
+        app.error = None;
+        app.confirm_with(&ctx, browser_idx, true);
+        let (_, english) = app.error.clone().expect("отказ показан вместо запуска");
+        assert!(
+            english.contains("Private launch unavailable") && english.contains("was not opened"),
+            "{english}"
+        );
+        assert!(!app.launched);
+    }
+
+    #[test]
+    fn alt_digit_private_unknown_flag_blocks_and_plain_digit_reaches_launch() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        let alt_num1 = egui::Event::Key {
+            key: Key::Num1,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::ALT,
+        };
+        // Alt+1 по первому видимому выбору (неизвестный демо-браузер):
+        // гейт останавливает до запуска.
+        let _ = run_keys(&ctx, &mut app, vec![alt_num1]);
+        let (_, message) = app.error.clone().expect("Alt+цифра показала отказ гейта");
+        assert!(message.contains("Приватный запуск недоступен"), "{message}");
+        assert!(!app.launched);
+        // Цифра без Alt — явный обычный выбор: запуск attempted (ошибка
+        // подставного exe — не текст гейта).
+        app.error = None;
+        app.error_retry_privacy = false;
+        let _ = run_keys(&ctx, &mut app, vec![key_event(Key::Num1)]);
+        let (_, plain) = app
+            .error
+            .clone()
+            .expect("обычная цифра попыталась открыться");
+        assert!(
+            !plain.contains("Приватный запуск недоступен"),
+            "цифра без Alt пропущена гейтом: {plain}"
+        );
+    }
+
+    #[test]
+    fn private_supported_browsers_reach_launch_attempt() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        let browser_idx = app
+            .choices
+            .iter()
+            .position(|c| c.kind == crate::profiles::ChoiceKind::Browser)
+            .expect("демо-выборы содержат строку браузера");
+        // Поддерживаемые stem: гейт пропускает, подставной путь отвечает
+        // ошибкой ОС — не текстом отказа гейта.
+        for exe in [
+            r"C:\X\chrome.exe",
+            r"C:\X\chromium.exe",
+            r"C:\X\brave.exe",
+            r"C:\X\vivaldi.exe",
+            r"C:\X\msedge.exe",
+            r"C:\X\firefox.exe",
+            r"C:\X\zen.exe",
+            r"C:\X\opera.exe",
+        ] {
+            app.browsers[browser_idx].exe = exe.to_string();
+            // Индекс браузера выбора совпадает с позицией строки только у
+            // первого демо-браузера — проверяем именно его строку.
+            assert_eq!(app.choices[browser_idx].browser, 0);
+            app.error = None;
+            app.error_retry_privacy = false;
+            app.confirm_with(&ctx, browser_idx, true);
+            let (_, message) = app.error.clone().expect("подставной exe не запустится");
+            assert!(
+                !message.contains("Приватный запуск недоступен")
+                    && !message.contains("Приватный контейнер недоступен"),
+                "{exe}: гейт не должен блокировать поддерживаемый браузер: {message}"
+            );
+            assert!(!app.launched);
+        }
+        // Своя запись с известным stem флага не даёт: гейт блокирует.
+        app.browsers[browser_idx].exe = r"C:\X\chrome.exe".to_string();
+        app.config.custom = vec![crate::config::CustomEntry {
+            name: "Mine".to_string(),
+            command: r"C:\X\chrome.exe".to_string(),
+            args: vec![],
+        }];
+        app.error = None;
+        app.confirm_with(&ctx, browser_idx, true);
+        let (_, custom_message) = app.error.clone().expect("отказ гейта показан");
+        assert!(
+            custom_message.contains("Приватный запуск недоступен"),
+            "{custom_message}"
+        );
+        assert!(!app.launched);
+    }
+
+    #[test]
+    fn privacy_mask_matches_gate_for_each_row_kind() {
+        use crate::switcheroo_ui::MaskKind;
+        let mut app = test_picker_app();
+        let pick = |app: &PickerApp, find: &dyn Fn(&crate::profiles::Choice) -> bool| {
+            let choice = app
+                .choices
+                .iter()
+                .find(|c| find(c))
+                .expect("демо-выборы содержат нужную строку")
+                .clone();
+            app.privacy_mask(&choice)
+        };
+        // Строка неизвестного браузера и его профиль: приглушены с причиной.
+        let (kind, tip) = pick(&app, &|c| c.kind == crate::profiles::ChoiceKind::Browser);
+        assert_eq!(kind, MaskKind::Blocked);
+        assert!(tip.contains("нет известного флага"), "{tip}");
+        let (kind, tip) = pick(&app, &|c| {
+            c.kind == crate::profiles::ChoiceKind::Profile && c.container.is_none()
+        });
+        assert_eq!(kind, MaskKind::Blocked);
+        assert!(tip.contains("нет известного флага"), "{tip}");
+        // Контейнер: приглушён с контейнерной причиной.
+        let (kind, tip) = pick(&app, &|c| c.kind == crate::profiles::ChoiceKind::Container);
+        assert_eq!(kind, MaskKind::Blocked);
+        assert!(tip.contains("контейнер"), "{tip}");
+        // Поддерживаемый браузер: маска рабочая без запасной подсказки.
+        app.browsers[0].exe = r"C:\X\chrome.exe".to_string();
+        let (kind, tip) = pick(&app, &|c| {
+            c.kind == crate::profiles::ChoiceKind::Browser && c.browser == 0
+        });
+        assert_eq!(kind, MaskKind::Active);
+        assert!(tip.is_empty(), "{tip}");
     }
 
     #[test]
@@ -4496,6 +4788,7 @@ mod tests {
                     Some(3),
                     None,
                     mask_kind,
+                    "",
                     is_container,
                     DENSITY_COMPACT,
                 );

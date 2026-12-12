@@ -490,6 +490,10 @@ pub(crate) struct BrowserCardData<'a> {
     pub selected: bool,
     pub has_expand: bool,
     pub expanded: bool,
+    /// Маска приватного запуска: рабочая или приглушённая с подсказкой
+    /// (контейнер / нет известного флага) — решает picker по гейту.
+    pub mask: MaskKind,
+    pub mask_tip: &'a str,
     pub density: crate::picker::RowDensity,
     /// Строка лежит на общей групповой поверхности списка: своей заливки и
     /// рамки нет, только подсветка под курсором и выбранная — как строки
@@ -583,8 +587,8 @@ pub(crate) fn browser_card(
         lang,
         rect,
         data.digit,
-        MaskKind::Active,
-        "",
+        data.mask,
+        data.mask_tip,
         base,
         data.has_expand.then_some(data.expanded),
         text(lang, "Профили"),
