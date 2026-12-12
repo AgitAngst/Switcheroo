@@ -8,7 +8,8 @@
 use crate::browsers::{Browser, current_env};
 use anvil_ui::{Icon, Lang, Palette, ThemeChoice, Tone, widgets};
 use eframe::egui::{
-    self, Align, CornerRadius, CursorIcon, Key, Layout, Margin, Rect, RichText, Sense, Vec2,
+    self, Align, Align2, CornerRadius, CursorIcon, FontId, Key, Layout, Margin, Rect, RichText,
+    Sense, Vec2,
 };
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -636,6 +637,8 @@ pub(crate) enum Scene {
     Settings,
     Search,
     Help,
+    HelpSmall,
+    HelpMin,
 }
 
 impl Scene {
@@ -647,6 +650,8 @@ impl Scene {
             "search" => Scene::Search,
             "collapsed" => Scene::Collapsed,
             "help" => Scene::Help,
+            "help-small" => Scene::HelpSmall,
+            "help-min" => Scene::HelpMin,
             _ => Scene::List,
         }
     }
@@ -660,6 +665,8 @@ impl Scene {
             Scene::Settings => "settings",
             Scene::Search => "search",
             Scene::Help => "help",
+            Scene::HelpSmall => "help-small",
+            Scene::HelpMin => "help-min",
         }
     }
 }
@@ -735,7 +742,7 @@ impl Shots {
 
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
-    /// [--scene list|collapsed|empty|error|settings|search|help] [--tab browsers|rules|program]
+    /// [--scene list|collapsed|empty|error|settings|search|help|help-small|help-min] [--tab browsers|rules|program]
     /// [--dialog editor|rule|about] [--remember] [--favicon] [--scale 1.0|1.25|1.5]
     /// [--density large|compact]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
@@ -824,6 +831,9 @@ impl Shots {
             Scene::Empty => [width, choices_height(&[], false, false, false, density)],
             // Демо-ссылка снимков — example.com: строка запоминания видима, Example развёрнут.
             Scene::List | Scene::Help => [width, shots_list_h],
+            Scene::HelpSmall => [width, 240.0],
+            // Минимальная высота окна выбора (180, как в `run_picker`).
+            Scene::HelpMin => [width, 180.0],
             Scene::Collapsed => [
                 width,
                 choices_height(
@@ -916,6 +926,10 @@ struct PickerApp {
     search_active: bool,
     /// Панель «Все клавиши» открыта; Esc закрывает её и возвращает фокус.
     help_open: bool,
+    /// Фокус в панели: 0 — крестик, 1.. — пункты списка (Tab/стрелки).
+    help_focus: usize,
+    /// Прокрутить список к текущему фокусу в этом кадре (после Tab/стрелок).
+    help_scroll_focus: bool,
     /// Id кнопки «Все клавиши» (возврат фокуса после Esc).
     help_button_id: Option<egui::Id>,
     /// MRU по хосту: состояние для отметки успешного запуска и порядка;
@@ -1074,6 +1088,8 @@ impl PickerApp {
             search_query: String::new(),
             search_active: false,
             help_open: false,
+            help_focus: 0,
+            help_scroll_focus: false,
             help_button_id: None,
             mru,
             mru_active,
@@ -1174,7 +1190,16 @@ impl PickerApp {
         crate::accent::install(&cc.egui_ctx, ThemeChoice::Dark);
         cc.egui_ctx.set_zoom_factor(shots.scale);
         anvil_ui::motion::set_reduced(&cc.egui_ctx, true);
-        let help_open = shots.scene() == Scene::Help;
+        let help_open = matches!(
+            shots.scene(),
+            Scene::Help | Scene::HelpSmall | Scene::HelpMin
+        );
+        let help_focus = if matches!(shots.scene(), Scene::HelpSmall | Scene::HelpMin) {
+            PickerApp::help_items().len()
+        } else {
+            0
+        };
+        let help_scroll_focus = matches!(shots.scene(), Scene::HelpSmall | Scene::HelpMin);
         let demo_url = "https://example.com/some/long/path?query=1";
         let demo_list = demo_browsers();
         let remember_visible_flag = remember_visible(demo_url, demo_list.len());
@@ -1234,6 +1259,8 @@ impl PickerApp {
             search_query: String::new(),
             search_active: false,
             help_open,
+            help_focus,
+            help_scroll_focus,
             help_button_id: None,
             mru: crate::mru::MruState::default(),
             mru_active: false,
@@ -1357,7 +1384,7 @@ impl PickerApp {
         };
         if shots.frame == 0 {
             match item.scene {
-                Scene::List | Scene::Help => {
+                Scene::List | Scene::Help | Scene::HelpSmall | Scene::HelpMin => {
                     self.browsers = demo_browsers();
                     self.error = None;
                 }
@@ -1404,8 +1431,22 @@ impl PickerApp {
             self.running = vec![false; self.browsers.len()];
             self.search_query = String::new();
             self.search_active = false;
-            self.help_open = item.scene == Scene::Help;
+            self.help_open = matches!(item.scene, Scene::Help | Scene::HelpSmall | Scene::HelpMin);
+            self.help_focus = if matches!(item.scene, Scene::HelpSmall | Scene::HelpMin) {
+                Self::help_items().len()
+            } else {
+                0
+            };
+            self.help_scroll_focus = matches!(item.scene, Scene::HelpSmall | Scene::HelpMin);
             self.help_button_id = None;
+            if self.help_open {
+                let focus = if matches!(item.scene, Scene::HelpSmall | Scene::HelpMin) {
+                    Self::help_item_id(Self::help_items().len().saturating_sub(1))
+                } else {
+                    Self::help_close_id()
+                };
+                ctx.memory_mut(|m| m.request_focus(focus));
+            }
             if item.scene == Scene::Search {
                 self.search_query = "exa".to_string();
                 self.search_active = true;
@@ -1436,23 +1477,68 @@ impl PickerApp {
         true
     }
 
+    fn close_help(&mut self, ctx: &egui::Context) {
+        self.help_open = false;
+        self.help_focus = 0;
+        self.help_scroll_focus = false;
+        if let Some(id) = self.help_button_id {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+    }
+
     fn handle_keys(&mut self, ctx: &egui::Context) {
         // Панель «Все клавиши»: Esc закрывает её и возвращает фокус кнопке,
-        // picker не отменяет. Остальные клавиши уходят фокусу панели (Enter/
-        // Space на крестике) и никогда не запускают браузер.
+        // picker не отменяет. Tab/стрелки ходят по крестику и пунктам списка,
+        // Enter/Space на крестике закрывают; строки ничего не запускают.
         if self.help_open {
-            let (escape, _tab) = ctx.input_mut(|i| {
-                let escape = i.consume_key(egui::Modifiers::NONE, Key::Escape);
-                // Фокус остаётся в панели: Tab не уводит к строкам за подложкой.
-                let tab = i.consume_key(egui::Modifiers::NONE, Key::Tab)
-                    || i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
-                (escape, tab)
-            });
+            let (escape, tab_fwd, tab_back, down, up, home, end, page_dn, page_up, activate) = ctx
+                .input_mut(|i| {
+                    (
+                        i.consume_key(egui::Modifiers::NONE, Key::Escape),
+                        i.consume_key(egui::Modifiers::NONE, Key::Tab),
+                        i.consume_key(egui::Modifiers::SHIFT, Key::Tab),
+                        i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
+                        i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
+                        i.consume_key(egui::Modifiers::NONE, Key::Home),
+                        i.consume_key(egui::Modifiers::NONE, Key::End),
+                        i.consume_key(egui::Modifiers::NONE, Key::PageDown),
+                        i.consume_key(egui::Modifiers::NONE, Key::PageUp),
+                        i.consume_key(egui::Modifiers::NONE, Key::Enter)
+                            || i.consume_key(egui::Modifiers::NONE, Key::Space),
+                    )
+                });
             if escape {
-                self.help_open = false;
-                if let Some(id) = self.help_button_id {
-                    ctx.memory_mut(|m| m.request_focus(id));
-                }
+                self.close_help(ctx);
+                return;
+            }
+            let len = Self::help_items().len();
+            let mut focus = self.help_focus.min(len);
+            if tab_fwd || down {
+                focus = (focus + 1) % (len + 1);
+            }
+            if tab_back || up {
+                focus = if focus == 0 { len } else { focus - 1 };
+            }
+            if page_dn {
+                focus = (focus + 3).min(len);
+            }
+            if page_up {
+                focus = focus.saturating_sub(3);
+            }
+            if home {
+                focus = 0;
+            }
+            if end {
+                focus = len;
+            }
+            if focus != self.help_focus {
+                self.help_focus = focus;
+                self.help_scroll_focus = focus > 0;
+                let id = Self::help_focus_id(focus);
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+            if activate && self.help_focus == 0 {
+                self.close_help(ctx);
             }
             return;
         }
@@ -1469,6 +1555,8 @@ impl PickerApp {
             });
             if open_enter || open_space {
                 self.help_open = true;
+                self.help_focus = 0;
+                self.help_scroll_focus = false;
                 ctx.memory_mut(|m| m.request_focus(Self::help_close_id()));
                 return;
             }
@@ -1685,15 +1773,72 @@ impl PickerApp {
         egui::Id::new("switcheroo-help-close")
     }
 
+    fn help_item_id(index: usize) -> egui::Id {
+        egui::Id::new(("switcheroo-help-item", index))
+    }
+
+    fn help_focus_id(index: usize) -> egui::Id {
+        if index == 0 {
+            Self::help_close_id()
+        } else {
+            Self::help_item_id(index - 1)
+        }
+    }
+
     fn help_backdrop_id() -> egui::Id {
         egui::Id::new("switcheroo-help-backdrop")
     }
 
+    const HELP_PAD: f32 = 12.0;
+    const HELP_HEADER_H: f32 = 24.0;
+    const HELP_GAP: f32 = 8.0;
+    const HELP_ROW_H: f32 = 22.0;
+    const HELP_ROW_GAP: f32 = 2.0;
+    const HELP_NOTE_GAP: f32 = 4.0;
+    const HELP_NOTE_H: f32 = 16.0;
+
+    /// Высота панели и оставшаяся высота прокручиваемого списка при окне
+    /// `window_h`: панель не выше места над футером, шапка и примечание
+    /// фиксированы, прокручивается только список.
+    fn help_layout(window_h: f32, rows: usize) -> (f32, f32) {
+        let rows_h =
+            rows as f32 * Self::HELP_ROW_H + rows.saturating_sub(1) as f32 * Self::HELP_ROW_GAP;
+        let needed = Self::HELP_PAD * 2.0
+            + Self::HELP_HEADER_H
+            + Self::HELP_GAP
+            + rows_h
+            + Self::HELP_NOTE_GAP
+            + Self::HELP_NOTE_H;
+        // Пол 96: даже на минимальном окне 180 панель укладывается между верхом
+        // содержимого и футером, шапка остаётся видимой, список прокручивается.
+        let max_h = (window_h - HINT_ZONE_H - 12.0 - 8.0).max(96.0);
+        let panel_h = needed.min(max_h);
+        let list_h = (panel_h
+            - Self::HELP_PAD * 2.0
+            - Self::HELP_HEADER_H
+            - Self::HELP_GAP
+            - Self::HELP_NOTE_GAP
+            - Self::HELP_NOTE_H)
+            .max(0.0);
+        (panel_h, list_h)
+    }
+
     /// Панель «Все клавиши»: подложка блокирует список, панель — спокойная
-    /// поверхность `popup` с тенью; Esc/крестик/клик мимо закрывают. Возвращает
-    /// `true`, если панель закрыли в этом кадре.
-    fn help_panel(ui: &mut egui::Ui, p: &Palette, lang: Lang, content: Rect) -> bool {
+    /// поверхность `popup` с тенью. Шапка с крестиком и примечание фиксированы,
+    /// прокручивается только список; высота панели ограничена местом над
+    /// футером. Esc/крестик/клик мимо закрывают. Возвращает `true`, если
+    /// панель закрыли в этом кадре.
+    fn help_panel(
+        ui: &mut egui::Ui,
+        p: &Palette,
+        lang: Lang,
+        content: Rect,
+        focus: usize,
+        scroll_focus: bool,
+    ) -> bool {
         let items = Self::help_items();
+        let window_h = ui.ctx().input(|i| i.viewport_rect().height());
+        let (panel_h, list_h) = Self::help_layout(window_h, items.len());
         let panel_w = 300.0_f32.min((content.width() - 28.0).max(220.0));
         let dim = if p.dark {
             egui::Color32::from_black_alpha(120)
@@ -1713,18 +1858,21 @@ impl PickerApp {
                 egui::vec2(-14.0, -(HINT_ZONE_H + 12.0)),
             )
             .show(ui.ctx(), |ui| {
-                // Панель сама гасит клик: без этого клик по её фону уходил бы
-                // в подложку и закрывал помощь.
-                let block = Rect::from_min_size(ui.cursor().min, Vec2::new(panel_w, 400.0_f32));
+                // Хитбокс — фактическая панель (та же panel_h), а не запас
+                // выше/ниже: клик по фону не должен уходить в подложку.
+                let block = Rect::from_min_size(ui.cursor().min, Vec2::new(panel_w, panel_h));
                 let _ = ui.interact(block, egui::Id::new("switcheroo-help-block"), Sense::CLICK);
                 egui::Frame::new()
                     .fill(p.popup)
                     .stroke(egui::Stroke::new(1.0, p.border_strong))
                     .corner_radius(anvil_ui::theme::radius::CARD)
                     .shadow(p.popup_shadow())
-                    .inner_margin(Margin::same(12))
+                    .inner_margin(Margin::same(Self::HELP_PAD as i8))
                     .show(ui, |ui| {
-                        ui.set_width(panel_w - 24.0);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.set_width(panel_w - Self::HELP_PAD * 2.0);
+                        ui.set_height((panel_h - Self::HELP_PAD * 2.0).max(0.0));
+                        // Фиксированная шапка с закрытием.
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(text(lang, "Клавиши"))
@@ -1771,28 +1919,123 @@ impl PickerApp {
                                 });
                             });
                         });
-                        ui.add_space(8.0);
-                        for (keys, label) in items {
-                            ui.horizontal(|ui| {
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(104.0, 20.0),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        for key in *keys {
-                                            let _ = widgets::kbd(ui, key);
-                                        }
-                                    },
-                                );
-                                ui.label(
-                                    RichText::new(text(lang, label))
-                                        .font(egui::FontId::proportional(13.0))
-                                        .color(p.weak),
-                                );
-                            });
-                            ui.add_space(2.0);
+                        ui.add_space(Self::HELP_GAP);
+                        // Общая колонка текста под самый широкий набор
+                        // (Ctrl+F Ctrl+K): описания начинаются на одном x.
+                        let keys_width = items
+                            .iter()
+                            .map(|(keys, _)| {
+                                let mut width = 0.0;
+                                for (i, key) in keys.iter().enumerate() {
+                                    if i > 0 {
+                                        width += 4.0;
+                                    }
+                                    width += ui
+                                        .painter()
+                                        .layout_no_wrap(
+                                            (*key).to_string(),
+                                            FontId::monospace(11.5),
+                                            p.weak,
+                                        )
+                                        .size()
+                                        .x
+                                        + 10.0;
+                                }
+                                width
+                            })
+                            .fold(0.0, f32::max);
+                        let rows_h = items.len() as f32 * Self::HELP_ROW_H
+                            + items.len().saturating_sub(1) as f32 * Self::HELP_ROW_GAP;
+                        let focus_offset = if scroll_focus && focus > 0 && list_h > 0.0 {
+                            let top = (focus - 1) as f32 * (Self::HELP_ROW_H + Self::HELP_ROW_GAP);
+                            (top - (list_h - Self::HELP_ROW_H) / 2.0)
+                                .clamp(0.0, (rows_h - list_h).max(0.0))
+                        } else {
+                            0.0
+                        };
+                        let mut scroll = egui::ScrollArea::vertical()
+                            .id_salt("switcheroo-help-list")
+                            .max_height(list_h)
+                            .min_scrolled_height(0.0)
+                            .auto_shrink([false, false]);
+                        if scroll_focus && focus > 0 {
+                            scroll = scroll.vertical_scroll_offset(focus_offset);
                         }
-                        ui.add_space(4.0);
+                        scroll.show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.set_width(ui.available_width());
+                            for (i, (keys, label)) in items.iter().enumerate() {
+                                let (row_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), Self::HELP_ROW_H),
+                                    Sense::hover(),
+                                );
+                                let resp = ui.interact(
+                                    row_rect,
+                                    Self::help_item_id(i),
+                                    Sense::focusable_noninteractive(),
+                                );
+                                let row_focused = resp.has_focus() || focus == i + 1;
+                                if row_focused {
+                                    ui.painter().rect_filled(
+                                        row_rect,
+                                        CornerRadius::same(anvil_ui::theme::radius::CONTROL),
+                                        p.hover,
+                                    );
+                                    if resp.has_focus() {
+                                        resp.scroll_to_me(Some(Align::Center));
+                                    }
+                                }
+                                if row_focused {
+                                    widgets::focus_ring(
+                                        ui,
+                                        row_rect,
+                                        &resp,
+                                        anvil_ui::theme::radius::CONTROL,
+                                    );
+                                }
+                                let key_rect = Rect::from_min_size(
+                                    row_rect.min,
+                                    Vec2::new(keys_width, Self::HELP_ROW_H),
+                                );
+                                let mut key_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(key_rect)
+                                        .layout(Layout::left_to_right(Align::Center)),
+                                );
+                                key_ui.spacing_mut().item_spacing.x = 4.0;
+                                for key in *keys {
+                                    let _ = widgets::kbd(&mut key_ui, key);
+                                }
+                                let label_x = row_rect.left() + keys_width + 8.0;
+                                let label_max = (row_rect.right() - label_x - 4.0).max(20.0);
+                                let fitted = crate::settings::fit_to_width(
+                                    ui,
+                                    text(lang, label),
+                                    egui::FontId::proportional(13.0),
+                                    label_max,
+                                );
+                                ui.painter().text(
+                                    egui::pos2(label_x, row_rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    fitted,
+                                    egui::FontId::proportional(13.0),
+                                    p.weak,
+                                );
+                                let accessible =
+                                    format!("{}: {}", keys.join(" "), text(lang, label));
+                                resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Label,
+                                        true,
+                                        accessible.clone(),
+                                    )
+                                });
+                                if i + 1 < items.len() {
+                                    ui.add_space(Self::HELP_ROW_GAP);
+                                }
+                            }
+                        });
+                        ui.add_space(Self::HELP_NOTE_GAP);
                         ui.label(
                             RichText::new(text(lang, "Esc — закрыть помощь"))
                                 .font(egui::FontId::proportional(11.5))
@@ -1805,6 +2048,7 @@ impl PickerApp {
         }
         closed
     }
+
     fn statuses(browser: &Browser, lang: Lang) -> Vec<(&str, Tone)> {
         let mut items = Vec::new();
         if browser.is_default {
@@ -2193,6 +2437,8 @@ impl PickerApp {
         self.search_query.clear();
         self.search_active = false;
         self.help_open = false;
+        self.help_focus = 0;
+        self.help_scroll_focus = false;
         ctx.memory_mut(|m| m.surrender_focus(search_id()));
         let host = crate::rules::host_of(&url);
         let mut preselect_browser: Option<usize> = None;
@@ -2298,6 +2544,8 @@ impl eframe::App for PickerApp {
         let lang = self.lang;
         if self.browsers.is_empty() || self.error.is_some() {
             self.help_open = false;
+            self.help_focus = 0;
+            self.help_scroll_focus = false;
         }
         let mut action: Option<UiAction> = None;
         let mut search_dirty = false;
@@ -2900,12 +3148,22 @@ impl eframe::App for PickerApp {
                     self.help_button_id = Some(footer.id);
                     if activated && !self.help_open {
                         self.help_open = true;
+                        self.help_focus = 0;
+                        self.help_scroll_focus = false;
                         ctx.memory_mut(|m| m.request_focus(Self::help_close_id()));
                     }
                     if self.help_open {
-                        let closed = Self::help_panel(ui, &p, lang, content_rect);
+                        let closed = Self::help_panel(
+                            ui,
+                            &p,
+                            lang,
+                            content_rect,
+                            self.help_focus,
+                            self.help_scroll_focus,
+                        );
+                        self.help_scroll_focus = false;
                         if closed {
-                            self.help_open = false;
+                            self.close_help(&ctx);
                             ctx.memory_mut(|m| m.request_focus(footer.id));
                         }
                     }
@@ -3305,6 +3563,8 @@ mod tests {
             search_query: String::new(),
             search_active: false,
             help_open: false,
+            help_focus: 0,
+            help_scroll_focus: false,
             help_button_id: None,
             mru: crate::mru::MruState::default(),
             mru_active: false,
@@ -3518,9 +3778,57 @@ mod tests {
     }
 
     #[test]
+    fn help_panel_caps_to_window_and_scrolls_list() {
+        let (panel, list) = PickerApp::help_layout(240.0, 9);
+        assert!(panel <= 180.0, "панель не выше места над футером");
+        assert!(
+            list < 9.0 * PickerApp::HELP_ROW_H,
+            "список должен прокручиваться"
+        );
+        let (panel, list) = PickerApp::help_layout(800.0, 9);
+        assert!(panel < 800.0);
+        assert_eq!(
+            list,
+            9.0 * PickerApp::HELP_ROW_H + 8.0 * PickerApp::HELP_ROW_GAP
+        );
+        let (panel, list) = PickerApp::help_layout(180.0, 9);
+        assert!(panel <= 120.0);
+        assert!(
+            panel + HINT_ZONE_H + 12.0 <= 180.0 - 8.0,
+            "на минимальном окне шапка панели остаётся в окне"
+        );
+        assert!(
+            list < 2.0 * PickerApp::HELP_ROW_H + PickerApp::HELP_ROW_GAP,
+            "на минимальном окне список прокручивается"
+        );
+    }
+
+    #[test]
+    fn help_keyboard_reaches_last_item_and_esc_closes() {
+        let ctx = egui::Context::default();
+        let mut app = test_picker_app();
+        app.help_open = true;
+        app.help_focus = 0;
+        let len = PickerApp::help_items().len();
+        for _ in 0..len {
+            let out = run_keys(&ctx, &mut app, vec![key_event(Key::Tab)]);
+            assert!(!has_close(&out));
+        }
+        assert_eq!(app.help_focus, len, "Tab дошёл до последнего пункта");
+        let out = run_keys(&ctx, &mut app, vec![key_event(Key::Escape)]);
+        assert!(!app.help_open);
+        assert_eq!(app.help_focus, 0);
+        assert!(!has_close(&out), "Esc помощи не отменяет picker");
+    }
+
+    #[test]
     fn help_scene_is_parsed_and_named() {
         assert_eq!(Scene::parse("help"), Scene::Help);
         assert_eq!(Scene::Help.name(), "help");
+        assert_eq!(Scene::parse("help-small"), Scene::HelpSmall);
+        assert_eq!(Scene::HelpSmall.name(), "help-small");
+        assert_eq!(Scene::parse("help-min"), Scene::HelpMin);
+        assert_eq!(Scene::HelpMin.name(), "help-min");
     }
 
     #[test]
