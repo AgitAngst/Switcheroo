@@ -88,6 +88,8 @@ const STRINGS: &[(&str, &str)] = &[
     ("Аргументы", "Arguments"),
     ("Укажите команду", "Specify a command"),
     ("Такая запись уже есть", "This entry already exists"),
+    ("Не удалось сохранить настройки", "Could not save settings"),
+    ("Повторить сохранение", "Retry saving"),
     (
         "%1 подставит ссылку; без него ссылка добавится последним аргументом.",
         "%1 inserts the link; without it the link is appended as the last argument.",
@@ -309,6 +311,10 @@ pub struct SettingsApp {
     backup_choice: usize,
     /// Итог действий «Данные»: пусто — строка ещё не занималась.
     data_result: Option<Result<String, String>>,
+    /// Отказ последней записи настроек: виден строкой под вкладками рядом с
+    /// причиной и кнопкой повтора только записи (изменение уже в памяти,
+    /// повторное применение не нужно и дублей не создаёт).
+    save_error: Option<String>,
     data_confirm: Option<DataConfirm>,
     /// Исход окна наружу: адрес из тест-кнопки «Открыть».
     outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
@@ -399,6 +405,7 @@ impl SettingsApp {
             },
             backup_choice: 0,
             data_result: None,
+            save_error: None,
             data_confirm: None,
             outcome,
             close_after_test: false,
@@ -429,6 +436,10 @@ impl SettingsApp {
         anvil_ui::motion::set_reduced(&cc.egui_ctx, true);
         let mut config = demo_config();
         config.language = LangCfg::Ru;
+        // `--save-error`: выдуманный отказ записи строкой под вкладками.
+        let save_error_seed = shots
+            .save_error
+            .then(|| crate::picker::SHOT_SAVE_ERROR.to_string());
         let rows = Self::build_rows(crate::picker::demo_browsers(), &config);
         SettingsApp {
             config,
@@ -447,6 +458,7 @@ impl SettingsApp {
             backup_files: Vec::new(),
             backup_choice: 0,
             data_result: None,
+            save_error: save_error_seed,
             data_confirm: None,
             outcome: std::sync::Arc::new(std::sync::Mutex::new(None)),
             close_after_test: false,
@@ -501,12 +513,23 @@ impl SettingsApp {
             .collect()
     }
 
-    fn save(&self) {
+    /// Записать настройки; отказ виден строкой под вкладками (с повтором
+    /// только записи), а не только журналом. Успех ошибку снимает.
+    /// Возвращает `false` при отказе (вызывающий у формы может не продолжать).
+    fn save(&mut self) -> bool {
         if !self.persist {
-            return;
+            return true;
         }
-        if let Err(err) = self.config.save() {
-            eprintln!("switcheroo: could not save settings: {err}");
+        match self.config.save() {
+            Ok(()) => {
+                self.save_error = None;
+                true
+            }
+            Err(err) => {
+                eprintln!("switcheroo: could not save settings: {err}");
+                self.save_error = Some(err);
+                false
+            }
         }
     }
 
@@ -601,7 +624,14 @@ impl SettingsApp {
             return;
         }
         // Копия — побайтовая копия файла; перед ней текущее состояние на диске.
-        self.save();
+        // Отказ записи: не экспортировать устаревший файл молча — ошибка уже
+        // видна под вкладками, та же строка — итогом секции «Данные».
+        if !self.save() {
+            if let Some(err) = self.save_error.clone() {
+                self.data_result = Some(Err(err));
+            }
+            return;
+        }
         let Some(active) = crate::config::settings_path() else {
             self.data_result = Some(Err("settings path is unavailable".to_string()));
             return;
@@ -1016,6 +1046,33 @@ fn normalize_test_url(raw: &str) -> Result<String, TestUrlError> {
         return Err(TestUrlError::Invalid);
     }
     Ok(full)
+}
+
+/// Профиль/контейнер, который редактор правила запишет при сохранении:
+/// явные выборы селектов; профиль по умолчанию браузера — `None`.
+/// Один расчёт для проверки дубля перед показом и для самой записи.
+fn rule_editor_profile_ref(
+    disc: Option<&crate::profiles::Discovered>,
+    container_profile_id: Option<&str>,
+    profile_choice: usize,
+    container_choice: usize,
+) -> Option<crate::rules::ProfileRef> {
+    match (disc, container_profile_id) {
+        (Some(d), Some(pid)) if profile_choice > 0 || container_choice > 0 => {
+            let container = if container_choice > 0 {
+                d.containers_of(pid)
+                    .get(container_choice - 1)
+                    .map(|c| c.id.clone())
+            } else {
+                None
+            };
+            Some(crate::rules::ProfileRef {
+                profile: pid.to_string(),
+                container,
+            })
+        }
+        _ => None,
+    }
 }
 
 fn join_args(args: &[String]) -> String {
@@ -1562,6 +1619,24 @@ impl SettingsApp {
         if editor.container_choice >= container_options.len() {
             editor.container_choice = 0;
         }
+        // Нормализованный дубль: тот же разобранный шаблон и профиль у
+        // другого правила (себя при редактировании не считаем) — как
+        // проверка в редакторе браузера, но семантическая по шаблону.
+        let candidate_profile = rule_editor_profile_ref(
+            disc.as_ref(),
+            container_profile_id.as_deref(),
+            editor.profile_choice,
+            editor.container_choice,
+        );
+        let duplicate = parsed.as_ref().ok().is_some_and(|pattern| {
+            crate::rules::find_duplicate_rule(
+                &self.config.rules,
+                editor.editing,
+                pattern,
+                candidate_profile.as_ref(),
+            )
+            .is_some()
+        });
         let title = if editor.editing.is_some() {
             text(self.lang, "Изменить правило").to_string()
         } else {
@@ -1600,7 +1675,7 @@ impl SettingsApp {
                     .show(ui, |ui| {
                         ui.label(RichText::new(text(self.lang, "Шаблон")).color(p.text));
                         ui.add_space(4.0);
-                        let pattern_err = parsed.is_err();
+                        let pattern_err = parsed.is_err() || duplicate;
                         text_field(
                             ui,
                             "sw-rule-pattern",
@@ -1616,6 +1691,9 @@ impl SettingsApp {
                             }
                             Err(PatternError::Invalid) => {
                                 error_line(ui, p, text(self.lang, "Некорректный шаблон"))
+                            }
+                            Ok(_) if duplicate => {
+                                error_line(ui, p, text(self.lang, "Такая запись уже есть"))
                             }
                             Ok(pattern) => match pattern_hint(pattern) {
                                 Hint::ExactHost => {
@@ -1701,7 +1779,7 @@ impl SettingsApp {
                     let _ = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
                 }
                 ui.add_space(16.0);
-                let enabled = parsed.is_ok() && !no_browser;
+                let enabled = parsed.is_ok() && !no_browser && !duplicate;
                 let (primary, cancel) = dialog_buttons(
                     ui,
                     ctx,
@@ -1730,24 +1808,12 @@ impl SettingsApp {
         if save {
             let target_idx = editor.choice - 1;
             if let Some(row) = self.rows.get(target_idx) {
-                let profile_ref = match (&disc, &container_profile_id) {
-                    (Some(d), Some(pid))
-                        if editor.profile_choice > 0 || editor.container_choice > 0 =>
-                    {
-                        let container = if editor.container_choice > 0 {
-                            d.containers_of(pid)
-                                .get(editor.container_choice - 1)
-                                .map(|c| c.id.clone())
-                        } else {
-                            None
-                        };
-                        Some(crate::rules::ProfileRef {
-                            profile: pid.clone(),
-                            container,
-                        })
-                    }
-                    _ => None,
-                };
+                let profile_ref = rule_editor_profile_ref(
+                    disc.as_ref(),
+                    container_profile_id.as_deref(),
+                    editor.profile_choice,
+                    editor.container_choice,
+                );
                 let rule = Rule {
                     pattern: normalize_pattern_text(&editor.pattern),
                     target: normalize_exe(&row.browser.exe),
@@ -3360,6 +3426,39 @@ impl eframe::App for SettingsApp {
             .show(ui, |ui| {
                 settings_tabs(ui, &p, lang, &mut self.tab);
                 ui.add_space(12.0);
+                if let Some(err) = self.save_error.clone() {
+                    // Отказ записи настроек: виден на любой вкладке рядом с
+                    // местом действия, повтор — только запись (изменение уже
+                    // применено в памяти, повторные действия не дублируются).
+                    error_line(ui, &p, text(lang, "Не удалось сохранить настройки"));
+                    ui.horizontal(|ui| {
+                        ui.add_space(19.0);
+                        // Моноширинный текст ОС может быть длинным — переносим,
+                        // а не режем краем окна.
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&err)
+                                    .font(FontId::monospace(13.0))
+                                    .color(p.danger),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Wrap),
+                        );
+                    });
+                    ui.add_space(2.0);
+                    let retry = text_action(
+                        ui,
+                        &p,
+                        text(lang, "Повторить сохранение"),
+                        true,
+                        p.accent_text,
+                        true,
+                    )
+                    .clicked();
+                    if retry {
+                        self.save();
+                    }
+                    ui.add_space(8.0);
+                }
                 let body_h = ui.available_height();
                 let scroll_output = egui::ScrollArea::vertical()
                     .max_height(body_h)

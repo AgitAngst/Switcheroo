@@ -526,6 +526,36 @@ pub fn upsert_rule(
     );
 }
 
+/// Конкурирующее правило, которое реально победит запомненное: точная
+/// симуляция запоминания ([`upsert_rule`] на копии списка) и существующий
+/// резолвер (`rules::best_rule`) для хоста ссылки. `Some(rule)` — победитель
+/// не новое правило: существующее правило сильнее по классу/меткам
+/// (например, включённый `=host`), и запомненное применится только после
+/// его правки; прежние правила при этом не двигаются и не удаляются —
+/// `upsert` снимает лишь то же правило (тот же нормализованный шаблон и
+/// профиль), которое новое заменяет по прежней семантике. `None` — новое
+/// правило победит (включая случаи, когда конкурирующее выключено: резолвер
+/// его пропускает).
+pub fn remember_competitor(
+    settings: &Settings,
+    host: &str,
+    target_exe: &str,
+    profile: Option<crate::rules::ProfileRef>,
+) -> Option<Rule> {
+    let mut simulated = settings.clone();
+    upsert_rule(&mut simulated, host, target_exe, profile.clone());
+    let winner = crate::rules::best_rule(host, &simulated.rules)?;
+    let is_new = winner.rule.pattern == crate::rules::normalize_pattern_text(host)
+        && winner.rule.target == normalize_exe(target_exe)
+        && winner.rule.profile == profile
+        && winner.rule.action == crate::rules::RuleAction::Open;
+    if is_new {
+        None
+    } else {
+        Some(winner.rule.clone())
+    }
+}
+
 /// Поднять правило на одну позицию (порядок списка правил — ничья при
 /// равном совпадении выигрывает более раннее). Граница и выход за конец —
 /// без изменений; правило со своим профилем двигается целиком.
@@ -1036,6 +1066,92 @@ mod tests {
             "Profile 1"
         );
         assert_eq!(settings.rules[1].profile, None);
+    }
+
+    #[test]
+    fn remember_competitor_exact_enabled_rule_really_wins() {
+        let mut settings = Settings {
+            rules: vec![rule("=ru.youtube.com", r"C:\X\a.exe", true)],
+            ..Settings::default()
+        };
+        let winner = remember_competitor(&settings, "ru.youtube.com", r"C:\X\b.exe", None).unwrap();
+        assert_eq!(winner.pattern, "=ru.youtube.com");
+        assert_eq!(winner.target, normalize_exe(r"C:\X\a.exe"));
+        // Симуляция не тронула исходные правила: порядок и состав прежние.
+        assert_eq!(settings.rules.len(), 1);
+        assert_eq!(settings.rules[0].pattern, "=ru.youtube.com");
+        // То же правило с выключенным точным хостом новое побеждает.
+        settings.rules[0].enabled = false;
+        assert!(remember_competitor(&settings, "ru.youtube.com", r"C:\X\b.exe", None).is_none());
+    }
+
+    #[test]
+    fn remember_competitor_none_when_new_rule_wins() {
+        // Зона слабее нового домена; тот же шаблон с тем же профилем upsert
+        // заменяет — новое правило в голове побеждает ничью.
+        let settings = Settings {
+            rules: vec![
+                rule("*.com", r"C:\X\a.exe", true),
+                rule("RU.YouTube.com.", r"C:\X\old.exe", true),
+            ],
+            ..Settings::default()
+        };
+        assert!(remember_competitor(&settings, "ru.youtube.com", r"C:\X\b.exe", None).is_none());
+        // Тот же шаблон, но другой профиль: обе записи остаются, новое
+        // в голове выигрывает ничью у резолвера.
+        let profile = Some(crate::rules::ProfileRef {
+            profile: "Profile 1".to_string(),
+            container: None,
+        });
+        assert!(remember_competitor(&settings, "ru.youtube.com", r"C:\X\b.exe", profile).is_none());
+        // Точный хост с чужим профилем всё равно сильнее классом.
+        let mut exact_profiled = rule("=ru.youtube.com", r"C:\X\a.exe", true);
+        exact_profiled.profile = Some(crate::rules::ProfileRef {
+            profile: "Profile 9".to_string(),
+            container: None,
+        });
+        let settings = Settings {
+            rules: vec![exact_profiled],
+            ..Settings::default()
+        };
+        let winner = remember_competitor(&settings, "ru.youtube.com", r"C:\X\b.exe", None).unwrap();
+        assert_eq!(winner.pattern, "=ru.youtube.com");
+    }
+
+    #[test]
+    fn remembered_rule_save_failure_then_retry_save_only() {
+        // Фактический сбой записи временным файлом: целевой путь — каталог,
+        // временный файл рядом с ним каталогом и является; запись отказывает.
+        let dir =
+            std::env::temp_dir().join(format!("switcheroo-cfg-savefail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bad_dir = dir.join("blocked");
+        std::fs::create_dir_all(bad_dir.join("settings.json.tmp")).unwrap();
+        let bad_path = bad_dir.join("settings.json");
+        let mut settings = Settings {
+            rules: vec![rule("other.com", r"C:\X\a.exe", true)],
+            ..Settings::default()
+        };
+        upsert_rule(&mut settings, "ru.youtube.com", r"C:\X\b.exe", None);
+        assert!(settings.save_to(&bad_path).is_err());
+        assert!(!bad_path.exists());
+        // Повтор только сохранения (без повторного upsert) записывает то же
+        // состояние один раз: правило одно и в голове списка.
+        let good_path = dir.join("good").join("settings.json");
+        settings.save_to(&good_path).unwrap();
+        let loaded = Settings::load_from(&good_path);
+        assert_eq!(loaded.rules.len(), 2);
+        assert_eq!(loaded.rules[0].pattern, "ru.youtube.com");
+        assert_eq!(loaded.rules[0].target, normalize_exe(r"C:\X\b.exe"));
+        assert_eq!(
+            loaded
+                .rules
+                .iter()
+                .filter(|r| r.pattern == "ru.youtube.com")
+                .count(),
+            1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

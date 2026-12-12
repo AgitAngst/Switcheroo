@@ -679,12 +679,15 @@ fn bookmark_glyph(ui: &egui::Ui, centre: egui::Pos2, size: f32, color: egui::Col
 
 /// Карточка запоминания (плитка + заголовок + подпись + превью + тумблер).
 /// Клик по всей карточке переключает; возвращает `true`, если переключила.
+/// `warning` — строка под превью, когда реально побеждающее существующее
+/// правило не даст запомненному примениться (предупреждение рядом с причиной).
 pub(crate) fn remember_card(
     ui: &mut egui::Ui,
     p: &Palette,
     lang: Lang,
     remember: &mut bool,
     preview: Option<(&str, &str)>,
+    warning: Option<&str>,
 ) -> bool {
     let frame_resp = egui::Frame::new()
         .fill(p.card)
@@ -745,8 +748,35 @@ pub(crate) fn remember_card(
                             x += galley.size().x;
                         }
                     }
+                    if let Some(warning) = warning {
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                            anvil_ui::icons::paint(
+                                ui.painter(),
+                                icon_rect,
+                                anvil_ui::Icon::Warning,
+                                p.danger,
+                            );
+                            ui.add_space(5.0);
+                            // В горизонтальной строке метка иначе не
+                            // переносится и уезжает за край карточки.
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(warning)
+                                        .font(FontId::proportional(12.5))
+                                        .color(p.danger),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Wrap),
+                            );
+                        });
+                    }
                 });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Тумблер у верха строки: предупреждение под превью растит
+                // текстовый столбец, и центрированный тумблер уезжал на него.
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     // Тумблер 38×20 как в эталоне настроек; клик несёт карточка
                     // целиком, но сам тумблер тоже даёт свою хит-зону.
                     let (track, _) = ui.allocate_exact_size(Vec2::new(38.0, 20.0), Sense::hover());
