@@ -3030,12 +3030,8 @@ impl SettingsApp {
                         );
                         ui.add_space(6.0);
                         let progid_w = ui.available_width();
-                        let progid_text = fit_to_width(
-                            ui,
-                            progid,
-                            FontId::monospace(12.5),
-                            progid_w,
-                        );
+                        let progid_text =
+                            fit_to_width(ui, progid, FontId::monospace(12.5), progid_w);
                         widgets::mono(ui, &progid_text, None).on_hover_text(progid.clone());
                     }
                     crate::doctor::DefaultChoiceStatus::NotAssigned => {
