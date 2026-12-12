@@ -263,6 +263,20 @@ const EMPTY_STATE_H: f32 = 135.0;
 /// Кнопка «Открыть настройки» в пустом состоянии без доступных браузеров:
 /// зазор 12 под заметкой + кнопка набора высотой 30.
 const EMPTY_SETTINGS_ZONE_H: f32 = 42.0;
+/// Внутреннее поле от низа кнопки настроек до нижней кромки групповой
+/// поверхности в пустом состоянии. Гарантируется замером реально
+/// отрендеренного низа контента (`empty_needed_height`): константные зоны
+/// формулы высоты расходятся с фактическими высотой шапки/empty-state
+/// на единицы точек, и без замера кнопка у кромки или ниже её.
+const EMPTY_BOTTOM_PAD: f32 = 14.0;
+
+/// Нужная высота окна пустого состояния от реального низа контента:
+/// низ кнопки, внутреннее поле `EMPTY_BOTTOM_PAD` до кромки поверхности
+/// и нижнее поле кадра. Абсолютная величина (курсор от верха окна), поэтому
+/// не зависит от текущей высоты и не колеблется после ресайза.
+fn empty_needed_height(content_bottom: f32) -> f32 {
+    content_bottom + EMPTY_BOTTOM_PAD + BOTTOM_MARGIN_H
+}
 
 /// Высота зоны списка по первым 8 видимым выборам: строки по плотности,
 /// зазоры 2 внутри группы / 8 между браузерами, панель группы: зазор 8 +
@@ -1000,6 +1014,14 @@ struct PickerApp {
     outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// Фокус кнопке настроек в пустом состоянии уже отдан (один раз на показ).
     empty_settings_focused: bool,
+    /// Замеренная нужная высота окна пустого состояния (низ реального
+    /// контента + поле до кромки + нижнее поле кадра; 0 — ещё не меряли).
+    /// `window_height` берёт максимум с формулой: окно растёт ровно до
+    /// поля `EMPTY_BOTTOM_PAD` от кнопки до кромки, а не упирается в неё.
+    empty_needed_h: f32,
+    /// Высота окна ещё не дошла до `empty_needed_h` (ресайз в пути):
+    /// снимкам пустого состояния кадр раньше этого не снимать.
+    empty_height_pending: bool,
 }
 
 /// Предсобранные данные одной подстроки (профиль/контейнер) для панельного
@@ -1164,6 +1186,8 @@ impl PickerApp {
             empty_reason,
             outcome,
             empty_settings_focused: false,
+            empty_needed_h: 0.0,
+            empty_height_pending: false,
         }
     }
 
@@ -1218,7 +1242,9 @@ impl PickerApp {
     }
 
     /// Высота окна сейчас: по отфильтрованным выборам и видимому поиску,
-    /// плюс блок ошибки запуска, когда он показан.
+    /// плюс блок ошибки запуска, когда он показан; в пустом состоянии без
+    /// доступных браузеров — не ниже замеренной нужной высоты контента
+    /// (см. кадр пустого состояния: поле от кнопки до кромки — из замера).
     fn window_height(&self, search_visible: bool) -> f32 {
         let displayed: Vec<crate::profiles::Choice> = self
             .filtered()
@@ -1232,6 +1258,9 @@ impl PickerApp {
             search_visible,
             density_of(self.config.picker_density),
         );
+        if self.browsers.is_empty() {
+            h = h.max(self.empty_needed_h).min(MAX_WINDOW_H);
+        }
         if let Some((name, message)) = &self.error {
             h = (h + error_block_height(name, message)).min(720.0);
         }
@@ -1338,6 +1367,8 @@ impl PickerApp {
             empty_reason: None,
             outcome: std::sync::Arc::new(std::sync::Mutex::new(None)),
             empty_settings_focused: false,
+            empty_needed_h: 0.0,
+            empty_height_pending: false,
         }
     }
 
@@ -1473,12 +1504,16 @@ impl PickerApp {
                     self.error = None;
                     self.empty_reason = Some(PickerEmptyReason::NoInstalled);
                     self.empty_settings_focused = false;
+                    self.empty_needed_h = 0.0;
+                    self.empty_height_pending = false;
                 }
                 Scene::EmptyHidden => {
                     self.browsers = Vec::new();
                     self.error = None;
                     self.empty_reason = Some(PickerEmptyReason::AllHiddenOrRemoved);
                     self.empty_settings_focused = false;
+                    self.empty_needed_h = 0.0;
+                    self.empty_height_pending = false;
                 }
                 Scene::Error => {
                     self.browsers = demo_browsers();
@@ -1561,7 +1596,13 @@ impl PickerApp {
             anvil_ui::lang::set_language(ctx, item.lang);
         }
         shots.frame += 1;
-        if shots.frame >= 4 && !shots.asked {
+        // Пустые сцены: кадр ждёт, пока окно дорастёт до замеренной высоты
+        // контента (ресайз в пути — `empty_height_pending` из прошлого кадра
+        // отрисовки); потолок кадров — страховка от вечного ожидания.
+        let awaiting_empty_growth = matches!(item.scene, Scene::Empty | Scene::EmptyHidden)
+            && self.empty_height_pending
+            && shots.frame < 60;
+        if shots.frame >= 4 && !shots.asked && !awaiting_empty_growth {
             shots.asked = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
@@ -2642,6 +2683,7 @@ impl eframe::App for PickerApp {
         let mut action: Option<UiAction> = None;
         let mut search_dirty = false;
         let mut remember_changed = false;
+        let mut empty_height_dirty = false;
         egui::Frame::new()
             .fill(p.bg)
             .inner_margin(Margin::same(14))
@@ -2690,7 +2732,8 @@ impl eframe::App for PickerApp {
                     // настроек), а не голый центр окна; тексты — по причине
                     // (нет установленных / все скрыты или удалены), под ними
                     // единственное действие — открыть настройки. Окно под
-                    // кнопку выросло ровно на `EMPTY_SETTINGS_ZONE_H`.
+                    // кнопку выросло на `EMPTY_SETTINGS_ZONE_H` плюс замер
+                    // реального низа контента (см. `empty_needed_height` ниже).
                     let (rect, _) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), ui.available_height()),
                         Sense::hover(),
@@ -2699,6 +2742,7 @@ impl eframe::App for PickerApp {
                     let (heading, note) = empty_state_texts(lang, self.empty_reason);
                     let focus_needed = !self.empty_settings_focused && self.shots.is_none();
                     let mut settings_clicked = false;
+                    let mut measured_needed = 0.0;
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                         widgets::empty_state(ui, Icon::Window, heading, note);
                         ui.add_space(12.0);
@@ -2715,7 +2759,24 @@ impl eframe::App for PickerApp {
                             settings_clicked = resp.clicked()
                                 || crate::switcheroo_ui::keyboard_activated(ui, &resp);
                         });
+                        // Реальный низ контента — курсор после кнопки: от него
+                        // (а не от констант формулы) считается нужная высота
+                        // окна с полем `EMPTY_BOTTOM_PAD` внутри поверхности.
+                        measured_needed = empty_needed_height(ui.cursor().min.y);
                     });
+                    if measured_needed > self.empty_needed_h + 0.5 {
+                        self.empty_needed_h = measured_needed;
+                    }
+                    // Окно ещё ниже нужной высоты (ресайз в пути или ручное
+                    // сжатие пустого окна) — высота применяется каждый кадр,
+                    // пока не дойдёт: замер абсолютный, колебаний нет.
+                    self.empty_height_pending = self.empty_needed_h > 0.5
+                        && ctx
+                            .input(|i| i.viewport().inner_rect.map(|r| r.height()))
+                            .is_some_and(|h| self.empty_needed_h > h + 0.5);
+                    if self.empty_height_pending {
+                        empty_height_dirty = true;
+                    }
                     if focus_needed {
                         self.empty_settings_focused = true;
                     }
@@ -3293,6 +3354,14 @@ impl eframe::App for PickerApp {
             let search_visible = self.search_visible();
             self.apply_height(&ctx, search_visible);
         }
+        if empty_height_dirty {
+            // Окно ниже замеренной нужной высоты пустого состояния —
+            // применить её (повторяется каждый кадр, пока `inner_rect`
+            // не дойдёт: замер абсолютный, колебаний нет). В снимках —
+            // тоже: кадр пустых сцен ждёт конца роста (см. `shoot_step`).
+            let search_visible = self.search_visible();
+            self.apply_height(&ctx, search_visible);
+        }
         match action {
             Some(UiAction::Confirm(idx)) => self.confirm(&ctx, idx),
             Some(UiAction::ConfirmPrivate(idx)) => self.confirm_with(&ctx, idx, true),
@@ -3714,6 +3783,8 @@ mod tests {
             empty_reason: None,
             outcome: std::sync::Arc::new(std::sync::Mutex::new(None)),
             empty_settings_focused: false,
+            empty_needed_h: 0.0,
+            empty_height_pending: false,
         }
     }
 
@@ -3973,6 +4044,47 @@ mod tests {
         assert_eq!(Scene::EmptyHidden.name(), "empty-hidden");
         assert_eq!(Scene::parse("search-empty"), Scene::SearchEmpty);
         assert_eq!(Scene::SearchEmpty.name(), "search-empty");
+    }
+
+    #[test]
+    fn empty_needed_height_derives_window_from_real_content_bottom() {
+        // Нужная высота: реальный низ контента + поле до кромки + нижнее
+        // поле кадра — абсолютная величина, от текущей высоты не зависит.
+        assert_eq!(
+            empty_needed_height(310.0),
+            310.0 + EMPTY_BOTTOM_PAD + BOTTOM_MARGIN_H
+        );
+        // Замер — пол высоты пустого окна: с нулём высота — формула, с
+        // замером выше формулы — замер, ниже формулы — снова формула.
+        let mut app = test_picker_app();
+        app.browsers = Vec::new();
+        app.choices = Vec::new();
+        app.remember_visible_flag = false;
+        let base = choices_height(&[], false, false, false, DENSITY_COMPACT);
+        assert_eq!(app.window_height(false), base);
+        app.empty_needed_h = base + 16.0;
+        assert_eq!(app.window_height(false), base + 16.0);
+        app.empty_needed_h = base - 16.0;
+        assert_eq!(app.window_height(false), base);
+    }
+
+    #[test]
+    fn empty_picker_enter_and_digits_launch_nothing() {
+        // Переход в настройки не должен ничего открыть: выборов нет, Enter
+        // и цифры — no-op (ранний выход до confirm), исход пуст, окно живо.
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        app.browsers = Vec::new();
+        app.choices = Vec::new();
+        for key in [Key::Enter, Key::Num1, Key::Num2] {
+            let out = run_keys(&ctx, &mut app, vec![key_event(key)]);
+            assert!(!has_close(&out), "пустой picker клавишами не закрывается");
+            assert!(
+                app.outcome.lock().unwrap().is_none(),
+                "клавиши в пустом состоянии исход в настройки не ставят"
+            );
+        }
     }
 
     #[test]
