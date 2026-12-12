@@ -85,6 +85,20 @@ pub enum PickerDensity {
     Large,
 }
 
+/// Положение окна выбора при открытии (решение владельца 12.12.2026):
+/// у курсора — прежнее поведение и значение по умолчанию (старый
+/// settings.json без поля читается так же), по центру экрана — центр
+/// рабочей области активного монитора у курсора, последнее положение —
+/// фактическая внешняя точка после ручного перемещения.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PickerPosition {
+    #[default]
+    AtCursor,
+    Centered,
+    Last,
+}
+
 /// Своя запись браузера: имя, команда (путь к exe), шаблон аргументов с `%1`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomEntry {
@@ -153,6 +167,16 @@ pub struct Settings {
     /// Плотность строк окна выбора; отсутствует в старом файле — компактно.
     #[serde(default)]
     pub picker_density: PickerDensity,
+    /// Положение окна выбора; отсутствует в старом файле — у курсора.
+    #[serde(default)]
+    pub picker_position: PickerPosition,
+    /// Последняя фактическая внешняя позиция окна выбора, физические px
+    /// виртуального экрана (левый верхний угол, отрицательные значения —
+    /// левее/выше основного монитора); `None` — ещё не сохранялась.
+    /// Записывается только в режиме `PickerPosition::Last` при закрытии
+    /// picker (см. `record_picker_last_position`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picker_last_position: Option<[i32; 2]>,
     #[serde(default)]
     pub custom: Vec<CustomEntry>,
     #[serde(default)]
@@ -192,6 +216,8 @@ impl Default for Settings {
             window_height: None,
             font_scale: 100,
             picker_density: PickerDensity::Compact,
+            picker_position: PickerPosition::AtCursor,
+            picker_last_position: None,
             custom: Vec::new(),
             rules: Vec::new(),
             profiles: Vec::new(),
@@ -388,6 +414,16 @@ impl Settings {
         atomic_write_bytes(path, text.as_bytes())
     }
 
+    /// Записать последнюю позицию окна выбора на обычный путь — см.
+    /// [`record_picker_last_position_to`]: файл перечитывается, поэтому
+    /// прочие изменения на диске не затираются копией из открытого окна.
+    pub fn record_picker_last_position(position: [i32; 2]) -> Result<(), String> {
+        match settings_path() {
+            Some(path) => record_picker_last_position_to(&path, position),
+            None => Err("settings path is unavailable".to_string()),
+        }
+    }
+
     pub fn is_hidden(&self, normalized_exe: &str) -> bool {
         self.hidden.iter().any(|h| h == normalized_exe)
     }
@@ -449,6 +485,19 @@ impl Settings {
     pub fn record_order(&mut self, browsers: &[Browser]) {
         self.browser_order = browsers.iter().map(|b| normalize_exe(&b.exe)).collect();
     }
+}
+
+/// Сохранить последнюю позицию окна выбора в файл `path`: активный файл
+/// перечитывается с диска, меняется только `picker_last_position`
+/// (та же позиция — без записи), прочие поля с диска сохраняются как есть —
+/// закрытие picker не перезаписывает изменения, сделанные после его загрузки.
+pub fn record_picker_last_position_to(path: &Path, position: [i32; 2]) -> Result<(), String> {
+    let mut fresh = Settings::load_from(path);
+    if fresh.picker_last_position == Some(position) {
+        return Ok(());
+    }
+    fresh.picker_last_position = Some(position);
+    fresh.save_to(path)
 }
 
 /// Запомнить выбор для сайта: правило с тем же нормализованным шаблоном
@@ -1258,5 +1307,65 @@ mod tests {
             serde_json::from_str(r#"{"theme":"high-contrast-system"}"#).expect("hc json");
         assert_eq!(hc.theme, ThemeCfg::HighContrastSystem);
         assert_eq!(hc.theme.to_kit(), anvil_ui::ThemeChoice::System);
+    }
+
+    #[test]
+    fn picker_position_defaults_to_at_cursor_and_roundtrips() {
+        // Старый файл без полей положения: у курсора, сохранения нет.
+        let loaded: Settings =
+            serde_json::from_str(r#"{"theme":"system","language":"ru"}"#).expect("old json");
+        assert_eq!(loaded.picker_position, PickerPosition::AtCursor);
+        assert_eq!(loaded.picker_last_position, None);
+        // Все три режима и отрицательные координаты — круговой проход через файл.
+        let dir = data_test_dir("picker-position");
+        let path = dir.join("settings.json");
+        for (mode, json) in [
+            (PickerPosition::AtCursor, "\"at_cursor\""),
+            (PickerPosition::Centered, "\"centered\""),
+            (PickerPosition::Last, "\"last\""),
+        ] {
+            let settings = Settings {
+                picker_position: mode,
+                picker_last_position: Some([-1920, 120]),
+                ..Settings::default()
+            };
+            settings.save_to(&path).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                text.contains(json),
+                "режим {mode:?} не записан как {json}: {text}"
+            );
+            let loaded = Settings::load_from(&path);
+            assert_eq!(loaded.picker_position, mode);
+            assert_eq!(loaded.picker_last_position, Some([-1920, 120]));
+            assert_eq!(loaded, settings);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_picker_position_preserves_other_disk_changes() {
+        let dir = data_test_dir("picker-record");
+        let path = dir.join("settings.json");
+        // На диске уже лежат чужие изменения (тема и правило) после загрузки окна.
+        let on_disk = Settings {
+            theme: ThemeCfg::Dark,
+            picker_position: PickerPosition::Last,
+            rules: vec![rule("example.com", r"C:\X\a.exe", true)],
+            ..Settings::default()
+        };
+        on_disk.save_to(&path).unwrap();
+        record_picker_last_position_to(&path, [300, -40]).unwrap();
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.picker_last_position, Some([300, -40]));
+        assert_eq!(loaded.theme, ThemeCfg::Dark);
+        assert_eq!(loaded.picker_position, PickerPosition::Last);
+        assert_eq!(loaded.rules.len(), 1);
+        assert_eq!(loaded.rules[0].pattern, "example.com");
+        // Та же позиция повторно файл не переписывает (mtime тот же байтовый состав).
+        let before = std::fs::read(&path).unwrap();
+        record_picker_last_position_to(&path, [300, -40]).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

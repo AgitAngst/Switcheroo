@@ -150,6 +150,10 @@ const STRINGS: &[(&str, &str)] = &[
     ("Плотность строк", "Row density"),
     ("Компактно", "Compact"),
     ("Крупно", "Large"),
+    ("Положение окна выбора", "Picker position"),
+    ("У курсора", "At cursor"),
+    ("По центру экрана", "Centered on screen"),
+    ("Последнее положение", "Last position"),
 ];
 
 fn text(lang: Lang, key: &str) -> &str {
@@ -2793,6 +2797,7 @@ impl SettingsApp {
         let mut kit_lang = self.config.language;
         let mut font_scale = self.config.font_scale_pct();
         let mut picker_density = self.config.picker_density;
+        let mut picker_position = self.config.picker_position;
         let mut appearance_changed = false;
         let row_label = |ui: &mut egui::Ui, text: &str| {
             ui.label(
@@ -2869,6 +2874,30 @@ impl SettingsApp {
                     ) || appearance_changed;
                 });
             });
+            card_divider(ui, p, 0.0);
+            ui.horizontal(|ui| {
+                row_label(ui, text(lang, "Положение окна выбора"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    appearance_changed = pill_select(
+                        ui,
+                        &mut picker_position,
+                        &[
+                            (
+                                crate::config::PickerPosition::AtCursor,
+                                text(lang, "У курсора"),
+                            ),
+                            (
+                                crate::config::PickerPosition::Centered,
+                                text(lang, "По центру экрана"),
+                            ),
+                            (
+                                crate::config::PickerPosition::Last,
+                                text(lang, "Последнее положение"),
+                            ),
+                        ],
+                    ) || appearance_changed;
+                });
+            });
         });
         ui.add_space(14.0);
         group_label(ui, p, anvil_ui::lang::tr(&ctx, "Обновления"));
@@ -2913,6 +2942,7 @@ impl SettingsApp {
                 }
                 self.config.font_scale = font_scale;
                 self.config.picker_density = picker_density;
+                self.config.picker_position = picker_position;
                 ctx.set_zoom_factor(crate::accent::zoom_factor(font_scale));
                 self.config.language = kit_lang;
                 self.lang = kit_lang.to_kit();

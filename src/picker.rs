@@ -937,6 +937,10 @@ struct PickerApp {
     mru: crate::mru::MruState,
     /// Порядок/предвыбор MRU активны на текущий адрес (нет предвыбора правила).
     mru_active: bool,
+    /// Последняя виденная внешняя позиция окна в физических px (кадр за
+    /// кадром только в памяти; на диск — один раз в `on_exit` и только в
+    /// режиме «Последнее положение», снимки сюда не пишут).
+    last_outer_physical: Option<[i32; 2]>,
 }
 
 /// Предсобранные данные одной подстроки (профиль/контейнер) для панельного
@@ -1093,6 +1097,7 @@ impl PickerApp {
             help_button_id: None,
             mru,
             mru_active,
+            last_outer_physical: None,
         }
     }
 
@@ -1182,6 +1187,24 @@ impl PickerApp {
         )));
     }
 
+    /// Запомнить фактическую внешнюю позицию окна (физические px) на этот
+    /// показ: только поле в памяти, без записи на диск — запись один раз в
+    /// `on_exit`. Снимки реальные настройки не трогают.
+    fn capture_outer_position(&mut self, ctx: &egui::Context) {
+        if self.shots.is_some() {
+            return;
+        }
+        let outer = ctx.input(|i| i.viewport().outer_rect);
+        if let Some(rect) = outer
+            && let Some(physical) = crate::cursor_placement::outer_to_physical(
+                (rect.min.x, rect.min.y),
+                ctx.pixels_per_point(),
+            )
+        {
+            self.last_outer_physical = Some(physical);
+        }
+    }
+
     /// Окно для снимков: выдуманные браузеры, тема и язык — из очереди.
     /// Масштаб — `--scale` запуска (размер снимкового окна в `from_args`
     /// уже умножен на него, окно создаётся при факторе 1.0); реальные
@@ -1264,6 +1287,7 @@ impl PickerApp {
             help_button_id: None,
             mru: crate::mru::MruState::default(),
             mru_active: false,
+            last_outer_physical: None,
         }
     }
 
@@ -2522,8 +2546,11 @@ impl eframe::App for PickerApp {
         if self.shots.is_some() {
             let _ = self.shoot_step(ctx);
         } else {
+            self.capture_outer_position(ctx);
             // Принятые по каналу адреса обрабатываются по очереди; последний
             // определяет финальное состояние, прямой запуск закрывает окно.
+            // Положение открытого окна здесь не трогаем: адрес меняет только
+            // содержимое и высоту, позицию задаёт лишь старт показа.
             for url in crate::ipc::drain_incoming() {
                 if self.apply_incoming_url(ctx, url) {
                     break;
@@ -2538,6 +2565,7 @@ impl eframe::App for PickerApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.capture_outer_position(&ctx);
         let p = Palette::of_ctx(&ctx);
         ui.painter()
             .rect_filled(ui.max_rect(), CornerRadius::ZERO, p.bg);
@@ -3207,6 +3235,23 @@ impl eframe::App for PickerApp {
         }
     }
 
+    fn on_exit(&mut self) {
+        // Режим «Последнее положение»: единственный момент записи — закрытие
+        // окна (успешный запуск, Esc, крестик — все идут сюда; прямой запуск
+        // по принятому адресу — тоже). Файл перечитывается внутри записи,
+        // прочие изменения с диска не затираются; снимки не пишут вовсе.
+        if self.shots.is_some()
+            || self.config.picker_position != crate::config::PickerPosition::Last
+        {
+            return;
+        }
+        if let Some(position) = self.last_outer_physical
+            && let Err(err) = crate::config::Settings::record_picker_last_position(position)
+        {
+            eprintln!("switcheroo: could not save picker position: {err}");
+        }
+    }
+
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         anvil_ui::chrome::clear_color(visuals, crate::accent::MAGENTA)
     }
@@ -3294,12 +3339,28 @@ pub fn run_picker_with_preselect(
         density_of(config.picker_density),
     );
     let zoom = crate::accent::zoom_factor(config.font_scale_pct());
-    // Окно у курсора на его мониторе (решение владельца 11.12.2026); курсор
-    // недоступен — прежний центр экрана. Позиция считается по выросшему
-    // размеру (база по плотности × zoom, как `builder_size` ниже): окно
-    // создаётся при факторе 1.0 и вырастает на зум, а зум окно не двигает —
-    // кламп по базе при 125/150% у края уводил окно за рабочую область (J1).
-    let position = crate::cursor_placement::picker_position(width, initial_height, zoom);
+    // Положение окна выбора из настроек (решение владельца 12.12.2026):
+    // у курсора — прежнее поведение (11.12.2026), по центру экрана — центр
+    // рабочей области монитора курсора, последнее положение — сохранённая
+    // внешняя точка (нет её или монитор отключён — центр). Позиция считается
+    // по выросшему размеру (база по плотности × zoom, как `builder_size`
+    // ниже): окно создаётся при факторе 1.0 и вырастает на зум, а зум окно
+    // не двигает — кламп по базе при 125/150% у края уводил окно за рабочую
+    // область (J1). Недоступна — прежний центр экрана (`centered` ниже).
+    let position = match config.picker_position {
+        crate::config::PickerPosition::AtCursor => {
+            crate::cursor_placement::picker_position(width, initial_height, zoom)
+        }
+        crate::config::PickerPosition::Centered => {
+            crate::cursor_placement::centered_picker_position(width, initial_height, zoom)
+        }
+        crate::config::PickerPosition::Last => crate::cursor_placement::last_picker_position(
+            config.picker_last_position,
+            width,
+            initial_height,
+            zoom,
+        ),
+    };
     // Стартовый размер и границы — базовые точки × зум из настроек: окно
     // создаётся при факторе 1.0, зум ставится в конструкторе приложения
     // (см. `accent::builder_size`); после зума в окне те же точки, что при
@@ -3568,6 +3629,7 @@ mod tests {
             help_button_id: None,
             mru: crate::mru::MruState::default(),
             mru_active: false,
+            last_outer_physical: None,
         }
     }
 
