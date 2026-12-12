@@ -81,7 +81,8 @@ pub(crate) const RAIL_GAP: f32 = 4.0;
 pub(crate) const RIGHT_ZONES_W: f32 =
     SCROLLBAR_RESERVE + CHEV_ZONE_W + RAIL_GAP + MASK_ZONE_W + RAIL_GAP + DIGIT_ZONE_W + 8.0;
 /// У строк браузеров и подстрок сетка одна: кнопка маски занимает свою зону
-/// и на подстроках (там пустая), поэтому цифра и шеврон стоят на одних x.
+/// и на подстроках (рабочая на профилях, приглушённая на контейнерах),
+/// поэтому цифра и шеврон стоят на одних x.
 #[cfg(test)]
 pub(crate) const BROWSER_RIGHT_ZONES_W: f32 = RIGHT_ZONES_W;
 const MAX_WINDOW_H: f32 = 720.0;
@@ -153,6 +154,19 @@ const STRINGS: &[(&str, &str)] = &[
     ("контейнер", "container"),
     ("контейнера", "containers"),
     ("контейнеров", "containers"),
+    ("Нужно расширение", "Extension required"),
+    (
+        "Для открытия ссылки в контейнере нужно расширение «Open external links in a container» — оно обрабатывает ext+container:; без него Firefox такой адрес не откроет.",
+        "Opening a link in a container requires the “Open external links in a container” extension — it handles ext+container:; without it Firefox will not open such an address.",
+    ),
+    (
+        "Приватно в контейнере не открывается: приватное окно не поддерживает контейнеры",
+        "Cannot open privately in a container: a private window does not support containers",
+    ),
+    (
+        "Приватный контейнер недоступен: приватное окно не поддерживает контейнеры; ссылка не открыта.",
+        "Private container unavailable: a private window does not support containers; the link was not opened.",
+    ),
 ];
 
 /// Id поля поиска picker — по нему Ctrl+F/Ctrl+K передают фокус полю.
@@ -1047,6 +1061,7 @@ struct SubPaint {
     is_profile: bool,
     is_container: bool,
     profile_id: String,
+    mask: crate::switcheroo_ui::MaskKind,
 }
 
 /// Одна строка списка выбора: браузер и его извлечённый значок (если есть).
@@ -1057,7 +1072,7 @@ struct PickerRow<'a> {
 
 enum UiAction {
     Confirm(usize),
-    /// Кнопка приватного запуска на строке браузера: тот же путь, что Alt+цифра.
+    /// Кнопка приватного запуска на строке браузера/профиля: тот же путь, что Alt+цифра.
     ConfirmPrivate(usize),
     Retry,
     ChooseOther,
@@ -1424,6 +1439,23 @@ impl PickerApp {
             is_custom,
             privacy,
         );
+        // Приватный контейнер не обещаем: комбинацию приватного окна с
+        // контейнером обработчик ext+container: не поддерживает. Сообщаем
+        // ограничение блоком ошибки и ничего не запускаем — ни обычную
+        // сессию, ни иной профиль/контейнер вместо выбранного.
+        if crate::profiles::privacy_blocked_by_container(&choice, &disc, privacy) {
+            self.error = Some((
+                browser.name.clone(),
+                text(
+                    self.lang,
+                    "Приватный контейнер недоступен: приватное окно не поддерживает контейнеры; ссылка не открыта.",
+                )
+                .to_string(),
+            ));
+            let search_visible = self.search_visible();
+            self.apply_height(ctx, search_visible);
+            return;
+        }
         let transformed = resolved
             .container_name
             .as_ref()
@@ -2353,6 +2385,14 @@ impl PickerApp {
                     is_profile: true,
                     is_container: false,
                     profile_id: pid,
+                    // Маска профиля рабочая тем же путём, что Alt+цифра; профиль
+                    // с контейнером по умолчанию — приглушённая: приватный
+                    // контейнер не обещаем, гейт в confirm_with всё объяснит.
+                    mask: if choice.container.is_some() {
+                        crate::switcheroo_ui::MaskKind::Blocked
+                    } else {
+                        crate::switcheroo_ui::MaskKind::Active
+                    },
                 }
             }
             crate::profiles::ChoiceKind::Container => {
@@ -2384,6 +2424,7 @@ impl PickerApp {
                     is_profile: false,
                     is_container: true,
                     profile_id: pid,
+                    mask: crate::switcheroo_ui::MaskKind::Blocked,
                 }
             }
             crate::profiles::ChoiceKind::Browser => SubPaint {
@@ -2403,6 +2444,7 @@ impl PickerApp {
                 is_profile: false,
                 is_container: false,
                 profile_id: String::new(),
+                mask: crate::switcheroo_ui::MaskKind::Hidden,
             },
         }
     }
@@ -2437,6 +2479,8 @@ impl PickerApp {
             sub.dot,
             sub.digit,
             sub.container_count,
+            sub.mask,
+            sub.is_container,
             density,
         );
     }
@@ -2461,6 +2505,8 @@ impl PickerApp {
         dot: Option<egui::Color32>,
         digit: Option<usize>,
         container_count: Option<usize>,
+        mask_kind: crate::switcheroo_ui::MaskKind,
+        is_container: bool,
         density: RowDensity,
     ) {
         let response = widgets::list_row(
@@ -2523,22 +2569,31 @@ impl PickerApp {
                 }
             }
             ui.add_space(8.0);
-            // Сетка та же, что у браузеров: цифра, пустая зона маски 32,
-            // шеврон 28; у подстроки маски нет.
+            // Сетка та же, что у браузеров: цифра, маска 32 в уже выделенной
+            // зоне, шеврон 28. Клик по маске — приватный запуск этого же
+            // выбора тем же путём, что Alt+цифра (для контейнера — гейт
+            // confirm_with с сообщением об ограничении, без запуска).
             let rail = crate::switcheroo_ui::row_rail(
                 ui,
                 p,
                 lang,
                 response.rect,
                 digit,
-                false,
+                mask_kind,
+                text(
+                    lang,
+                    "Приватно в контейнере не открывается: приватное окно не поддерживает контейнеры",
+                ),
                 p.card,
                 has_expand.then_some(expanded),
                 text(lang, "Контейнеры"),
                 name,
                 idx,
             );
-            if rail.chevron_clicked {
+            if rail.private_clicked && action.is_none() {
+                *action = Some(UiAction::ConfirmPrivate(idx));
+            }
+            if rail.chevron_clicked && action.is_none() {
                 *action = Some(UiAction::ToggleExpand(expand_key.to_string()));
             }
             let name_x = response.rect.left() + 12.0 + indent + density.icon_slot + 8.0;
@@ -2547,6 +2602,10 @@ impl PickerApp {
                 egui::pos2(rail.text_right, response.rect.bottom() - 2.0),
             );
             let mut items: Vec<(String, egui::Color32)> = Vec::new();
+            if is_container {
+                // Видимая причина у самой строки; точная подсказка — по имени ниже.
+                items.push((text(lang, "Нужно расширение").to_string(), Tone::Warning.color(p)));
+            }
             if default_badge {
                 items.push((text(lang, "Основной").to_string(), p.accent_text));
             }
@@ -2569,12 +2628,23 @@ impl PickerApp {
             let name_rect = crate::switcheroo_ui::two_line_text(
                 ui, p, text_area, name, name_font, p.text, &items, mono,
             );
+            let name_tip = if is_container {
+                format!(
+                    "{name}\n{}",
+                    text(
+                        lang,
+                        "Для открытия ссылки в контейнере нужно расширение «Open external links in a container» — оно обрабатывает ext+container:; без него Firefox такой адрес не откроет."
+                    )
+                )
+            } else {
+                name.to_string()
+            };
             ui.interact(
                 name_rect,
                 ui.make_persistent_id(("picker-sub-name", idx)),
                 Sense::hover(),
             )
-            .on_hover_text(name.to_string());
+            .on_hover_text(name_tip);
         });
         if action.is_none() && response.clicked() {
             *action = Some(UiAction::Confirm(idx));
@@ -3197,6 +3267,12 @@ impl eframe::App for PickerApp {
                                             None,
                                             digit,
                                             (cont_count > 0).then_some(cont_count),
+                                            if choice.container.is_some() {
+                                                crate::switcheroo_ui::MaskKind::Blocked
+                                            } else {
+                                                crate::switcheroo_ui::MaskKind::Active
+                                            },
+                                            false,
                                             density,
                                         );
                                     }
@@ -3231,6 +3307,8 @@ impl eframe::App for PickerApp {
                                             dot,
                                             digit,
                                             None,
+                                            crate::switcheroo_ui::MaskKind::Blocked,
+                                            true,
                                             density,
                                         );
                                     }
@@ -4002,6 +4080,144 @@ mod tests {
             }
         }
         assert_eq!(chev_action, Some(UiAction::ToggleExpand { index: 1 }));
+    }
+
+    #[test]
+    fn private_container_choice_reports_limitation_without_launch() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        let container_idx = app
+            .choices
+            .iter()
+            .position(|c| c.kind == crate::profiles::ChoiceKind::Container)
+            .expect("демо-выборы содержат контейнер");
+        app.confirm_with(&ctx, container_idx, true);
+        let (_, message) = app
+            .error
+            .clone()
+            .expect("ограничение показано вместо запуска");
+        assert!(
+            message.contains("Приватный контейнер недоступен"),
+            "{message}"
+        );
+        // Тот же выбор без приватности гейтом не блокируется: ошибка
+        // подставного exe — не текст ограничения.
+        app.error = None;
+        app.confirm_with(&ctx, container_idx, false);
+        let (_, plain) = app.error.clone().expect("подставной exe не запустится");
+        assert!(!plain.contains("Приватный контейнер недоступен"), "{plain}");
+        // Профиль без контейнера приватно тоже не блокируется гейтом.
+        let profile_idx = app
+            .choices
+            .iter()
+            .position(|c| c.kind == crate::profiles::ChoiceKind::Profile && c.container.is_none())
+            .expect("демо-выборы содержат профиль без контейнера");
+        app.error = None;
+        app.confirm_with(&ctx, profile_idx, true);
+        let (_, profile_message) = app.error.clone().expect("подставной exe не запустится");
+        assert!(
+            !profile_message.contains("Приватный контейнер недоступен"),
+            "{profile_message}"
+        );
+    }
+
+    #[test]
+    fn subrow_mask_click_asks_private_for_this_row() {
+        use crate::switcheroo_ui::MaskKind;
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let click_at = |x: f32, y: f32| {
+            let pos = egui::pos2(x, y);
+            [
+                vec![egui::Event::PointerMoved(pos)],
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ]
+        };
+        let run = |events: Vec<egui::Event>, mask_kind: MaskKind, is_container: bool| {
+            let mut action = None;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(440.0, 120.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let p = Palette::of_ctx(ui.ctx());
+                PickerApp::sub_row(
+                    ui,
+                    &p,
+                    7,
+                    false,
+                    Lang::Ru,
+                    false,
+                    &mut action,
+                    PROFILE_SHIFT,
+                    "Profile 1",
+                    "Profile 1",
+                    false,
+                    false,
+                    false,
+                    "key",
+                    None,
+                    None,
+                    Some(3),
+                    None,
+                    mask_kind,
+                    is_container,
+                    DENSITY_COMPACT,
+                );
+            });
+            out.textures_delta.clear();
+            action
+        };
+        // Кадр раскладки, затем клик по центру зоны маски (x=378, как у строки
+        // браузера) и клик по телу строки.
+        let _ = run(vec![], MaskKind::Active, false);
+        let mut mask_action = None;
+        for events in click_at(378.0, 22.0) {
+            if let Some(action) = run(events, MaskKind::Active, false) {
+                mask_action = Some(action);
+            }
+        }
+        assert!(
+            matches!(mask_action, Some(UiAction::ConfirmPrivate(7))),
+            "маска профиля — приватный запуск этой строки, не выбор карточки"
+        );
+        let _ = run(vec![], MaskKind::Active, false);
+        let mut body_action = None;
+        for events in click_at(150.0, 22.0) {
+            if let Some(action) = run(events, MaskKind::Active, false) {
+                body_action = Some(action);
+            }
+        }
+        assert!(
+            matches!(body_action, Some(UiAction::Confirm(7))),
+            "клик по телу строки профиля запускает обычно"
+        );
+        // Приглушённая маска контейнера уходит тем же путём в гейт picker:
+        // действие то же, решение «не запускать» — в confirm_with.
+        let _ = run(vec![], MaskKind::Blocked, true);
+        let mut blocked_action = None;
+        for events in click_at(378.0, 22.0) {
+            if let Some(action) = run(events, MaskKind::Blocked, true) {
+                blocked_action = Some(action);
+            }
+        }
+        assert!(matches!(blocked_action, Some(UiAction::ConfirmPrivate(7))));
     }
 
     #[test]
