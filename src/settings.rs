@@ -31,6 +31,17 @@ const RAIL_WIDE_W: f32 = 144.0;
 /// Рельс строки профиля/контейнера: переключатель 30, зазор 8, слот радио 28.
 const RAIL_PROFILE_W: f32 = 66.0;
 const RAIL_GAP: f32 = 8.0;
+/// Минимальная ширина моно-пути exe во второй строке строки браузера: остаток
+/// текстовой колонки после статуса меньше этого — путь уходит третьей строкой
+/// на всю ширину колонки (полный путь остаётся в подсказке по строке).
+const MIN_INLINE_PATH_W: f32 = 120.0;
+/// Вертикальный разделитель 1 px между статусом второй строки и моно-значением
+/// следом (зазоры по бокам): без него «Основной Default» читается одной фразой.
+const STATUS_SEPARATOR_W: f32 = 1.0;
+const STATUS_SEPARATOR_GAP: f32 = 6.0;
+/// Прирост высоты строки браузера при третьей строке пути: зазор 2 и сама
+/// строка моно (высота второй строки в ROW_H: 2 + имя + 2 + вторая строка).
+const EXTRA_LINE_H: f32 = 20.0;
 
 /// Строки окна настроек: ключ — русская строка, значение — английская.
 const STRINGS: &[(&str, &str)] = &[
@@ -1211,34 +1222,75 @@ fn row_text_width(ui: &egui::Ui, rail_w: f32) -> f32 {
     (ui.available_width() - rail_w - ui.spacing().item_spacing.x).max(56.0)
 }
 
-/// Статус второй строкой, как в picker: точка тона и слово 12.5 тем же тоном
-/// (без пилюли-бейджа). Возвращает занятую ширину вместе с зазором после;
-/// подпись режется по `max_w` раньше моно-пути/цели, но позже имени
-/// (имя — первая строка своей колонки и в обрезке второй не участвует).
-fn status_second_line(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    status: Option<(&str, Tone)>,
-    max_w: f32,
-) -> f32 {
-    let Some((label, tone)) = status else {
-        return 0.0;
-    };
-    let color = tone.color(p);
+/// Показываемая форма подписи статуса и её ширина при колонке `max_w`:
+/// подпись режется раньше моно-пути/цели, но позже имени (имя — первая
+/// строка своей колонки и в обрезке второй не участвует).
+fn status_shown_width(ui: &egui::Ui, label: &str, max_w: f32) -> (String, f32) {
     let font = FontId::proportional(12.5);
     // Минимум 40 px на слово и 64 px на остаток второй строки (путь/цель).
     let budget = (max_w - 74.0).max(40.0);
     let shown = fit_to_width(ui, label, font.clone(), budget);
     let text_w = ui
         .painter()
-        .layout_no_wrap(shown.clone(), font.clone(), color)
+        .layout_no_wrap(shown.clone(), font, egui::Color32::PLACEHOLDER)
         .size()
         .x;
+    (shown, text_w)
+}
+
+/// Ширина второй строки со статусом вместе с хвостом после слова: точка 10,
+/// зазор 4, слово; с разделителем — зазор, черта 1 и зазор, без — только зазор.
+fn status_used_width(text_w: f32, separator: bool) -> f32 {
+    let tail = if separator {
+        STATUS_SEPARATOR_GAP * 2.0 + STATUS_SEPARATOR_W
+    } else {
+        STATUS_SEPARATOR_GAP
+    };
+    10.0 + 4.0 + text_w + tail
+}
+
+/// Моно-путь уходит третьей строкой, когда после статуса в текстовой колонке
+/// остаётся меньше гарантированного минимума: вторая строка для пути нечитаема.
+fn path_wraps_to_third_line(text_w: f32, status_used: f32) -> bool {
+    status_used > 0.0 && text_w - status_used < MIN_INLINE_PATH_W
+}
+
+/// Статус второй строкой, как в picker: точка тона и слово 12.5 тем же тоном
+/// (без пилюли-бейджа). При `separator` после слова — вертикальная черта 1 px
+/// тоном `border_strong` с зазорами по бокам: моно следом читается отдельно
+/// от статуса. Возвращает занятую ширину вместе с хвостом после слова.
+fn status_second_line(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    status: Option<(&str, Tone)>,
+    max_w: f32,
+    separator: bool,
+) -> f32 {
+    let Some((label, tone)) = status else {
+        return 0.0;
+    };
+    let color = tone.color(p);
+    let (shown, text_w) = status_shown_width(ui, label, max_w);
     widgets::dot(ui, tone);
     ui.add_space(4.0);
-    let _ = ui.label(RichText::new(shown).font(font).color(color));
-    ui.add_space(6.0);
-    10.0 + 4.0 + text_w + 6.0
+    let _ = ui.label(
+        RichText::new(shown)
+            .font(FontId::proportional(12.5))
+            .color(color),
+    );
+    if separator {
+        ui.add_space(STATUS_SEPARATOR_GAP);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(STATUS_SEPARATOR_W, 12.0), Sense::hover());
+        ui.painter().vline(
+            rect.center().x,
+            rect.y_range(),
+            Stroke::new(1.0, p.border_strong),
+        );
+        ui.add_space(STATUS_SEPARATOR_GAP);
+    } else {
+        ui.add_space(STATUS_SEPARATOR_GAP);
+    }
+    status_used_width(text_w, separator)
 }
 
 /// Текстовое действие по макету: подпись без подложки (главное — semibold
@@ -2464,7 +2516,7 @@ impl SettingsApp {
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            let used = status_second_line(ui, p, cont_status, text_w);
+                            let used = status_second_line(ui, p, cont_status, text_w, true);
                             let path_color = if hidden { Some(p.faint) } else { None };
                             let mono_text = fit_to_width(
                                 ui,
@@ -2624,8 +2676,25 @@ impl SettingsApp {
                         }
                     };
                     let text_w = row_text_width(ui, RAIL_WIDE_W);
+                    // После статуса на моно-путь может остаться нечитаемый
+                    // остаток («По умолчанию C:\Progra…»): меньше минимума —
+                    // путь третьей строкой на всю текстовую колонку, высота
+                    // строки растёт, рельс действий по x не сдвигается.
+                    let status_used = match status {
+                        Some((label, _)) => {
+                            let (_, w) = status_shown_width(ui, label, text_w);
+                            status_used_width(w, true)
+                        }
+                        None => 0.0,
+                    };
+                    let path_third = path_wraps_to_third_line(text_w, status_used);
+                    let text_h = if path_third {
+                        ROW_H + EXTRA_LINE_H
+                    } else {
+                        ROW_H
+                    };
                     ui.allocate_ui_with_layout(
-                        Vec2::new(text_w, ROW_H),
+                        Vec2::new(text_w, text_h),
                         Layout::top_down(Align::Min),
                         |ui| {
                             ui.add_space(2.0);
@@ -2640,23 +2709,35 @@ impl SettingsApp {
                             ui.label(RichText::new(name_text).font(name_font).color(name_color))
                                 .on_hover_text(browser.name.clone());
                             ui.add_space(2.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                let used = status_second_line(ui, p, status, text_w);
-                                let path_color = if hidden { Some(p.faint) } else { None };
-                                let path_text = fit_to_width(
-                                    ui,
-                                    &browser.exe,
-                                    FontId::monospace(12.5),
-                                    (text_w - used).max(20.0),
-                                );
+                            let path_color = if hidden { Some(p.faint) } else { None };
+                            if path_third {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    let _ = status_second_line(ui, p, status, text_w, false);
+                                });
+                                ui.add_space(2.0);
+                                let path_text =
+                                    fit_to_width(ui, &browser.exe, FontId::monospace(12.5), text_w);
                                 widgets::mono(ui, &path_text, path_color)
                                     .on_hover_text(browser.exe.clone());
-                            });
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    let used = status_second_line(ui, p, status, text_w, true);
+                                    let path_text = fit_to_width(
+                                        ui,
+                                        &browser.exe,
+                                        FontId::monospace(12.5),
+                                        (text_w - used).max(20.0),
+                                    );
+                                    widgets::mono(ui, &path_text, path_color)
+                                        .on_hover_text(browser.exe.clone());
+                                });
+                            }
                         },
                     );
                     ui.allocate_ui_with_layout(
-                        Vec2::new(RAIL_WIDE_W, ROW_H),
+                        Vec2::new(RAIL_WIDE_W, text_h),
                         Layout::right_to_left(Align::Center),
                         |ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
@@ -2788,7 +2869,8 @@ impl SettingsApp {
                                     ui.add_space(2.0);
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 0.0;
-                                        let used = status_second_line(ui, p, prof_status, text_w);
+                                        let used =
+                                            status_second_line(ui, p, prof_status, text_w, true);
                                         let path_color =
                                             if prof_hidden { Some(p.faint) } else { None };
                                         let mono_text = fit_to_width(
@@ -2900,6 +2982,7 @@ impl SettingsApp {
                                             p,
                                             Some((text(lang, "Основной"), Tone::Accent)),
                                             text_w,
+                                            false,
                                         );
                                     });
                                 },
@@ -3144,7 +3227,7 @@ impl SettingsApp {
                             ui.add_space(2.0);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
-                                let used = status_second_line(ui, p, rule_status, text_w);
+                                let used = status_second_line(ui, p, rule_status, text_w, false);
                                 let name_color = if dim { p.faint } else { p.weak };
                                 let target_text = fit_to_width(
                                     ui,
@@ -4107,6 +4190,29 @@ mod tests {
         assert!(profile_rows_visible(&empty, "x", &single));
         let expanded: std::collections::HashSet<String> = ["x".to_string()].into_iter().collect();
         assert!(profile_rows_visible(&expanded, "x", &multi));
+    }
+
+    #[test]
+    fn browser_path_wraps_below_minimum_inline_width() {
+        // Без статуса (used = 0) путь всегда второй строкой, как раньше.
+        assert!(!path_wraps_to_third_line(80.0, 0.0));
+        // Ровно минимум — ещё вторая строка; меньше — третья.
+        assert!(!path_wraps_to_third_line(200.0, 80.0));
+        assert!(path_wraps_to_third_line(200.0, 81.0));
+        assert!(path_wraps_to_third_line(180.0, 120.0));
+        // Длинный статус при обрезанной подписи: остаток по построению мал.
+        assert!(path_wraps_to_third_line(150.0, 103.0));
+    }
+
+    #[test]
+    fn status_separator_counts_into_used_width() {
+        let word = 50.0;
+        assert_eq!(status_used_width(word, false), 10.0 + 4.0 + word + 6.0);
+        assert_eq!(
+            status_used_width(word, true),
+            10.0 + 4.0 + word + STATUS_SEPARATOR_GAP * 2.0 + STATUS_SEPARATOR_W
+        );
+        assert!(status_used_width(word, true) > status_used_width(word, false));
     }
 
     #[test]
