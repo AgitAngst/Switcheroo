@@ -133,27 +133,6 @@ pub(crate) fn header(ui: &mut egui::Ui, p: &Palette, url: &str) {
     });
 }
 
-/// Глаз с диагональю («приватно») по центру прямоугольника (набора eye-off нет).
-fn paint_eye_off(ui: &egui::Ui, centre: egui::Pos2, size: f32, color: egui::Color32) {
-    let (hw, hh) = (size / 2.0, size * 0.31);
-    let mut pts: Vec<egui::Pos2> = Vec::with_capacity(25);
-    for i in 0..=24 {
-        let a = i as f32 / 24.0 * std::f32::consts::TAU;
-        pts.push(egui::pos2(centre.x + a.cos() * hw, centre.y + a.sin() * hh));
-    }
-    let stroke = Stroke::new(1.5, color);
-    ui.painter().add(egui::Shape::line_segment(
-        [
-            egui::pos2(centre.x - hw * 1.15, centre.y - hh * 1.45),
-            egui::pos2(centre.x + hw * 1.15, centre.y + hh * 1.45),
-        ],
-        Stroke::new(1.6, color),
-    ));
-    pts.push(pts[0]);
-    ui.painter().add(egui::Shape::line(pts, stroke));
-    ui.painter().circle_filled(centre, size * 0.13, color);
-}
-
 /// Значок exe по центру слота в боксе с сохранением пропорций.
 fn paint_icon_centred(ui: &egui::Ui, slot: Rect, tex: &egui::TextureHandle, max_box: f32) {
     let ts = tex.size();
@@ -168,209 +147,306 @@ fn paint_icon_centred(ui: &egui::Ui, slot: Rect, tex: &egui::TextureHandle, max_
     );
 }
 
-/// Правый кластер строки аналитическими зонами от правого края: шеврон 30,
-/// счётчик, бейдж, приватная кнопка (только браузер), подпись клавиши.
-/// Возвращает правый край моно-колонки, левый край ближайшего видимого
-/// элемента кластера (по нему обрезается имя — пустые зоны место больше не
-/// занимают), клик шеврона и клик приватной кнопки.
+/// Вид счётчика подстрок: профили или контейнеры.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CountKind {
+    Profiles,
+    Containers,
+}
+
+/// Подпись счётчика второй строки: «3 профиля», «2 profiles».
+pub(crate) fn count_label(lang: Lang, kind: CountKind, n: usize) -> String {
+    let form = match lang {
+        Lang::Ru => {
+            let (one, few, many) = match kind {
+                CountKind::Profiles => ("профиль", "профиля", "профилей"),
+                CountKind::Containers => ("контейнер", "контейнера", "контейнеров"),
+            };
+            if (11..=14).contains(&(n % 100)) {
+                many
+            } else {
+                match n % 10 {
+                    1 => one,
+                    2..=4 => few,
+                    _ => many,
+                }
+            }
+        }
+        Lang::En => match kind {
+            CountKind::Profiles => {
+                if n == 1 {
+                    "profile"
+                } else {
+                    "profiles"
+                }
+            }
+            CountKind::Containers => {
+                if n == 1 {
+                    "container"
+                } else {
+                    "containers"
+                }
+            }
+        },
+    };
+    format!("{n} {}", text(lang, form))
+}
+
+/// Активация кастомной кнопки с клавиатуры: Enter/Space при фокусе.
+pub(crate) fn keyboard_activated(ui: &egui::Ui, resp: &egui::Response) -> bool {
+    resp.has_focus()
+        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space))
+}
+
+/// Силуэт карнавальной маски: цельный, 19×19, с двумя вырезами глаз.
+/// Вырезы рисуются цветом строки — маска лежит на непрозрачной поверхности.
+fn paint_carnival_mask(
+    ui: &egui::Ui,
+    centre: egui::Pos2,
+    size: f32,
+    color: egui::Color32,
+    bg: egui::Color32,
+) {
+    let (cx, cy) = (centre.x, centre.y);
+    let w = size;
+    let h = size * 0.58;
+    // Боковые острия.
+    for side in [-1.0f32, 1.0] {
+        let tip = cx + side * w * 0.50;
+        let base = cx + side * w * 0.38;
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(base, cy - h * 0.18),
+                egui::pos2(tip, cy - h * 0.05),
+                egui::pos2(base, cy + h * 0.30),
+            ],
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
+    // Полотно маски.
+    ui.painter().add(egui::Shape::ellipse_filled(
+        centre,
+        Vec2::new(w * 0.44, h * 0.5),
+        color,
+    ));
+    // Выемка сверху по центру.
+    ui.painter().add(egui::Shape::ellipse_filled(
+        egui::pos2(cx, cy - h * 0.48),
+        Vec2::new(w * 0.10, h * 0.12),
+        bg,
+    ));
+    // Два выреза глаз.
+    for side in [-1.0f32, 1.0] {
+        ui.painter().add(egui::Shape::ellipse_filled(
+            egui::pos2(cx + side * w * 0.18, cy),
+            Vec2::new(w * 0.10, h * 0.16),
+            bg,
+        ));
+    }
+}
+
+/// Правый рельс строки: закреплённая колонка цифры 20, кнопка маски 32 и
+/// слот шеврона 28 (занят по ширине всегда). Статусы живут ниже имени, в
+/// рельс не входят — x маски одинаков на строках с разными статусами.
+pub(crate) struct RowRail {
+    pub text_right: f32,
+    pub chevron_clicked: bool,
+    pub private_clicked: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn right_cluster(
+pub(crate) fn row_rail(
     ui: &mut egui::Ui,
     p: &Palette,
     lang: Lang,
     row_rect: Rect,
     digit: Option<usize>,
-    count: Option<usize>,
-    badge: Option<(&str, Tone)>,
+    mask: bool,
+    mask_bg: egui::Color32,
     chevron: Option<bool>,
-    show_private: bool,
+    chevron_label: &str,
+    name: &str,
     row_idx: usize,
-) -> (f32, f32, bool, bool) {
-    use crate::picker::{
-        BADGE_ZONE_W, CHEV_ZONE_W, COUNT_ZONE_W, KEY_LABEL_ZONE_W, PRIVATE_ZONE_W,
-        SCROLLBAR_RESERVE,
-    };
+) -> RowRail {
+    use crate::picker::{CHEV_ZONE_W, DIGIT_ZONE_W, MASK_ZONE_W, RAIL_GAP, SCROLLBAR_RESERVE};
     let right = row_rect.right() - SCROLLBAR_RESERVE;
-    // Подпись клавиши и колонки бейджа/счётчика/шеврона закреплены от правого
-    // края (эталон: ровные колонки, спокойная строка). Приватная кнопка, когда
-    // справа от неё нет ни бейджа, ни счётчика, ни шеврона, сама встаёт к
-    // правому краю — строка без статуса не оставляет пустую плиту посередине;
-    // с бейджем она остаётся в своей колонке перед ним.
-    let after_key = CHEV_ZONE_W
-        + 2.0
-        + COUNT_ZONE_W
-        + 6.0
-        + BADGE_ZONE_W
-        + 8.0
-        + if show_private {
-            PRIVATE_ZONE_W + 8.0
-        } else {
-            0.0
-        };
-    let digit_left = right - after_key - KEY_LABEL_ZONE_W;
-    let digit_rect = Rect::from_min_size(
-        egui::pos2(digit_left, row_rect.top()),
-        Vec2::new(KEY_LABEL_ZONE_W, row_rect.height()),
-    );
-    let chev_rect = Rect::from_min_size(
+    let chev = Rect::from_min_size(
         egui::pos2(right - CHEV_ZONE_W, row_rect.top()),
         Vec2::new(CHEV_ZONE_W, row_rect.height()),
     );
-    let count_rect = Rect::from_min_size(
-        egui::pos2(chev_rect.left() - 2.0 - COUNT_ZONE_W, row_rect.top()),
-        Vec2::new(COUNT_ZONE_W, row_rect.height()),
+    let mask_slot = Rect::from_min_size(
+        egui::pos2(chev.left() - RAIL_GAP - MASK_ZONE_W, row_rect.top()),
+        Vec2::new(MASK_ZONE_W, row_rect.height()),
     );
-    let badge_rect = Rect::from_min_size(
-        egui::pos2(count_rect.left() - 6.0 - BADGE_ZONE_W, row_rect.top()),
-        Vec2::new(BADGE_ZONE_W, row_rect.height()),
+    let digit_rect = Rect::from_min_size(
+        egui::pos2(mask_slot.left() - RAIL_GAP - DIGIT_ZONE_W, row_rect.top()),
+        Vec2::new(DIGIT_ZONE_W, row_rect.height()),
     );
-    let private_rect = show_private.then(|| {
-        let x = if badge.is_none() && count.is_none() && chevron.is_none() {
-            right - PRIVATE_ZONE_W
-        } else {
-            badge_rect.left() - 8.0 - PRIVATE_ZONE_W
-        };
-        Rect::from_min_size(
-            egui::pos2(x, row_rect.top()),
-            Vec2::new(PRIVATE_ZONE_W, row_rect.height()),
-        )
-    });
-    // Замер видимых элементов кластера: имя заканчивается у ближайшего из них,
-    // а не у начала всей зарезервированной зоны (иначе «Profile 2» резался в
-    // «Pr…» при пустой зоне бейджа — замечание владельца 11.12.2026).
-    let count_w = count
-        .map(|n| {
-            ui.painter()
-                .layout_no_wrap(n.to_string(), FontId::monospace(12.0), p.faint)
-                .size()
-                .x
-        })
-        .unwrap_or(0.0);
-    let badge_w = badge
-        .map(|(label, tone)| {
-            ui.painter()
-                .layout_no_wrap(label.to_string(), anvil_ui::semibold(12.0), tone.color(p))
-                .size()
-                .x
-                + 14.0
-        })
-        .unwrap_or(0.0);
-    let digit_w = digit
-        .map(|d| {
-            let digit = ui
-                .painter()
-                .layout_no_wrap(d.to_string(), FontId::monospace(11.0), p.faint)
-                .size()
-                .x;
-            let word = ui
-                .painter()
-                .layout_no_wrap(
-                    text(lang, "клавиша").to_string(),
-                    FontId::proportional(12.5),
-                    p.faint,
-                )
-                .size()
-                .x;
-            digit + 4.0 + word
-        })
-        .unwrap_or(0.0);
-    let mut content_left = f32::INFINITY;
-    if chevron.is_some() {
-        content_left = content_left.min(chev_rect.left());
-    }
-    if count_w > 0.0 {
-        content_left = content_left.min(count_rect.right() - count_w);
-    }
-    if badge_w > 0.0 {
-        content_left = content_left.min(badge_rect.right() - badge_w);
-    }
-    if let Some(rect) = &private_rect {
-        content_left = content_left.min(rect.left());
-    }
-    if digit_w > 0.0 {
-        content_left = content_left.min(digit_rect.right() - digit_w);
-    }
-    let name_right = if content_left.is_finite() {
-        content_left
-    } else if show_private {
-        row_rect.right() - crate::picker::BROWSER_RIGHT_ZONES_W
-    } else {
-        row_rect.right() - crate::picker::RIGHT_ZONES_W
-    };
-    let zone = |ui: &mut egui::Ui, rect: Rect, f: &dyn Fn(&mut egui::Ui)| {
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(rect)
-                .layout(Layout::right_to_left(Align::Center)),
-            f,
+    // Только цифра; доступная подпись — «Клавиша N — имя».
+    if let Some(n) = digit {
+        ui.painter().text(
+            digit_rect.center(),
+            Align2::CENTER_CENTER,
+            n.to_string(),
+            FontId::monospace(13.0),
+            p.weak,
         );
-    };
+        let label = text(lang, "Клавиша {} — {}")
+            .replacen("{}", &n.to_string(), 1)
+            .replacen("{}", name, 1);
+        ui.interact(
+            digit_rect,
+            ui.make_persistent_id(("switcheroo-digit", row_idx)),
+            Sense::hover(),
+        )
+        .on_hover_text(&label)
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label.clone()));
+    }
+    // Маска: хит-зона 32, значок 19; клик — приватный запуск без выбора режима.
+    let mask_btn = Rect::from_center_size(mask_slot.center(), Vec2::splat(MASK_ZONE_W));
+    let mut private_clicked = false;
+    if mask {
+        let resp = ui.interact(
+            mask_btn,
+            ui.make_persistent_id(("switcheroo-mask", row_idx)),
+            Sense::click(),
+        );
+        let active = resp.hovered() || resp.has_focus();
+        if active {
+            ui.painter()
+                .rect_filled(mask_btn, CornerRadius::same(radius::CONTROL), p.hover);
+        }
+        paint_carnival_mask(
+            ui,
+            mask_btn.center(),
+            19.0,
+            if active { p.text } else { p.weak },
+            if active { p.hover } else { mask_bg },
+        );
+        widgets::focus_ring(ui, mask_btn, &resp, radius::CONTROL);
+        let base = text(lang, "Открыть приватно в {}").replacen("{}", name, 1);
+        let tip = match digit {
+            Some(n) => format!("{base} · Alt+{n}"),
+            None => base.clone(),
+        };
+        let resp = resp
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(tip);
+        private_clicked = resp.clicked() || keyboard_activated(ui, &resp);
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, base.clone())
+        });
+    }
+    // Шеврон: кнопка 28 в своём слоте; без раскрываемой группы слот пуст.
+    let chev_btn = Rect::from_center_size(chev.center(), Vec2::splat(CHEV_ZONE_W));
     let chevron_clicked = if let Some(is_expanded) = chevron {
+        let resp = ui.interact(
+            chev_btn,
+            ui.make_persistent_id(("switcheroo-chevron", row_idx)),
+            Sense::click(),
+        );
+        let active = resp.hovered() || resp.has_focus();
+        if active {
+            ui.painter()
+                .rect_filled(chev_btn, CornerRadius::same(radius::CONTROL), p.hover);
+        }
         let icon = if is_expanded {
             Icon::ChevronUp
         } else {
             Icon::ArrowDown
         };
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(chev_rect)
-                .layout(Layout::right_to_left(Align::Center)),
-            |ui| widgets::icon_button(ui, icon, "").clicked(),
-        )
-        .inner
-    } else {
-        false
-    };
-    zone(ui, count_rect, &|ui| {
-        if let Some(count) = count {
-            ui.label(
-                RichText::new(count.to_string())
-                    .font(FontId::monospace(12.0))
-                    .color(p.faint),
-            );
-        }
-    });
-    zone(ui, badge_rect, &|ui| {
-        if let Some((label, tone)) = badge {
-            widgets::badge(ui, label, tone);
-        }
-    });
-    let private_clicked = if let Some(rect) = private_rect {
-        let hit = Rect::from_center_size(rect.center(), Vec2::splat(PRIVATE_ZONE_W));
-        let resp = ui.interact(
-            hit,
-            ui.make_persistent_id(("switcheroo-private-btn", row_idx)),
-            Sense::click(),
+        anvil_ui::icons::paint(
+            ui.painter(),
+            Rect::from_center_size(chev_btn.center(), Vec2::splat(16.0)),
+            icon,
+            if active { p.text } else { p.weak },
         );
-        let color = if resp.hovered() { p.text } else { p.weak };
-        paint_eye_off(ui, hit.center(), 18.0, color);
-        resp.on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(text(lang, "Приватный режим"))
-            .clicked()
+        widgets::focus_ring(ui, chev_btn, &resp, radius::CONTROL);
+        let resp = resp
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(chevron_label);
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, is_expanded, chevron_label)
+        });
+        resp.clicked() || keyboard_activated(ui, &resp)
     } else {
         false
     };
-    zone(ui, digit_rect, &|ui| {
-        if let Some(d) = digit {
-            ui.label(
-                RichText::new(d.to_string())
-                    .font(FontId::monospace(11.0))
-                    .color(p.faint),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(text(lang, "клавиша"))
-                    .font(FontId::proportional(12.5))
-                    .color(p.weak),
-            );
-        }
-    });
-    (
-        digit_rect.left() - 16.0,
-        name_right,
+    RowRail {
+        text_right: digit_rect.left() - 8.0,
         chevron_clicked,
         private_clicked,
-    )
+    }
+}
+
+/// Две строки текста: имя сверху, ниже статусы/счётчик одной метрикой;
+/// без второй строки имя центрируется по высоте. Возвращает rect имени.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn two_line_text(
+    ui: &egui::Ui,
+    p: &Palette,
+    area: Rect,
+    name: &str,
+    name_font: FontId,
+    name_color: egui::Color32,
+    items: &[(String, egui::Color32)],
+    mono: Option<&str>,
+) -> Rect {
+    let name_w = area.width().max(20.0);
+    let fitted = crate::settings::fit_to_width(ui, name, name_font.clone(), name_w);
+    let name_galley = ui.painter().layout_no_wrap(fitted, name_font, name_color);
+    let second_h = 16.0;
+    let has_second = !items.is_empty() || mono.is_some_and(|m| !m.is_empty());
+    let total = name_galley.size().y + if has_second { 2.0 + second_h } else { 0.0 };
+    let top = area.center().y - total / 2.0;
+    let name_pos = egui::pos2(area.left(), top);
+    ui.painter()
+        .galley(name_pos, name_galley.clone(), name_color);
+    let name_rect = Rect::from_min_size(name_pos, name_galley.size());
+    if !has_second {
+        return name_rect;
+    }
+    let y = top + name_galley.size().y + 2.0;
+    let mut x = area.left();
+    let mut mono_left = area.right();
+    if let Some(mono) = mono.filter(|m| !m.is_empty()) {
+        let mono_font = FontId::monospace(12.5);
+        let max_w = 150.0_f32.min((area.right() - x - 12.0).max(0.0));
+        if max_w >= 20.0 {
+            let fitted = crate::settings::fit_to_width(ui, mono, mono_font.clone(), max_w);
+            let galley = ui.painter().layout_no_wrap(fitted, mono_font, p.weak);
+            let left = area.right() - galley.size().x;
+            ui.painter().galley(
+                egui::pos2(left, y + (16.0 - galley.size().y) / 2.0),
+                galley.clone(),
+                p.weak,
+            );
+            mono_left = left - 12.0;
+        }
+    }
+    for (label, color) in items {
+        let font = FontId::proportional(12.5);
+        let text_w = ui
+            .painter()
+            .layout_no_wrap(label.clone(), font.clone(), *color)
+            .size()
+            .x;
+        let item_w = 11.0 + text_w;
+        if x + item_w > mono_left.min(area.right()) {
+            break;
+        }
+        ui.painter()
+            .circle_filled(egui::pos2(x + 2.5, y + 8.0), 2.5, *color);
+        let galley = ui.painter().layout_no_wrap(label.clone(), font, *color);
+        ui.painter().galley(
+            egui::pos2(x + 11.0, y + (16.0 - galley.size().y) / 2.0),
+            galley,
+            *color,
+        );
+        x += item_w + 10.0;
+    }
+    name_rect
 }
 
 /// Данные карточки браузера (picker собирает из живого состояния).
@@ -379,8 +455,8 @@ pub(crate) struct BrowserCardData<'a> {
     pub name: &'a str,
     pub icon: Option<&'a egui::TextureHandle>,
     pub digit: Option<usize>,
-    pub count: Option<usize>,
-    pub badge: Option<(&'a str, Tone)>,
+    pub count: Option<(usize, CountKind)>,
+    pub statuses: &'a [(&'a str, Tone)],
     pub running: bool,
     pub selected: bool,
     pub has_expand: bool,
@@ -392,9 +468,8 @@ pub(crate) struct BrowserCardData<'a> {
     pub grouped: bool,
 }
 
-/// Карточка браузера по геометрии присланного файла (65px Compact по
-/// плотности, радиус 15, полоса выбора слева), но с иконкой exe и
-/// аналитическими правыми зонами picker. Возвращает rect и действие мыши.
+/// Строка браузера по утверждённой сетке 12.12: значок 28/44, растягиваемый
+/// текст (имя сверху, статусы/счётчик ниже), цифра, маска 32, шеврон 28.
 pub(crate) fn browser_card(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -402,33 +477,26 @@ pub(crate) fn browser_card(
     data: &BrowserCardData<'_>,
 ) -> (Rect, Option<UiAction>) {
     let density = data.density;
+    // Строка не берёт фокус клавиатуры: Tab ведёт к кнопкам маски/шеврона и
+    // помощи, стрелки — по списку.
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), density.browser_h),
-        Sense::click(),
+        Sense::CLICK,
     );
-    // Подсветка строки внутри групповой поверхности — с отступом 1 px от
-    // кромки группы, чтобы её рамка оставалась видна.
-    let highlight = rect.shrink2(Vec2::new(1.0, 1.0));
-    let fill = if data.selected {
+    let base = if data.selected {
         p.raised
     } else if response.hovered() {
         p.hover
     } else {
-        egui::Color32::TRANSPARENT
+        p.card
     };
+    let highlight = rect.shrink2(Vec2::new(1.0, 1.0));
     if data.grouped {
-        if fill != egui::Color32::TRANSPARENT {
+        if data.selected || response.hovered() {
             ui.painter()
-                .rect_filled(highlight, CornerRadius::same(radius::CONTROL), fill);
+                .rect_filled(highlight, CornerRadius::same(radius::CONTROL), base);
         }
     } else {
-        let base = if data.selected {
-            p.raised
-        } else if response.hovered() {
-            p.hover
-        } else {
-            p.card
-        };
         ui.painter()
             .rect_filled(rect, CornerRadius::same(radius::CARD), base);
         ui.painter().rect_stroke(
@@ -446,8 +514,6 @@ pub(crate) fn browser_card(
         );
     }
     if data.selected {
-        // Полоса выбора по геометрии файла: 3×28 по центру строки, как у
-        // строки списка набора.
         let stripe = Rect::from_center_size(
             egui::pos2(highlight.left() + 3.0, rect.center().y),
             Vec2::new(3.0, 28.0),
@@ -460,8 +526,6 @@ pub(crate) fn browser_card(
         egui::pos2(rect.left() + 12.0 + density.icon_slot / 2.0, cy),
         Vec2::splat(density.icon_slot),
     );
-    // Плитка значка как в эталоне настроек: квадрат тона группы, без рамки;
-    // настоящий значок exe или инициал лежит на ней.
     ui.painter()
         .rect_filled(slot, CornerRadius::same(radius::CONTROL), tile_fill(p));
     match data.icon {
@@ -481,43 +545,47 @@ pub(crate) fn browser_card(
     let icon_resp = ui.interact(
         slot,
         ui.make_persistent_id(("picker-browser-icon", data.index)),
-        Sense::click(),
+        Sense::CLICK,
     );
     let folder_clicked = icon_resp.secondary_clicked();
-    // Точка запущенного браузера после слота, на центре строки.
-    if data.running {
-        ui.painter().circle_filled(
-            egui::pos2(rect.left() + 12.0 + density.icon_slot + 11.5, cy),
-            3.5,
-            p.success,
-        );
-    }
-    let (_, name_right, chev_clicked, private_clicked) = right_cluster(
+    let rail = row_rail(
         ui,
         p,
         lang,
         rect,
         data.digit,
-        data.count,
-        data.badge,
-        data.has_expand.then_some(data.expanded),
         true,
+        base,
+        data.has_expand.then_some(data.expanded),
+        text(lang, "Профили"),
+        data.name,
         data.index,
     );
-    // Имя браузера — полужирным, как строки браузеров в настройках; кончается
-    // у ближайшего видимого элемента правого кластера (см. right_cluster).
-    let name_font = anvil_ui::semibold(density.browser_name_size);
-    let name_x =
-        rect.left() + 12.0 + density.icon_slot + 8.0 + if data.running { 14.0 } else { 0.0 };
-    let name_max = (name_right - 12.0 - name_x).max(40.0);
-    let fitted_name = crate::settings::fit_to_width(ui, data.name, name_font.clone(), name_max);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(fitted_name, name_font.clone(), p.text);
-    let gy = cy - galley.size().y / 2.0;
-    ui.painter()
-        .galley(egui::pos2(name_x, gy), galley.clone(), p.text);
-    let name_rect = Rect::from_min_size(egui::pos2(name_x, gy), galley.size());
+    let text_x = rect.left() + 12.0 + density.icon_slot + 8.0;
+    let text_area = Rect::from_min_max(
+        egui::pos2(text_x, rect.top() + 2.0),
+        egui::pos2(rail.text_right, rect.bottom() - 2.0),
+    );
+    let mut items: Vec<(String, egui::Color32)> = Vec::new();
+    if data.running {
+        items.push((text(lang, "Запущен").to_string(), p.success));
+    }
+    for (label, tone) in data.statuses {
+        items.push(((*label).to_string(), tone.color(p)));
+    }
+    if let Some((n, kind)) = data.count {
+        items.push((count_label(lang, kind, n), p.weak));
+    }
+    let name_rect = two_line_text(
+        ui,
+        p,
+        text_area,
+        data.name,
+        anvil_ui::semibold(density.browser_name_size),
+        p.text,
+        &items,
+        None,
+    );
     ui.interact(
         name_rect,
         ui.make_persistent_id(("picker-browser-name", data.index)),
@@ -537,10 +605,10 @@ pub(crate) fn browser_card(
     if folder_clicked {
         return (rect, Some(UiAction::Folder { index: data.index }));
     }
-    if private_clicked {
+    if rail.private_clicked {
         return (rect, Some(UiAction::Private { index: data.index }));
     }
-    if chev_clicked {
+    if rail.chevron_clicked {
         return (rect, Some(UiAction::ToggleExpand { index: data.index }));
     }
     if card_clicked {
@@ -693,101 +761,49 @@ pub(crate) fn remember_card(
     }
 }
 
-/// Чип сочетания клавиш в стиле файла: рамка с текстом клавиши.
-fn shortcut_chip(ui: &mut egui::Ui, p: &Palette, key: &str, rare: bool) {
-    let fill = if rare { p.bg } else { p.raised };
-    let text_color = if rare { p.faint } else { p.text };
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(
-            1.0,
-            if rare { p.border_strong } else { p.border },
-        ))
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(Margin::symmetric(5, 3))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(key)
-                    .font(FontId::proportional(11.0))
-                    .color(text_color),
-            );
-        });
-}
-
-/// Две строки подсказок клавиш (состав прежний, две строки детерминированно):
-/// первая обычным весом, вторая редкая faint. Ширина замеряется заранее:
-/// не влезает — межгрупповые зазоры сжимаются 6→2.
-pub(crate) fn hint_rows(ui: &mut egui::Ui, p: &Palette, lang: Lang) {
-    let row1: &[(&[&str], &str)] = &[
-        (&["↑", "↓"], "выбор"),
-        (&["Enter"], "открыть"),
-        (&["1–9"], "открыть"),
-    ];
-    let row2: &[(&[&str], &str)] = &[
-        (&["Alt+1–9"], "приватно"),
-        (&["Ctrl+C"], "копировать"),
-        (&["F1"], "закрепить"),
-        (&["Esc"], "отмена"),
-    ];
-    let measure = |ui: &egui::Ui, groups: &[(&[&str], &str)], rare: bool, group_gap: f32| -> f32 {
-        let chip_font = FontId::proportional(11.0);
-        let label_font = FontId::proportional(if rare { 11.5 } else { 12.0 });
-        let color = if rare { p.faint } else { p.weak };
-        groups
-            .iter()
-            .map(|(keys, label)| {
-                let keys_w: f32 = keys
-                    .iter()
-                    .map(|k| {
-                        ui.painter()
-                            .layout_no_wrap(k.to_string(), chip_font.clone(), p.text)
-                            .size()
-                            .x
-                            + 12.0
-                    })
-                    .sum::<f32>()
-                    + 3.0 * (keys.len().saturating_sub(1) as f32);
-                let label_w = ui
-                    .painter()
-                    .layout_no_wrap(text(lang, label).to_string(), label_font.clone(), color)
-                    .size()
-                    .x;
-                keys_w + 3.0 + label_w
-            })
-            .sum::<f32>()
-            + group_gap * (groups.len().saturating_sub(1) as f32)
-    };
-    for (row_i, (groups, rare)) in [(row1, false), (row2, true)].iter().enumerate() {
-        if row_i == 0 {
-            ui.add_space(8.0);
-        } else {
-            ui.add_space(4.0);
-        }
-        let avail = ui.available_width() - 2.0;
-        let group_gap = if measure(ui, groups, *rare, 6.0) <= avail {
-            6.0
-        } else {
-            2.0
-        };
-        ui.horizontal(|ui| {
+/// Нижняя строка окна: слева «↑ ↓ Выбор · Enter Открыть», справа кнопка
+/// «Все клавиши». Одна строка по макету; возвращает ответ кнопки и признак
+/// активации (клик или Enter/Space при фокусе).
+pub(crate) fn footer_row(ui: &mut egui::Ui, p: &Palette, lang: Lang) -> (egui::Response, bool) {
+    ui.add_space(8.0);
+    let mut activated = false;
+    let response = ui
+        .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for (gi, (keys, label)) in groups.iter().enumerate() {
-                if gi > 0 {
-                    ui.add_space(group_gap);
+            for (i, key) in ["↑", "↓"].iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(2.0);
                 }
-                for (ki, key) in keys.iter().enumerate() {
-                    if ki > 0 {
-                        ui.add_space(3.0);
-                    }
-                    shortcut_chip(ui, p, key, *rare);
-                }
-                ui.add_space(3.0);
-                ui.label(
-                    RichText::new(text(lang, label))
-                        .font(FontId::proportional(if *rare { 11.5 } else { 12.0 }))
-                        .color(if *rare { p.faint } else { p.weak }),
-                );
+                let _ = widgets::kbd(ui, key);
             }
-        });
-    }
+            ui.add_space(5.0);
+            ui.label(
+                RichText::new(text(lang, "Выбор"))
+                    .font(FontId::proportional(12.5))
+                    .color(p.weak),
+            );
+            ui.add_space(8.0);
+            ui.label(RichText::new("·").size(12.5).color(p.faint));
+            ui.add_space(8.0);
+            let _ = widgets::kbd(ui, "Enter");
+            ui.add_space(5.0);
+            ui.label(
+                RichText::new(text(lang, "Открыть"))
+                    .font(FontId::proportional(12.5))
+                    .color(p.weak),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let resp = widgets::button(
+                    ui,
+                    widgets::Kind::Secondary,
+                    None,
+                    text(lang, "Все клавиши"),
+                );
+                activated = resp.clicked() || keyboard_activated(ui, &resp);
+                resp
+            })
+            .inner
+        })
+        .inner;
+    (response, activated)
 }
