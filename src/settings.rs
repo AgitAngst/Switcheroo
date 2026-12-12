@@ -1112,8 +1112,13 @@ fn pill_select<T: PartialEq + Copy>(
     }
 }
 
-/// Вкладки окна настроек по макету: три равные колонки, подпись слева колонки,
-/// под выбранной — акцентная полоска 3px шириной 84 поверх общей черты.
+/// Вкладки окна настроек по утверждённому макету (12.12): три равные области
+/// на всю ширину содержимого; подпись по центру своей области в обоих языках
+/// и состояниях — полужирность выбранной геометрию не двигает: горизонтальный
+/// центр считается от фактической ширины глифов, вертикаль — от центра области
+/// (замер по снимкам всех трёх вкладок: центры и базовая линия совпадают
+/// при любом выборе, см. §12 гайдлайна). Индикатор занимает всю выбранную
+/// область — зона кнопки и зона индикатора одни и те же.
 fn settings_tabs(ui: &mut egui::Ui, p: &Palette, lang: Lang, tab: &mut usize) {
     let labels = [
         text(lang, "Браузеры"),
@@ -1142,6 +1147,9 @@ fn settings_tabs(ui: &mut egui::Ui, p: &Palette, lang: Lang, tab: &mut usize) {
             *tab = i;
         }
         let selected = *tab == i;
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, *label)
+        });
         let mut color = if selected { p.text } else { p.weak };
         if resp.hovered() && !selected {
             color = p.text;
@@ -1153,17 +1161,19 @@ fn settings_tabs(ui: &mut egui::Ui, p: &Palette, lang: Lang, tab: &mut usize) {
         };
         let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
         ui.painter().galley(
-            egui::pos2(slot.left() + 8.0, slot.center().y - galley.size().y / 2.0),
+            egui::pos2(
+                slot.center().x - galley.size().x / 2.0,
+                slot.center().y - galley.size().y / 2.0,
+            ),
             galley,
             color,
         );
         widgets::focus_ring(ui, slot, &resp, 6);
         resp.on_hover_cursor(CursorIcon::PointingHand);
         if selected {
-            let bar_w = 84.0f32.min((slot_w - 16.0).max(24.0));
             let bar = egui::Rect::from_min_max(
-                egui::pos2(slot.left() + 8.0, rect.bottom() - 3.0),
-                egui::pos2(slot.left() + 8.0 + bar_w, rect.bottom()),
+                egui::pos2(slot.left(), rect.bottom() - 3.0),
+                egui::pos2(slot.right(), rect.bottom()),
             );
             ui.painter()
                 .rect_filled(bar, CornerRadius::same(1), p.accent);
