@@ -2,7 +2,7 @@
 //! и флагом `--settings`. Диалоги редакторов повторяют кадры и поля макетов
 //! `editor-mockup.html`/`settings-mockup.html` из scratch (380 px, поля кита).
 
-use crate::browsers::{Browser, exe_stem, normalize_exe, tokenize};
+use crate::browsers::{Browser, exe_stem, normalize_exe, split_custom_command, tokenize};
 use crate::config::{CustomEntry, LangCfg, Settings, effective_browsers};
 use crate::picker::{Shots, truncate};
 use crate::rules::{
@@ -74,6 +74,11 @@ const STRINGS: &[(&str, &str)] = &[
     ("Изменить браузер", "Edit browser"),
     ("Имя", "Name"),
     ("Команда", "Command"),
+    ("Обзор…", "Browse…"),
+    ("Открыть папку", "Open folder"),
+    ("Ошибка", "Error"),
+    ("Путь настроек недоступен", "Settings path is unavailable"),
+    ("Не удалось открыть папку", "Could not open the folder"),
     ("Аргументы", "Arguments"),
     ("Укажите команду", "Specify a command"),
     ("Такая запись уже есть", "This entry already exists"),
@@ -130,6 +135,7 @@ const STRINGS: &[(&str, &str)] = &[
     ("Данные", "Data"),
     ("Экспорт настроек", "Export settings"),
     ("Сохранено: {}", "Saved: {}"),
+    ("Сохранено:", "Saved:"),
     ("Импорт", "Import"),
     ("Импорт настроек?", "Import settings?"),
     (
@@ -294,6 +300,9 @@ pub struct SettingsApp {
     backup_choice: usize,
     /// Итог действий «Данные»: пусто — строка ещё не занималась.
     data_result: Option<Result<String, String>>,
+    /// Точный путь реально созданной экспортом копии; показывается моноширинным
+    /// рядом с причиной (секция «Данные»), длинные пути режутся с подсказкой.
+    exported_path: Option<PathBuf>,
     data_confirm: Option<DataConfirm>,
     /// Исход окна наружу: адрес из тест-кнопки «Открыть».
     outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
@@ -377,6 +386,7 @@ impl SettingsApp {
             },
             backup_choice: 0,
             data_result: None,
+            exported_path: None,
             data_confirm: None,
             outcome,
             close_after_test: false,
@@ -419,10 +429,16 @@ impl SettingsApp {
             persist: false,
             shots: Some(shots),
             register_result: None,
-            // Снимки настоящих резервных копий не показывают и не трогают.
-            backup_files: Vec::new(),
+            // Снимки настоящих резервных копий не показывают и не трогают:
+            // пути в сцене выдуманные, длинный путь экспорта обрезан по ширине.
+            backup_files: vec![PathBuf::from(
+                r"C:\Users\Example\AppData\Local\Switcheroo\backups\settings-20260101-120000.json",
+            )],
             backup_choice: 0,
             data_result: None,
+            exported_path: Some(PathBuf::from(
+                r"C:\Users\Example\AppData\Local\Switcheroo\backups\archive\2026\settings-20260101-120000.json",
+            )),
             data_confirm: None,
             outcome: std::sync::Arc::new(std::sync::Mutex::new(None)),
             close_after_test: false,
@@ -452,7 +468,7 @@ impl SettingsApp {
         let custom_norms: Vec<String> = config
             .custom
             .iter()
-            .map(|c| normalize_exe(&c.command))
+            .map(|c| crate::config::custom_norm(&c.command))
             .collect();
         browsers
             .into_iter()
@@ -552,35 +568,67 @@ impl SettingsApp {
         };
     }
 
+    /// Локализованный префикс ошибки секции «Данные» рядом с деталью ОС.
+    fn data_error(&self, detail: &str) -> String {
+        format!("{}: {detail}", text(self.lang, "Ошибка"))
+    }
+
     fn export_settings(&mut self) {
         self.data_result = None;
+        self.exported_path = None;
         if !self.persist {
             return;
         }
         // Копия — побайтовая копия файла; перед ней текущее состояние на диске.
         self.save();
         let Some(active) = crate::config::settings_path() else {
-            self.data_result = Some(Err("settings path is unavailable".to_string()));
+            self.data_result = Some(Err(
+                self.data_error(text(self.lang, "Путь настроек недоступен"))
+            ));
             return;
         };
         match crate::config::export_settings_copy(&active, &crate::config::backup_stamp_now()) {
             Ok(path) => {
-                let filename = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
                 self.refresh_backups();
                 if let Some(pos) = self.backup_files.iter().position(|p| p == &path) {
                     self.backup_choice = pos;
                 }
-                self.data_result = Some(Ok(fill1(text(self.lang, "Сохранено: {}"), &filename)));
+                // Точный путь именно созданной копии — корнем самой копии.
+                self.exported_path = Some(path);
             }
-            Err(err) => self.data_result = Some(Err(err)),
+            Err(err) => self.data_result = Some(Err(self.data_error(&err))),
+        }
+    }
+
+    /// Открыть фактическую папку `backups` активного файла (портативный
+    /// режим — рядом с exe, обычный — в LOCALAPPDATA). Папка создаётся при
+    /// отсутствии, чтобы доступ к импорту был и до первого экспорта.
+    /// Explorer сам не открывается: только по действию пользователя.
+    fn open_backups_folder(&mut self) {
+        if !self.persist {
+            return;
+        }
+        let Some(active) = crate::config::settings_path() else {
+            self.data_result = Some(Err(
+                self.data_error(text(self.lang, "Путь настроек недоступен"))
+            ));
+            return;
+        };
+        let dir = crate::config::backups_dir(&active);
+        let opened = std::fs::create_dir_all(&dir)
+            .map_err(|e| e.to_string())
+            .and_then(|()| crate::browsers::open_folder(&dir));
+        if let Err(err) = opened {
+            self.data_result = Some(Err(format!(
+                "{}: {err}",
+                text(self.lang, "Не удалось открыть папку")
+            )));
         }
     }
 
     fn request_import(&mut self) {
         self.data_result = None;
+        self.exported_path = None;
         if !self.persist {
             return;
         }
@@ -589,7 +637,7 @@ impl SettingsApp {
         };
         match crate::config::validate_settings_file(&chosen) {
             Ok(_) => self.data_confirm = Some(DataConfirm::Import { path: chosen }),
-            Err(err) => self.data_result = Some(Err(err)),
+            Err(err) => self.data_result = Some(Err(self.data_error(&err))),
         }
     }
 
@@ -644,7 +692,7 @@ impl SettingsApp {
                         .config
                         .custom
                         .iter()
-                        .find(|c| normalize_exe(&c.command) == norm)
+                        .find(|c| crate::config::custom_norm(&c.command) == norm)
                     {
                         self.browser_editor = Some(BrowserEditor {
                             name: entry.name.clone(),
@@ -683,7 +731,7 @@ impl SettingsApp {
                         .config
                         .custom
                         .iter()
-                        .map(|c| normalize_exe(&c.command))
+                        .map(|c| crate::config::custom_norm(&c.command))
                         .collect();
                     browsers
                         .iter()
@@ -865,10 +913,13 @@ impl SettingsApp {
             self.tab = item.tab;
             match item.dialog {
                 1 => {
+                    // Сцена редактора: выдуманный путь в кавычках с пробелами —
+                    // виден «Обзор…» и неблокирующее «Путь не найден».
                     self.browser_editor = Some(BrowserEditor {
-                        name: String::new(),
-                        command: String::new(),
-                        args: String::new(),
+                        name: "Example Tools".to_string(),
+                        command: r#""C:\Program Files\Example Tools\example-browser.exe""#
+                            .to_string(),
+                        args: "--single-argument %1".to_string(),
                         editing: None,
                     });
                 }
@@ -1247,6 +1298,17 @@ fn error_line(ui: &mut egui::Ui, p: &Palette, message: &str) {
     });
 }
 
+/// Неблокирующее предупреждение поля (например, путь не найден): тот же вид,
+/// но тоном warning — сохранение оно не запрещает.
+fn warning_line(ui: &mut egui::Ui, p: &Palette, message: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+        anvil_ui::icons::paint(ui.painter(), rect, Icon::Warning, p.warning);
+        ui.add_space(5.0);
+        ui.label(RichText::new(message).size(13.0).color(p.warning));
+    });
+}
+
 /// Ряд кнопок диалога: главная справа, «Отмена» левее (паттерн `widgets::confirm`).
 fn dialog_buttons(
     ui: &mut egui::Ui,
@@ -1286,10 +1348,12 @@ enum BrowserEditorError {
 impl BrowserEditor {
     fn validate(&self, app: &SettingsApp) -> Option<BrowserEditorError> {
         let command = self.command.trim();
-        if command.is_empty() {
+        // Пуст после разбора (в т.ч. голые кавычки) — та же ошибка, что пустое поле.
+        if split_custom_command(command).0.trim().is_empty() {
             return Some(BrowserEditorError::EmptyCommand);
         }
-        let norm = normalize_exe(command);
+        // Дубль — по раскрытому exe: кавычки и %VAR% ту же запись не прячут.
+        let norm = crate::config::custom_norm(command);
         let self_norm = self.editing.as_deref();
         // Строки окна уже содержат найденные и свои записи (включая скрытые).
         let dup = app
@@ -1309,6 +1373,9 @@ impl SettingsApp {
             return;
         };
         let error = editor.validate(self);
+        // Неблокирующая проверка пути: отсутствует — предупреждение под полем,
+        // главную кнопку оно не отключает (путь может появиться позже).
+        let path_missing = error.is_none() && !crate::config::command_path_exists(&editor.command);
         let title = if editor.editing.is_some() {
             text(self.lang, "Изменить браузер").to_string()
         } else {
@@ -1316,6 +1383,7 @@ impl SettingsApp {
         };
         let mut open = true;
         let mut save = false;
+        let mut browse_clicked = false;
         let modal = Modal::new(egui::Id::new("switcheroo-browser-editor"))
             .frame(modal_frame(ctx))
             .backdrop_color(egui::Color32::from_black_alpha(if p.dark {
@@ -1349,7 +1417,21 @@ impl SettingsApp {
                         ui.add_space(2.0);
                         text_field(ui, "sw-editor-name", &mut editor.name, false, false, "");
                         ui.add_space(2.0);
-                        ui.label(RichText::new(text(self.lang, "Команда")).color(p.text));
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(text(self.lang, "Команда")).color(p.text));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::button(
+                                    ui,
+                                    widgets::Kind::Secondary,
+                                    None,
+                                    text(self.lang, "Обзор…"),
+                                )
+                                .clicked()
+                                {
+                                    browse_clicked = true;
+                                }
+                            });
+                        });
                         ui.add_space(2.0);
                         text_field(
                             ui,
@@ -1367,6 +1449,10 @@ impl SettingsApp {
                             Some(BrowserEditorError::Duplicate) => {
                                 ui.add_space(4.0);
                                 error_line(ui, p, text(self.lang, "Такая запись уже есть"));
+                            }
+                            None if path_missing => {
+                                ui.add_space(4.0);
+                                warning_line(ui, p, text(self.lang, "Путь не найден"));
                             }
                             None => {
                                 ui.add_space(4.0);
@@ -1421,11 +1507,25 @@ impl SettingsApp {
         if modal.should_close() {
             open = false;
         }
+        if browse_clicked && self.shots.is_none() {
+            // Нативный диалог — после кадра редактора; отмена возвращает None
+            // и все поля остаются как были.
+            if let Some(picked) =
+                crate::browsers::pick_executable(text(self.lang, "Обзор…"), &editor.command)
+            {
+                editor.command = picked;
+            }
+        }
         if save {
+            // Кавычки сняты, %VAR% сохранены как введены; хвостовые аргументы
+            // из строки команды (если вставили целиком) идут перед полем
+            // «Аргументы», прежние команды без хвоста не меняются.
+            let (exe_part, mut args) = split_custom_command(&editor.command);
+            args.extend(tokenize(editor.args.trim()));
             let entry = CustomEntry {
                 name: editor.name.trim().to_string(),
-                command: editor.command.trim().to_string(),
-                args: tokenize(editor.args.trim()),
+                command: exe_part.trim().to_string(),
+                args,
             };
             match &editor.editing {
                 Some(norm) => {
@@ -1433,7 +1533,7 @@ impl SettingsApp {
                         .config
                         .custom
                         .iter_mut()
-                        .find(|c| normalize_exe(&c.command) == *norm)
+                        .find(|c| crate::config::custom_norm(&c.command) == *norm)
                     {
                         *slot = entry;
                     }
@@ -1805,7 +1905,7 @@ impl SettingsApp {
                     if custom {
                         self.config
                             .custom
-                            .retain(|c| normalize_exe(&c.command) != norm);
+                            .retain(|c| crate::config::custom_norm(&c.command) != norm);
                     } else if !self.config.is_removed(&norm) {
                         self.config.removed.push(norm.clone());
                     }
@@ -1907,7 +2007,7 @@ impl SettingsApp {
                 (Some(DataConfirm::Reset), Some(active)) => {
                     crate::config::reset_settings_file(active)
                 }
-                _ => Err("settings path is unavailable".to_string()),
+                _ => Err(text(self.lang, "Путь настроек недоступен").to_string()),
             };
             match outcome {
                 Ok(config) => {
@@ -1918,9 +2018,10 @@ impl SettingsApp {
                     } else {
                         text(self.lang, "Настройки сброшены")
                     };
+                    self.exported_path = None;
                     self.data_result = Some(Ok(message.to_string()));
                 }
-                Err(err) => self.data_result = Some(Err(err)),
+                Err(err) => self.data_result = Some(Err(self.data_error(&err))),
             }
         } else if open {
             // Подтверждение остаётся открытым.
@@ -2930,6 +3031,7 @@ impl SettingsApp {
         let mut export_clicked = false;
         let mut import_clicked = false;
         let mut reset_clicked = false;
+        let mut open_folder_clicked = false;
         group_card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if widgets::button(
@@ -2976,26 +3078,64 @@ impl SettingsApp {
                 });
             });
             ui.add_space(6.0);
+            // Итог — рядом с причиной: ошибка поверх прочего, затем точный путь
+            // созданной копии (моно, обрезан по ширине карточки, полный — в
+            // подсказке: окно путь не раздвигает), затем прочие итоги.
             match &self.data_result {
-                Some(Ok(message)) => {
-                    ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                        anvil_ui::icons::paint(ui.painter(), rect, Icon::Check, p.success);
-                        ui.add_space(5.0);
-                        ui.label(RichText::new(message.clone()).size(13.0).color(p.success));
-                    });
-                }
                 Some(Err(err)) => {
                     ui.horizontal(|ui| {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                         anvil_ui::icons::paint(ui.painter(), rect, Icon::Warning, p.danger);
                         ui.add_space(5.0);
-                        widgets::mono(ui, err, Some(p.danger));
+                        let fitted =
+                            fit_to_width(ui, err, FontId::monospace(12.5), ui.available_width());
+                        widgets::mono(ui, &fitted, Some(p.danger)).on_hover_text(err.clone());
+                    });
+                }
+                _ if self.exported_path.is_some() => {
+                    let full = self
+                        .exported_path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        anvil_ui::icons::paint(ui.painter(), rect, Icon::Check, p.success);
+                        ui.add_space(5.0);
+                        ui.label(
+                            RichText::new(text(lang, "Сохранено:"))
+                                .size(13.0)
+                                .color(p.success),
+                        );
+                        ui.add_space(4.0);
+                        let fitted =
+                            fit_to_width(ui, &full, FontId::monospace(12.5), ui.available_width());
+                        widgets::mono(ui, &fitted, Some(p.success)).on_hover_text(full.clone());
+                    });
+                }
+                Some(Ok(message)) => {
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        anvil_ui::icons::paint(ui.painter(), rect, Icon::Check, p.success);
+                        ui.add_space(5.0);
+                        let fitted = fit_to_width(
+                            ui,
+                            message,
+                            FontId::proportional(13.0),
+                            ui.available_width(),
+                        );
+                        ui.label(RichText::new(fitted).size(13.0).color(p.success))
+                            .on_hover_text(message.clone());
                     });
                 }
                 None => {
                     let _ = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
                 }
+            }
+            ui.add_space(4.0);
+            if text_action(ui, p, text(lang, "Открыть папку"), false, p.weak, true).clicked()
+            {
+                open_folder_clicked = true;
             }
             ui.add_space(2.0);
             card_divider(ui, p, 0.0);
@@ -3016,6 +3156,9 @@ impl SettingsApp {
         }
         if import_clicked {
             self.request_import();
+        }
+        if open_folder_clicked {
+            self.open_backups_folder();
         }
         if reset_clicked && self.persist {
             self.data_result = None;

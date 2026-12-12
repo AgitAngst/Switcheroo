@@ -153,7 +153,7 @@ fn run_url(url: String) -> ExitCode {
                             || config
                                 .custom
                                 .iter()
-                                .any(|c| browsers::normalize_exe(&c.command) == target_norm)
+                                .any(|c| config::custom_norm(&c.command) == target_norm)
                         {
                             profiles::Discovered::default()
                         } else {
@@ -183,7 +183,7 @@ fn run_url(url: String) -> ExitCode {
                     let disc = if config
                         .custom
                         .iter()
-                        .any(|c| browsers::normalize_exe(&c.command) == target_norm)
+                        .any(|c| config::custom_norm(&c.command) == target_norm)
                     {
                         profiles::Discovered::default()
                     } else {

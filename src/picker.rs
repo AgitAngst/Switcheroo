@@ -845,7 +845,16 @@ impl Shots {
                 ),
             ],
             Scene::Error => [width, shots_list_h + 132.0],
-            Scene::Settings => [WIDTH, 420.0],
+            // Снимок программной вкладки — высотой окна в максимуме: иначе
+            // секция «Данные» уезжает под сгиб прокрутки и в снимок не попадает.
+            Scene::Settings => [
+                WIDTH,
+                if tab == 2 {
+                    crate::config::WINDOW_MAX_HEIGHT
+                } else {
+                    420.0
+                },
+            ],
             // Поиск «exa» по демо-выборам: один отфильтрованный браузер + строка поиска.
             Scene::Search => {
                 let demo = demo_choices();
@@ -1287,7 +1296,7 @@ impl PickerApp {
             .config
             .custom
             .iter()
-            .any(|c| crate::browsers::normalize_exe(&c.command) == norm);
+            .any(|c| crate::config::custom_norm(&c.command) == norm);
         let resolved = crate::profiles::resolve_choice_privacy(
             &choice,
             &disc,
@@ -3239,7 +3248,7 @@ pub fn run_picker_with_preselect(
     let custom_norms: std::collections::HashSet<String> = config
         .custom
         .iter()
-        .map(|c| crate::browsers::normalize_exe(&c.command))
+        .map(|c| crate::config::custom_norm(&c.command))
         .collect();
     let discovered: std::collections::HashMap<String, crate::profiles::Discovered> = browsers
         .iter()

@@ -5,6 +5,7 @@
 //! проверяются обычными тестами на выдуманных данных.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::process::{Child, Command};
 
 /// Одна запись `Clients\StartMenuInternet` как её прочитал реестр: имя ключа,
@@ -200,6 +201,125 @@ pub fn expand_env(text: &str, env: &BTreeMap<String, String>) -> String {
 /// Окружение текущего процесса как карта для [`expand_env`].
 pub fn current_env() -> BTreeMap<String, String> {
     std::env::vars().collect()
+}
+
+/// Разобрать поле «Команда» своей записи на exe и хвостовые аргументы той же
+/// строки: кавычечный exe (путь с пробелами) и exe без кавычек до `.exe`
+/// разбирает [`parse_command`]; переменные `%VAR%` остаются как введены
+/// (раскрытие — отдельно, см. [`expanded_command_exe`]). Без кавычек и без
+/// `.exe` вся строка целиком считается exe: путь с пробелами без расширения
+/// не режется по первому пробелу. Пустая строка — пустой exe без аргументов.
+pub fn split_custom_command(command: &str) -> (String, Vec<String>) {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return (String::new(), Vec::new());
+    }
+    if let Some(parsed) = parse_command(trimmed) {
+        let quoted = trimmed.starts_with('"');
+        if quoted || parsed.exe.to_lowercase().ends_with(".exe") {
+            return (parsed.exe, parsed.args);
+        }
+    }
+    (trimmed.trim_matches('"').to_string(), Vec::new())
+}
+
+/// Exe из поля «Команда» своей записи (кавычки сняты, `%VAR%` как есть).
+pub fn command_exe(command: &str) -> String {
+    split_custom_command(command).0
+}
+
+/// Exe из поля «Команда» с раскрытыми `%VAR%` окружения по карте `env`.
+pub fn expanded_command_exe(command: &str, env: &BTreeMap<String, String>) -> String {
+    expand_env(&command_exe(command), env)
+}
+
+/// Нормализованный exe поля «Команда» (`%VAR%` раскрыты, кавычки сняты) —
+/// единая форма для дублей, порядка, скрытости и надгробий своих записей.
+pub fn normalized_command_exe(command: &str, env: &BTreeMap<String, String>) -> String {
+    normalize_exe(&expanded_command_exe(command, env))
+}
+
+/// Нативный диалог выбора exe («Обзор…», GetOpenFileNameW): начальный
+/// каталог — папка текущего exe команды, если она задана. `Some(путь)` —
+/// выбор подтвержден; `None` — отмена или диалог недоступен, вызывающий
+/// сохраняет исходные поля. Не-Windows — всегда `None`.
+pub fn pick_executable(title: &str, current_command: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        pick_executable_windows(title, current_command)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, current_command);
+        None
+    }
+}
+
+#[cfg(windows)]
+fn pick_executable_windows(title: &str, current_command: &str) -> Option<String> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR,
+        OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let expanded = expanded_command_exe(current_command, &current_env());
+    let initial_dir = if expanded.is_empty() {
+        None
+    } else {
+        Path::new(&expanded)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| wide(&p.to_string_lossy()))
+    };
+    let filter_text = "Executable files (*.exe)\u{0}*.exe\u{0}All files (*.*)\u{0}*.*\u{0}\u{0}";
+    let filter = wide(filter_text);
+    let title_wide = wide(title);
+    let def_ext = wide("exe");
+    let mut buffer = vec![0u16; 32768];
+    // Владелец диалога — окно настроек по заголовку; нет окна — без владельца.
+    let owner_title = wide("Switcheroo");
+    let owner = unsafe { FindWindowW(std::ptr::null(), owner_title.as_ptr()) };
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = buffer.as_mut_ptr();
+    ofn.nMaxFile = buffer.len() as u32;
+    if let Some(dir) = &initial_dir {
+        ofn.lpstrInitialDir = dir.as_ptr();
+    }
+    ofn.lpstrTitle = title_wide.as_ptr();
+    ofn.lpstrDefExt = def_ext.as_ptr();
+    ofn.Flags =
+        OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    let picked = unsafe { GetOpenFileNameW(&mut ofn) };
+    if picked == 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    let chosen = String::from_utf16_lossy(&buffer[..end]);
+    (!chosen.is_empty()).then_some(chosen)
+}
+
+/// Открыть папку в проводнике Windows; ошибка запуска — строкой вызывающему
+/// (показать рядом с причиной, а не молча в журнал). Не-Windows — ошибка.
+pub fn open_folder(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("explorer is unavailable".to_string())
+    }
 }
 
 /// Подставить ссылку в шаблон аргументов: вместо каждого `%1`/`%s` во всех
@@ -488,6 +608,56 @@ mod tests {
         let parsed = parse_command(r"C:\foo.exe.old\real.exe --flag").unwrap();
         assert_eq!(parsed.exe, r"C:\foo.exe.old\real.exe");
         assert_eq!(parsed.args, ["--flag"]);
+    }
+
+    #[test]
+    fn split_custom_command_quoted_spaces_with_tail_args() {
+        let (exe, tail) =
+            split_custom_command(r#""C:\Program Files\Example\example.exe" --flag %1"#);
+        assert_eq!(exe, r"C:\Program Files\Example\example.exe");
+        assert_eq!(tail, ["--flag", "%1"]);
+    }
+
+    #[test]
+    fn split_custom_command_unquoted_spaces_and_env_stay_intact() {
+        let (exe, tail) = split_custom_command(r"C:\Program Files\Example IE\iexplore.exe --flag");
+        assert_eq!(exe, r"C:\Program Files\Example IE\iexplore.exe");
+        assert_eq!(tail, ["--flag"]);
+        let (exe, tail) = split_custom_command(r"%ProgramFiles%\Example\ex.exe");
+        assert_eq!(exe, r"%ProgramFiles%\Example\ex.exe");
+        assert!(tail.is_empty());
+    }
+
+    #[test]
+    fn split_custom_command_no_extension_keeps_whole_line() {
+        // Путь с пробелами без .exe не режется по первому пробелу.
+        let (exe, tail) = split_custom_command(r"C:\My Tools\browser");
+        assert_eq!(exe, r"C:\My Tools\browser");
+        assert!(tail.is_empty());
+        assert_eq!(split_custom_command(""), (String::new(), Vec::new()));
+        assert_eq!(split_custom_command("\"\"").0, "");
+    }
+
+    #[test]
+    fn expanded_and_normalized_command_exe_handle_quotes_and_vars() {
+        let env = env(&[("ProgramFiles", r"C:\PF")]);
+        assert_eq!(
+            expanded_command_exe(r#""C:\Program Files\Example\example.exe""#, &env),
+            r"C:\Program Files\Example\example.exe"
+        );
+        assert_eq!(
+            expanded_command_exe(r"%ProgramFiles%\Example\ex.exe", &env),
+            r"C:\PF\Example\ex.exe"
+        );
+        // Одна и та же запись в кавычках и без — один нормализованный exe.
+        assert_eq!(
+            normalized_command_exe(r#""C:\Program Files\Example\example.exe""#, &env),
+            normalized_command_exe(r"C:\Program Files\Example\example.exe", &env)
+        );
+        assert_eq!(
+            normalized_command_exe(r"%ProgramFiles%\Example\ex.exe", &env),
+            r"c:\pf\example\ex.exe"
+        );
     }
 
     #[test]
