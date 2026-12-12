@@ -255,6 +255,26 @@ pub struct Match<'a> {
     pub rule: &'a Rule,
 }
 
+/// Дубликат редактора правила: другое правило (индекс не `exclude`) с тем же
+/// разобранным шаблоном и тем же профилем. Сравнение шаблонов — семантическое
+/// ([`classify`]): регистр, порт и завершающая точка нормализуются им же,
+/// `*.youtube.com` равен голому `youtube.com`, а `=youtube.com` — нет.
+/// Профиль входит в идентичность правила — как в `config::upsert_rule`:
+/// тот же шаблон с другим профилем дублем не считается. Редактирование
+/// самого себя (`exclude` — индекс редактируемого) дублем не является.
+pub fn find_duplicate_rule(
+    rules: &[Rule],
+    exclude: Option<usize>,
+    pattern: &Pattern,
+    profile: Option<&ProfileRef>,
+) -> Option<usize> {
+    rules.iter().enumerate().position(|(i, r)| {
+        Some(i) != exclude
+            && r.profile.as_ref() == profile
+            && classify(&r.pattern).is_ok_and(|existing| existing == *pattern)
+    })
+}
+
 /// Лучшее включённое правило для хоста: класс exact>domain>zone, затем больше
 /// меток, затем точный хост, затем раньше в списке.
 pub fn best_rule<'a>(host: &str, rules: &'a [Rule]) -> Option<Match<'a>> {
@@ -498,5 +518,70 @@ mod tests {
         let mut open = rule("example.com");
         open.action = RuleAction::Open;
         assert!(!serde_json::to_string(&open).unwrap().contains("action"));
+    }
+
+    #[test]
+    fn duplicate_rule_normalized_and_self_excluded() {
+        let rules = [rule("YouTube.COM."), rule("=example.com")];
+        let bare = classify("youtube.com").unwrap();
+        // Тот же домен в другой записи и с портом — дубль; себя пропускаем.
+        assert_eq!(find_duplicate_rule(&rules, None, &bare, None), Some(0));
+        assert_eq!(find_duplicate_rule(&rules, Some(0), &bare, None), None);
+        let with_port = classify("YOUTUBE.COM:8443").unwrap();
+        assert_eq!(find_duplicate_rule(&rules, None, &with_port, None), Some(0));
+        // Wildcard-форма того же домена семантически равна голому шаблону.
+        let wildcard = classify("*.youtube.com").unwrap();
+        assert_eq!(bare, wildcard);
+        assert_eq!(find_duplicate_rule(&rules, None, &wildcard, None), Some(0));
+        // Точный хост — другой шаблон, с голым не дублируется.
+        let exact = classify("=youtube.com").unwrap();
+        assert_eq!(find_duplicate_rule(&rules, None, &exact, None), None);
+        let exact_example = classify("=example.com").unwrap();
+        assert_eq!(
+            find_duplicate_rule(&rules, None, &exact_example, None),
+            Some(1)
+        );
+        assert_eq!(
+            find_duplicate_rule(&rules, Some(1), &exact_example, None),
+            None
+        );
+    }
+
+    #[test]
+    fn duplicate_rule_profile_is_part_of_identity() {
+        let mut with_profile = rule("youtube.com");
+        with_profile.profile = Some(ProfileRef {
+            profile: "Profile 1".to_string(),
+            container: None,
+        });
+        let rules = [with_profile];
+        let pattern = classify("youtube.com").unwrap();
+        // Без профиля и с другим профилем это не дубль (как upsert).
+        assert_eq!(find_duplicate_rule(&rules, None, &pattern, None), None);
+        let other = ProfileRef {
+            profile: "Profile 2".to_string(),
+            container: None,
+        };
+        assert_eq!(
+            find_duplicate_rule(&rules, None, &pattern, Some(&other)),
+            None
+        );
+        let same = ProfileRef {
+            profile: "Profile 1".to_string(),
+            container: None,
+        };
+        assert_eq!(
+            find_duplicate_rule(&rules, None, &pattern, Some(&same)),
+            Some(0)
+        );
+        // Контейнер тоже различает правила.
+        let with_container = ProfileRef {
+            profile: "Profile 1".to_string(),
+            container: Some("2".to_string()),
+        };
+        assert_eq!(
+            find_duplicate_rule(&rules, None, &pattern, Some(&with_container)),
+            None
+        );
     }
 }

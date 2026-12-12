@@ -108,6 +108,15 @@ const STRINGS: &[(&str, &str)] = &[
         "Создастся правило: {} → {}",
         "Rule will be created: {} → {}",
     ),
+    (
+        "Не применится — правило {} → {}",
+        "Will not apply — rule {} → {}",
+    ),
+    (
+        "Браузер открыт, но правило не сохранено",
+        "Browser opened, but the rule was not saved",
+    ),
+    ("Повторить сохранение", "Retry saving"),
     ("Запоминать для этого сайта", "Remember this site"),
     (
         "Ваш выбор будет запомнен для следующих визитов",
@@ -222,6 +231,13 @@ const PROFILE_SHIFT: f32 = 8.0;
 const REMEMBER_ZONE_H: f32 = 102.0;
 /// Строка предпросмотра правила: зазор 4 + строка 16.
 const PREVIEW_ZONE_H: f32 = 20.0;
+/// Предупреждение о побеждающем существующем правиле под превью: зазор 2 +
+/// две строки по 16 (длинное предупреждение переносится в карточке; окно
+/// следует за высотой точно так же, как за превью).
+const WARNING_ZONE_H: f32 = 34.0;
+/// Выдуманный текст отказа сохранения для снимков `--save-error` и сцены
+/// `save-error` (только демо-окно; реальный файл снимками не трогается).
+pub(crate) const SHOT_SAVE_ERROR: &str = "The system cannot find the path specified. (os error 3)";
 /// Нижняя строка подсказок: одна строка 28 px с полями 8 сверху и 4 снизу.
 const HINT_ZONE_H: f32 = 40.0;
 /// Нижнее поле кадра под подсказками (то же, что поля окна 14).
@@ -580,6 +596,12 @@ fn error_block_height(name: &str, message: &str) -> f32 {
     (120.0 + lines * 16.0).max(152.0)
 }
 
+/// Высота блока ошибки сохранения запомненного правила: та же геометрия,
+/// что у блока ошибки запуска (заголовок + моно-текст + кнопки).
+fn save_error_block_height(message: &str) -> f32 {
+    error_block_height("", message)
+}
+
 /// Выдуманные браузеры для сцен снимков: никаких настоящих имён и путей.
 pub(crate) fn demo_browsers() -> Vec<Browser> {
     vec![
@@ -639,6 +661,13 @@ pub(crate) enum Scene {
     Help,
     HelpSmall,
     HelpMin,
+    /// Браузер уже открыт успешно, но запись запомненного правила отказала:
+    /// блок ошибки сохранения с повтором только сохранения и закрытием без
+    /// повторного запуска.
+    SaveError,
+    /// Отмеченное запоминание, но существующее точное правило реально
+    /// побеждает новое: предупреждение в карточке запоминания.
+    RememberWarning,
 }
 
 impl Scene {
@@ -652,6 +681,8 @@ impl Scene {
             "help" => Scene::Help,
             "help-small" => Scene::HelpSmall,
             "help-min" => Scene::HelpMin,
+            "save-error" => Scene::SaveError,
+            "remember-warning" => Scene::RememberWarning,
             _ => Scene::List,
         }
     }
@@ -667,6 +698,8 @@ impl Scene {
             Scene::Help => "help",
             Scene::HelpSmall => "help-small",
             Scene::HelpMin => "help-min",
+            Scene::SaveError => "save-error",
+            Scene::RememberWarning => "remember-warning",
         }
     }
 }
@@ -724,6 +757,9 @@ pub struct Shots {
     pub(crate) remember: bool,
     /// `--favicon`: снимок picker с выдуманной иконкой сайта у домена (только сцены).
     pub(crate) favicon: bool,
+    /// `--save-error`: снимок окна настроек с выдуманной ошибкой сохранения
+    /// (только сцена настроек; picker ошибку показывает сценой `save-error`).
+    pub(crate) save_error: bool,
     /// `--density large|compact`: плотность строк снимков picker (по умолчанию компактно).
     pub(crate) density: crate::config::PickerDensity,
     /// `--scale 1.0|1.25|1.5`: масштаб текста снимков (зум egui); размер
@@ -818,6 +854,7 @@ impl Shots {
         // снимковое окно создаётся при факторе 1.0 (см. `accent::builder_size`).
         let remember_shot = args.iter().skip(1).any(|a| a == "--remember");
         let favicon_shot = args.iter().skip(1).any(|a| a == "--favicon");
+        let save_error_shot = args.iter().skip(1).any(|a| a == "--save-error");
         let density_cfg = match value("--density").as_deref() {
             Some("large") => crate::config::PickerDensity::Large,
             _ => crate::config::PickerDensity::Compact,
@@ -845,6 +882,17 @@ impl Shots {
                 ),
             ],
             Scene::Error => [width, shots_list_h + 132.0],
+            // Браузер открыт и отмечено запоминание: превью + блок ошибки
+            // сохранения (минимум 152, как блок ошибки запуска).
+            Scene::SaveError => [
+                width,
+                choices_height(&demo_choices(), true, true, false, density) + 152.0,
+            ],
+            // Превью правила + строка предупреждения в карточке.
+            Scene::RememberWarning => [
+                width,
+                choices_height(&demo_choices(), true, true, false, density) + WARNING_ZONE_H,
+            ],
             Scene::Settings => [WIDTH, 420.0],
             // Поиск «exa» по демо-выборам: один отфильтрованный браузер + строка поиска.
             Scene::Search => {
@@ -868,6 +916,7 @@ impl Shots {
             failed: Default::default(),
             remember: remember_shot,
             favicon: favicon_shot,
+            save_error: save_error_shot,
             density: density_cfg,
             scale,
         })
@@ -937,6 +986,21 @@ struct PickerApp {
     mru: crate::mru::MruState,
     /// Порядок/предвыбор MRU активны на текущий адрес (нет предвыбора правила).
     mru_active: bool,
+    /// Браузер уже успешно запущен в этом показе: повторный выбор строки,
+    /// Enter, цифры и «Повторить» браузер второй раз не запускают — только
+    /// повтор сохранения правила или закрытие без него.
+    launched: bool,
+    /// Отказ сохранения запомненного правила после успешного запуска:
+    /// текст ошибки ОС; окно остаётся открыто с блоком рядом с карточкой
+    /// запоминания, а не закрывается молча в stderr.
+    save_error: Option<String>,
+    /// Предупреждение о реально побеждающем существующем правиле было
+    /// показано в прошлом кадре (высота окна следует за появлением/уходом).
+    warning_on: bool,
+    /// Путь записи настроек вместо обычного (только тесты; `None` — обычный
+    /// `config.save()`), чтобы фактический сбой и повтор гонялись временными
+    /// файлами без касания настоящих настроек.
+    persist_path: Option<PathBuf>,
 }
 
 /// Предсобранные данные одной подстроки (профиль/контейнер) для панельного
@@ -972,6 +1036,10 @@ enum UiAction {
     ConfirmPrivate(usize),
     Retry,
     ChooseOther,
+    /// Повтор только сохранения запомненного правила (браузер уже открыт).
+    RetrySave,
+    /// Закрыть окно после успешного запуска без повторного сохранения.
+    CloseLaunched,
     ToggleExpand(String),
 }
 
@@ -1093,6 +1161,10 @@ impl PickerApp {
             help_button_id: None,
             mru,
             mru_active,
+            launched: false,
+            save_error: None,
+            warning_on: false,
+            persist_path: None,
         }
     }
 
@@ -1161,10 +1233,75 @@ impl PickerApp {
             search_visible,
             density_of(self.config.picker_density),
         );
-        if let Some((name, message)) = &self.error {
-            h = (h + error_block_height(name, message)).min(720.0);
+        if self.remember_warning_text().is_some() {
+            h += WARNING_ZONE_H;
         }
-        h
+        if let Some(message) = &self.save_error {
+            h += save_error_block_height(message);
+        }
+        if let Some((name, message)) = &self.error {
+            h += error_block_height(name, message);
+        }
+        h.min(MAX_WINDOW_H)
+    }
+
+    /// Предупреждение карточки запоминания: существующее включённое правило
+    /// реально победит то, что создастся для выбранного сейчас браузера
+    /// (симуляция `config::remember_competitor` тем же резолвером, что
+    /// маршрутизация). Профиль выбранного учитывается; прежние правила
+    /// не двигаются и не удаляются — конкуренту просто сообщают.
+    fn remember_warning_text(&self) -> Option<String> {
+        if !(self.remember && self.remember_visible_flag) {
+            return None;
+        }
+        let choice = self.choices.get(self.selected)?;
+        let browser = self.browsers.get(choice.browser)?;
+        let norm = crate::browsers::normalize_exe(&browser.exe);
+        let disc = self.discovered.get(&norm).cloned().unwrap_or_default();
+        let prefs = self.config.profiles_for(&norm).cloned();
+        let stored = crate::profiles::stored_profile_ref(choice, &disc, prefs.as_ref());
+        let host = crate::rules::host_of(&self.url);
+        let winner = crate::config::remember_competitor(&self.config, &host, &browser.exe, stored)?;
+        let target_name = self
+            .browsers
+            .iter()
+            .find(|b| crate::browsers::normalize_exe(&b.exe) == winner.target)
+            .map(|b| b.name.clone())
+            .unwrap_or_else(|| winner.target.clone());
+        Some(
+            text(self.lang, "Не применится — правило {} → {}")
+                .replacen("{}", &winner.pattern, 1)
+                .replacen("{}", &target_name, 1),
+        )
+    }
+
+    /// Запись настроек тем путём, что задан окну (`persist_path` — только
+    /// тесты с временными файлами; обычное окно пишет `config.save()`).
+    fn persist_config(&self) -> Result<(), String> {
+        match &self.persist_path {
+            Some(path) => self.config.save_to(path),
+            None => self.config.save(),
+        }
+    }
+
+    /// Повтор сохранения запомненного правила после успешного запуска:
+    /// браузер второй раз не запускается, запоминание не применяется заново
+    /// (правило уже в конфиге в памяти) — только запись на диск. Успех
+    /// закрывает окно; отказ остаётся блоком ошибки рядом с карточкой.
+    fn retry_pending_save(&mut self, ctx: &egui::Context) {
+        if !self.launched {
+            return;
+        }
+        match self.persist_config() {
+            Ok(()) => {
+                self.save_error = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(err) => {
+                eprintln!("switcheroo: could not save remembered rule: {err}");
+                self.save_error = Some(err);
+            }
+        }
     }
 
     fn apply_height(&self, ctx: &egui::Context, search_visible: bool) {
@@ -1264,6 +1401,10 @@ impl PickerApp {
             help_button_id: None,
             mru: crate::mru::MruState::default(),
             mru_active: false,
+            launched: false,
+            save_error: None,
+            warning_on: false,
+            persist_path: None,
         }
     }
 
@@ -1272,6 +1413,11 @@ impl PickerApp {
     }
 
     fn confirm_with(&mut self, ctx: &egui::Context, idx: usize, privacy: bool) {
+        // Браузер уже открыт успешно (в т.ч. сохранение правила после этого
+        // отказало): второй запуск выбором строки/Enter/цифрой не делается.
+        if self.launched {
+            return;
+        }
         let Some(choice) = self.choices.get(idx).cloned() else {
             return;
         };
@@ -1307,29 +1453,46 @@ impl PickerApp {
             &current_env(),
         ) {
             Ok(_child) => {
-                // MRU: успешный запуск — недавний выбор хоста, по любому пути
-                // сюда (клик/Enter/цифра/Alt+цифра/повтор; приватный запуск
-                // отмечает тот же базовый выбор). Снимки сюда не доходят,
-                // но флаг страхует: демо-окно реальный файл не трогает.
+                // Браузер открыт: дальше в этом показе запуска не будет
+                // (см. guard в начале `confirm_with`), что бы ни отказало
+                // в сохранении ниже.
+                self.launched = true;
+                // MRU необязателен и отделён от правила: его отказ записи —
+                // только журнал; он не блокирует сохранение правила и не
+                // показывает ошибку пользователю (история недавнего выбора,
+                // не настройка). Снимки сюда не доходят, но флаг страхует:
+                // демо-окно реальный файл не трогает.
                 if self.shots.is_none() {
                     self.mru.mark(&self.url, &norm, &choice);
                     if let Err(err) = self.mru.save() {
                         eprintln!("switcheroo: could not save recent choice: {err}");
                     }
                 }
-                // Запоминаем только после успешного запуска; ошибка сохранения
-                // не отменяет уже открытый браузер — только журнал в stderr.
+                // Запоминание — только после успешного запуска. Отказ записи
+                // отрезает от успешности запуска: браузер уже открыт, окно
+                // не закрывается, а показывает блок ошибки сохранения рядом
+                // с карточкой запоминания; повтор — только запись на диск
+                // (`retry_pending_save`), запуск не дублируется.
                 if self.remember && self.remember_visible_flag {
                     let host = crate::rules::host_of(&self.url);
                     let prefs = self.config.profiles_for(&norm).cloned();
                     let stored =
                         crate::profiles::stored_profile_ref(&choice, &disc, prefs.as_ref());
                     crate::config::upsert_rule(&mut self.config, &host, &browser.exe, stored);
-                    if let Err(err) = self.config.save() {
-                        eprintln!("switcheroo: could not save remembered rule: {err}");
+                    match self.persist_config() {
+                        Ok(()) => {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Err(err) => {
+                            eprintln!("switcheroo: could not save remembered rule: {err}");
+                            self.save_error = Some(err);
+                            let search_visible = self.search_visible();
+                            self.apply_height(ctx, search_visible);
+                        }
                     }
+                } else {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close)
             }
             Err(e) => {
                 let message = e.to_string();
@@ -1414,11 +1577,37 @@ impl PickerApp {
                     self.browsers = demo_browsers();
                     self.error = None;
                 }
+                Scene::SaveError | Scene::RememberWarning => {
+                    self.browsers = demo_browsers();
+                    self.error = None;
+                }
             }
             self.discovered = demo_discovered();
             self.config = demo_picker_config();
             self.config.picker_density = shots.density;
             self.remember = shots.remember;
+            self.launched = false;
+            self.save_error = None;
+            self.warning_on = false;
+            if item.scene == Scene::SaveError {
+                // Выдуманный показ: браузер открыт, запоминание отмечено,
+                // запись правила отказала — блок ошибки сохранения.
+                self.launched = true;
+                self.remember = true;
+                self.save_error = Some(SHOT_SAVE_ERROR.to_string());
+            }
+            if item.scene == Scene::RememberWarning {
+                // Выдуманное конкурирующее точное правило на Demo Browser:
+                // запоминание в Example реально не применится.
+                self.remember = true;
+                self.config.rules.push(crate::rules::Rule {
+                    pattern: "=example.com".to_string(),
+                    target: crate::browsers::normalize_exe(&demo_browsers()[1].exe),
+                    enabled: true,
+                    profile: None,
+                    action: crate::rules::RuleAction::Open,
+                });
+            }
             self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
             self.choices = crate::profiles::build_choices(
                 &self.browsers,
@@ -2434,6 +2623,11 @@ impl PickerApp {
         self.remember = false;
         self.remember_visible_flag = remember_visible(&url, self.browsers.len());
         self.error = None;
+        // Новый адрес — новый показ по смыслу: прежний успешный запуск и его
+        // ошибка сохранения к нему не относятся.
+        self.launched = false;
+        self.save_error = None;
+        self.warning_on = false;
         self.search_query.clear();
         self.search_active = false;
         self.help_open = false;
@@ -2550,6 +2744,7 @@ impl eframe::App for PickerApp {
         let mut action: Option<UiAction> = None;
         let mut search_dirty = false;
         let mut remember_changed = false;
+        let mut warning_now = false;
         egui::Frame::new()
             .fill(p.bg)
             .inner_margin(Margin::same(14))
@@ -2592,6 +2787,8 @@ impl eframe::App for PickerApp {
                 }
                 ui.add_space(12.0);
 
+                let warning_text = self.remember_warning_text();
+                warning_now = warning_text.is_some();
                 if self.browsers.is_empty() {
                     // Пустое состояние — такая же спокойная групповая
                     // поверхность, как список (эталон настроек), а не голый
@@ -2621,9 +2818,12 @@ impl eframe::App for PickerApp {
                     } else {
                         0.0
                     }) + (if preview_on { PREVIEW_ZONE_H } else { 0.0 })
-                        + self.error.as_ref().map_or(HINT_ZONE_H, |(name, message)| {
-                            error_block_height(name, message) + 16.0
-                        });
+                        + (if warning_now { WARNING_ZONE_H } else { 0.0 })
+                        + match (&self.error, &self.save_error) {
+                            (Some((name, message)), _) => error_block_height(name, message) + 16.0,
+                            (None, Some(message)) => save_error_block_height(message) + 16.0,
+                            (None, None) => HINT_ZONE_H,
+                        };
                     // Высота контента списка (до 8 строк в окне, дальше прокрутка):
                     // вьюпорт равен ей точно — пустого места под последним рядом нет.
                     let content_h = if filtered.is_empty() {
@@ -3084,6 +3284,7 @@ impl eframe::App for PickerApp {
                         lang,
                         &mut self.remember,
                         preview.as_ref().map(|(h, b)| (h.as_str(), b.as_str())),
+                        warning_text.as_deref(),
                     ) {
                         remember_changed = true;
                     }
@@ -3141,6 +3342,65 @@ impl eframe::App for PickerApp {
                                 }
                             });
                         });
+                } else if let Some(message) = &self.save_error.clone() {
+                    // Браузер уже открыт успешно, но запись запомненного
+                    // правила отказала: запуск от сохранения отделён, окно
+                    // не закрыто. Повтор — только запись на диск, закрытие —
+                    // без неё; строку/Enter здесь больше не запускают.
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(p.soft(p.danger))
+                        .stroke(egui::Stroke::new(1.0, p.danger.gamma_multiply(0.35)))
+                        .corner_radius(anvil_ui::theme::radius::CARD)
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (icon_rect, _) =
+                                    ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                anvil_ui::icons::paint(
+                                    ui.painter(),
+                                    icon_rect,
+                                    Icon::Warning,
+                                    p.danger,
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(text(
+                                        lang,
+                                        "Браузер открыт, но правило не сохранено",
+                                    ))
+                                    .font(anvil_ui::semibold(14.0))
+                                    .color(p.text),
+                                );
+                            });
+                            ui.add_space(4.0);
+                            widgets::mono(ui, message, None);
+                            ui.add_space(8.0);
+                            // Кнопки по киту: главная справа, отмена левее.
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::button(
+                                    ui,
+                                    widgets::Kind::Primary,
+                                    None,
+                                    text(lang, "Повторить сохранение"),
+                                )
+                                .clicked()
+                                {
+                                    action = Some(UiAction::RetrySave);
+                                }
+                                ui.add_space(8.0);
+                                if widgets::button(
+                                    ui,
+                                    widgets::Kind::Secondary,
+                                    None,
+                                    text(lang, "Закрыть"),
+                                )
+                                .clicked()
+                                {
+                                    action = Some(UiAction::CloseLaunched);
+                                }
+                            });
+                        });
                 } else if !self.browsers.is_empty() {
                     // Одна строка футера; «Все клавиши» открывает панель
                     // действий, не выбирая и не запуская браузер.
@@ -3180,10 +3440,23 @@ impl eframe::App for PickerApp {
             let search_visible = self.search_visible();
             self.apply_height(&ctx, search_visible);
         }
+        if warning_now != self.warning_on {
+            // Предупреждение в карточке появилось/ушло сменой выбранного
+            // браузера: высота окна следует за строкой предупреждения.
+            self.warning_on = warning_now;
+            if self.shots.is_none() {
+                let search_visible = self.search_visible();
+                self.apply_height(&ctx, search_visible);
+            }
+        }
         match action {
             Some(UiAction::Confirm(idx)) => self.confirm(&ctx, idx),
             Some(UiAction::ConfirmPrivate(idx)) => self.confirm_with(&ctx, idx, true),
             Some(UiAction::Retry) => self.confirm(&ctx, self.selected),
+            Some(UiAction::RetrySave) => self.retry_pending_save(&ctx),
+            Some(UiAction::CloseLaunched) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             Some(UiAction::ToggleExpand(key)) => {
                 // Развёрнутость — только сессия показа (решение владельца 10.12.2026):
                 // в конфиг не пишется, следующий показ снова свёрнут.
@@ -3568,6 +3841,10 @@ mod tests {
             help_button_id: None,
             mru: crate::mru::MruState::default(),
             mru_active: false,
+            launched: false,
+            save_error: None,
+            warning_on: false,
+            persist_path: None,
         }
     }
 
@@ -3606,6 +3883,48 @@ mod tests {
                 .iter()
                 .any(|cmd| matches!(cmd, egui::ViewportCommand::Close))
         })
+    }
+
+    #[test]
+    fn launched_choice_is_never_launched_twice() {
+        // После успешного запуска (в т.ч. с отказом сохранения правила)
+        // повторный выбор/Enter/цифра не запускают браузер снова: если бы
+        // запуск случился, выдуманный exe дал бы блок ошибки запуска.
+        let ctx = egui::Context::default();
+        let mut app = test_picker_app();
+        app.launched = true;
+        app.confirm(&ctx, app.selected);
+        assert!(app.error.is_none(), "повторного запуска быть не должно");
+        assert!(app.save_error.is_none());
+    }
+
+    #[test]
+    fn retry_pending_save_only_rewrites_settings_file() {
+        // Фактический сбой временным файлом: целевой путь — каталог,
+        // временный файл рядом с ним каталогом и является. Повтор только
+        // сохранения (без запуска) после снятия препятствия записывает файл
+        // и закрывает окно; при препятствии окно остаётся с ошибкой.
+        let ctx = egui::Context::default();
+        let dir =
+            std::env::temp_dir().join(format!("switcheroo-picker-savefail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bad_dir = dir.join("blocked");
+        std::fs::create_dir_all(bad_dir.join("settings.json.tmp")).unwrap();
+        let mut app = test_picker_app();
+        app.launched = true;
+        app.save_error = Some("simulated failure".to_string());
+        app.persist_path = Some(bad_dir.join("settings.json"));
+        app.retry_pending_save(&ctx);
+        assert!(
+            app.save_error.is_some(),
+            "отказ записи остаётся блоком ошибки, окно не закрыто"
+        );
+        let good = dir.join("good").join("settings.json");
+        app.persist_path = Some(good.clone());
+        app.retry_pending_save(&ctx);
+        assert!(app.save_error.is_none(), "повторная запись сняла ошибку");
+        assert!(good.exists(), "повтор записал временный файл настроек");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
