@@ -4,7 +4,7 @@
 
 use crate::browsers::{Browser, exe_stem, normalize_exe, tokenize};
 use crate::config::{CustomEntry, LangCfg, Settings, effective_browsers};
-use crate::picker::{Shots, truncate};
+use crate::picker::Shots;
 use crate::rules::{
     Hint, PatternError, Rule, best_rule, classify, hint as pattern_hint, host_of,
     normalize_pattern_text,
@@ -19,8 +19,18 @@ use std::process::ExitCode;
 
 const WIDTH: f32 = 440.0;
 const HEIGHT: f32 = 420.0;
-/// Ширина контента диалогов внутри окна 440: кадр 380 с полями 20/12.
-const DIALOG_CONTENT_W: f32 = 346.0;
+/// Ширина контента диалогов внутри окна 440: кадр 380 с полями кадра 14/14
+/// и кромкой 1 px с каждой стороны (тот же отступ содержимого 14, что у групп).
+const DIALOG_CONTENT_W: f32 = 350.0;
+/// Высота строки вкладок и её текстового столбца: имя первой строкой,
+/// статус/путь второй; кнопки рельса — по вертикальному центру этой высоты.
+const ROW_H: f32 = 40.0;
+/// Рельс действий строки браузера/правила: четыре слота по 30 с зазорами 8
+/// (меню, переключатель, «Ниже», «Выше») — колонки закреплены на всех строках.
+const RAIL_WIDE_W: f32 = 144.0;
+/// Рельс строки профиля/контейнера: переключатель 30, зазор 8, слот радио 28.
+const RAIL_PROFILE_W: f32 = 66.0;
+const RAIL_GAP: f32 = 8.0;
 
 /// Строки окна настроек: ключ — русская строка, значение — английская.
 const STRINGS: &[(&str, &str)] = &[
@@ -1006,6 +1016,7 @@ fn group_card_frame(p: &Palette) -> egui::Frame {
 
 /// Спокойный разделитель строк внутри сгруппированной карточки: hairline
 /// цветом `border` от текстовой колонки (`indent` от левого края контента).
+/// Остался только у «Оформления» (параллельная ветка его не трогает здесь).
 fn card_divider(ui: &mut egui::Ui, p: &Palette, indent: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.0), Sense::hover());
     let x0 = (rect.left() + indent).min(rect.right());
@@ -1014,6 +1025,65 @@ fn card_divider(ui: &mut egui::Ui, p: &Palette, indent: f32) {
         rect.center().y,
         Stroke::new(1.0, p.border),
     );
+}
+
+/// Кадр остальных групп вкладок — токены picker: заливка `card`, кромка
+/// `surface_border` (середина между `border` и `border_strong`), радиус
+/// карточки, единый отступ содержимого 14 по бокам и 8 сверху/снизу.
+fn rest_group_frame(p: &Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(p.card)
+        .stroke(Stroke::new(1.0, crate::switcheroo_ui::surface_border(p)))
+        .corner_radius(anvil_ui::theme::radius::CARD)
+        .inner_margin(Margin::symmetric(14, 8))
+}
+
+/// Внутренний разделитель остальных групп — как в picker: 1 px тоном кромки
+/// на всю ширину контента (отступ 14 от краёв поверхности с обеих сторон).
+fn group_divider(ui: &mut egui::Ui, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.0), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(1.0, crate::switcheroo_ui::surface_border(p)),
+    );
+}
+
+/// Ширина текстового столбца строки при закреплённом рельсе действий:
+/// остаток ширины минус рельс и один межвиджетный зазор. Имя измеряется
+/// по этой ширине и не уходит под кнопки.
+fn row_text_width(ui: &egui::Ui, rail_w: f32) -> f32 {
+    (ui.available_width() - rail_w - ui.spacing().item_spacing.x).max(56.0)
+}
+
+/// Статус второй строкой, как в picker: точка тона и слово 12.5 тем же тоном
+/// (без пилюли-бейджа). Возвращает занятую ширину вместе с зазором после;
+/// подпись режется по `max_w` раньше моно-пути/цели, но позже имени
+/// (имя — первая строка своей колонки и в обрезке второй не участвует).
+fn status_second_line(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    status: Option<(&str, Tone)>,
+    max_w: f32,
+) -> f32 {
+    let Some((label, tone)) = status else {
+        return 0.0;
+    };
+    let color = tone.color(p);
+    let font = FontId::proportional(12.5);
+    // Минимум 40 px на слово и 64 px на остаток второй строки (путь/цель).
+    let budget = (max_w - 74.0).max(40.0);
+    let shown = fit_to_width(ui, label, font.clone(), budget);
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(shown.clone(), font.clone(), color)
+        .size()
+        .x;
+    widgets::dot(ui, tone);
+    ui.add_space(4.0);
+    let _ = ui.label(RichText::new(shown).font(font).color(color));
+    ui.add_space(6.0);
+    10.0 + 4.0 + text_w + 6.0
 }
 
 /// Текстовое действие по макету: подпись без подложки (главное — semibold
@@ -1181,19 +1251,30 @@ fn settings_tabs(ui: &mut egui::Ui, p: &Palette, lang: Lang, tab: &mut usize) {
     }
 }
 
+/// Кадр диалогов — та же спокойная поверхность, что у picker и групп вкладок:
+/// заливка `card`, кромка `surface_border`, радиус карточки, отступ 14 со всех
+/// сторон (заголовок — пояснение — группа полей — единый футер кнопок).
 fn modal_frame(ctx: &egui::Context) -> egui::Frame {
     let p = Palette::of_ctx(ctx);
     egui::Frame::new()
         .fill(p.card)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(anvil_ui::theme::radius::WINDOW)
+        .stroke(Stroke::new(1.0, crate::switcheroo_ui::surface_border(&p)))
+        .corner_radius(anvil_ui::theme::radius::CARD)
         .shadow(ctx.global_style().visuals.window_shadow)
-        .inner_margin(Margin {
-            left: 16,
-            right: 16,
-            top: 14,
-            bottom: 16,
-        })
+        .inner_margin(Margin::same(14))
+}
+
+/// Высота прокручиваемой группы полей диалога: на обычной высоте окна —
+/// замерная `desired`, на минимальной (300) диалог укладывается в окно —
+/// шапка и закреплённый футер остаются на месте, поля прокручиваются.
+/// `outside` — всё вне прокрутки (шапка, пояснение, закреплённые строки,
+/// футер и поля кадра), минимум 56 px на саму прокрутку. `viewport_h` —
+/// высота окна, снятая ДО `Modal` (внутри модалки `content_rect` уже
+/// ограничен её собственной прокруткой и сжимается кадр за кадром).
+fn dialog_scroll_h(viewport_h: f32, desired: f32, outside: f32) -> f32 {
+    // 6 px запаса над и под диалогом, чтобы кромка не касалась краёв окна.
+    let avail = viewport_h - 12.0 - outside;
+    desired.min(avail).max(56.0)
 }
 
 /// Поле ввода паттерном набора (`search_field`): рамка `field`, в фокусе — акцент.
@@ -1316,6 +1397,7 @@ impl SettingsApp {
         };
         let mut open = true;
         let mut save = false;
+        let viewport_h = ctx.content_rect().height();
         let modal = Modal::new(egui::Id::new("switcheroo-browser-editor"))
             .frame(modal_frame(ctx))
             .backdrop_color(egui::Color32::from_black_alpha(if p.dark {
@@ -1325,6 +1407,9 @@ impl SettingsApp {
             }))
             .show(ctx, |ui| {
                 ui.set_width(DIALOG_CONTENT_W);
+                // Межвиджетный вертикальный спейсинг обнулён: все зазоры диалога —
+                // явные `add_space` выше, иначе расчёт высоты прокрутки врёт.
+                ui.spacing_mut().item_spacing.y = 0.0;
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(&title)
@@ -1339,18 +1424,40 @@ impl SettingsApp {
                         }
                     });
                 });
-                ui.add_space(4.0);
+                ui.add_space(8.0);
+                // Группа полей прокручивается между шапкой и закреплёнными
+                // пояснением/футером: на минимальной высоте окна диалог
+                // укладывается в окно, кнопки остаются на месте.
+                let note_text = text(
+                    self.lang,
+                    "%1 подставит ссылку; без него ссылка добавится последним аргументом.",
+                );
+                let note_h = ui
+                    .painter()
+                    .layout(
+                        note_text.to_string(),
+                        FontId::proportional(13.0),
+                        p.weak,
+                        DIALOG_CONTENT_W,
+                    )
+                    .size()
+                    .y;
+                let outside = 30.0 + 8.0 + 4.0 + note_h + 8.0 + 12.0 + 30.0 + 28.0;
+                // Желаемая высота — замер контента полей без межвиджетного
+                // спейсинга (обнулён выше): ниже поле «Аргументы» клиппилось.
+                let scroll_h = dialog_scroll_h(viewport_h, 204.0, outside);
                 egui::ScrollArea::vertical()
-                    .max_height(216.0)
-                    .min_scrolled_height(216.0)
+                    .max_height(scroll_h)
+                    .min_scrolled_height(scroll_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(RichText::new(text(self.lang, "Имя")).color(p.text));
-                        ui.add_space(2.0);
+                        ui.add_space(4.0);
                         text_field(ui, "sw-editor-name", &mut editor.name, false, false, "");
-                        ui.add_space(2.0);
+                        ui.add_space(8.0);
                         ui.label(RichText::new(text(self.lang, "Команда")).color(p.text));
-                        ui.add_space(2.0);
+                        ui.add_space(4.0);
                         text_field(
                             ui,
                             "sw-editor-command",
@@ -1374,9 +1481,9 @@ impl SettingsApp {
                                     ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
                             }
                         }
-                        ui.add_space(2.0);
+                        ui.add_space(8.0);
                         ui.label(RichText::new(text(self.lang, "Аргументы")).color(p.text));
-                        ui.add_space(2.0);
+                        ui.add_space(4.0);
                         text_field(
                             ui,
                             "sw-editor-args",
@@ -1388,14 +1495,8 @@ impl SettingsApp {
                         ui.add_space(4.0);
                     });
                 ui.add_space(4.0);
-                widgets::note(
-                    ui,
-                    text(
-                        self.lang,
-                        "%1 подставит ссылку; без него ссылка добавится последним аргументом.",
-                    ),
-                );
-                ui.add_space(8.0);
+                widgets::note(ui, note_text);
+                ui.add_space(12.0);
                 let (primary, cancel) = dialog_buttons(
                     ui,
                     ctx,
@@ -1520,6 +1621,18 @@ impl SettingsApp {
         } else {
             text(self.lang, "Добавить правило…").to_string()
         };
+        // Высота группы полей по фактически видимым строкам — замер контента
+        // пустого редактора без межвиджетного спейсинга (обнулён в диалоге):
+        // шаблон с подсказкой/ошибкой, браузер, действие; строки профиля и
+        // контейнера добавляют по 44 (зазор 8 + строка 36).
+        let rule_content_h = 182.0
+            + if profile_options.len() > 1 { 44.0 } else { 0.0 }
+            + if container_options.len() > 1 {
+                44.0
+            } else {
+                0.0
+            };
+        let rule_scroll_h = dialog_scroll_h(ctx.content_rect().height(), rule_content_h, 130.0);
         let mut open = true;
         let mut save = false;
         let modal = Modal::new(egui::Id::new("switcheroo-rule-editor"))
@@ -1531,6 +1644,8 @@ impl SettingsApp {
             }))
             .show(ctx, |ui| {
                 ui.set_width(DIALOG_CONTENT_W);
+                // Межвиджетный вертикальный спейсинг обнулён (см. редактор браузера).
+                ui.spacing_mut().item_spacing.y = 0.0;
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(&title)
@@ -1545,12 +1660,17 @@ impl SettingsApp {
                         }
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
+                // Одна группа полей между шапкой и закреплённым футером —
+                // как в редакторе браузера: шаблон, выборы и действие едут
+                // в одной прокрутке; на минимальной высоте окна диалог
+                // укладывается в окно (высота — `dialog_scroll_h`).
                 egui::ScrollArea::vertical()
-                    .max_height(116.0)
-                    .min_scrolled_height(116.0)
+                    .max_height(rule_scroll_h)
+                    .min_scrolled_height(rule_scroll_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(RichText::new(text(self.lang, "Шаблон")).color(p.text));
                         ui.add_space(4.0);
                         let pattern_err = parsed.is_err();
@@ -1585,67 +1705,76 @@ impl SettingsApp {
                                 }
                             },
                         }
-                    });
-                ui.add_space(8.0);
-                anvil_ui::chrome::setting_row(ui, text(self.lang, "Браузер"), |ui| {
-                    let sel_resp = widgets::select(ui, &mut editor.choice, &option_refs, 210.0);
-                    let _ = sel_resp.changed();
-                    if no_browser {
-                        ui.painter().rect(
-                            sel_resp.rect,
-                            anvil_ui::theme::radius::CONTROL,
-                            egui::Color32::TRANSPARENT,
-                            Stroke::new(1.0, p.danger),
-                            egui::StrokeKind::Inside,
+                        ui.add_space(8.0);
+                        anvil_ui::chrome::setting_row(ui, text(self.lang, "Браузер"), |ui| {
+                            let sel_resp =
+                                widgets::select(ui, &mut editor.choice, &option_refs, 210.0);
+                            let _ = sel_resp.changed();
+                            if no_browser {
+                                ui.painter().rect(
+                                    sel_resp.rect,
+                                    anvil_ui::theme::radius::CONTROL,
+                                    egui::Color32::TRANSPARENT,
+                                    Stroke::new(1.0, p.danger),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                        });
+                        if profile_options.len() > 1 {
+                            anvil_ui::chrome::setting_row(
+                                ui,
+                                text(self.lang, "Профиль"),
+                                |ui| {
+                                    let _ = widgets::select(
+                                        ui,
+                                        &mut editor.profile_choice,
+                                        &profile_option_refs,
+                                        210.0,
+                                    )
+                                    .changed();
+                                },
+                            );
+                        }
+                        if container_options.len() > 1 {
+                            anvil_ui::chrome::setting_row(
+                                ui,
+                                text(self.lang, "Контейнер"),
+                                |ui| {
+                                    let _ = widgets::select(
+                                        ui,
+                                        &mut editor.container_choice,
+                                        &container_option_refs,
+                                        210.0,
+                                    )
+                                    .changed();
+                                },
+                            );
+                        }
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(text(self.lang, "Действие")).color(p.text));
+                        ui.add_space(4.0);
+                        let _ = widgets::segmented_full(
+                            ui,
+                            &mut editor.action,
+                            &[
+                                (
+                                    crate::rules::RuleAction::Open,
+                                    None,
+                                    text(self.lang, "Открыть сразу"),
+                                ),
+                                (
+                                    crate::rules::RuleAction::ShowPicker,
+                                    None,
+                                    text(self.lang, "Показать выбор"),
+                                ),
+                                (
+                                    crate::rules::RuleAction::DoNothing,
+                                    None,
+                                    text(self.lang, "Не открывать"),
+                                ),
+                            ],
                         );
-                    }
-                });
-                if profile_options.len() > 1 {
-                    anvil_ui::chrome::setting_row(ui, text(self.lang, "Профиль"), |ui| {
-                        let _ = widgets::select(
-                            ui,
-                            &mut editor.profile_choice,
-                            &profile_option_refs,
-                            210.0,
-                        )
-                        .changed();
                     });
-                }
-                if container_options.len() > 1 {
-                    anvil_ui::chrome::setting_row(ui, text(self.lang, "Контейнер"), |ui| {
-                        let _ = widgets::select(
-                            ui,
-                            &mut editor.container_choice,
-                            &container_option_refs,
-                            210.0,
-                        )
-                        .changed();
-                    });
-                }
-                ui.add_space(8.0);
-                ui.label(RichText::new(text(self.lang, "Действие")).color(p.text));
-                ui.add_space(4.0);
-                let _ = widgets::segmented_full(
-                    ui,
-                    &mut editor.action,
-                    &[
-                        (
-                            crate::rules::RuleAction::Open,
-                            None,
-                            text(self.lang, "Открыть сразу"),
-                        ),
-                        (
-                            crate::rules::RuleAction::ShowPicker,
-                            None,
-                            text(self.lang, "Показать выбор"),
-                        ),
-                        (
-                            crate::rules::RuleAction::DoNothing,
-                            None,
-                            text(self.lang, "Не открывать"),
-                        ),
-                    ],
-                );
                 // Ошибка выбора браузера закреплена под прокруткой: видна без скролла.
                 ui.add_space(4.0);
                 if no_browser {
@@ -1653,7 +1782,7 @@ impl SettingsApp {
                 } else {
                     let _ = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
                 }
-                ui.add_space(16.0);
+                ui.add_space(12.0);
                 let enabled = parsed.is_ok() && !no_browser;
                 let (primary, cancel) = dialog_buttons(
                     ui,
@@ -1750,6 +1879,7 @@ impl SettingsApp {
             }))
             .show(ctx, |ui| {
                 ui.set_width(DIALOG_CONTENT_W);
+                ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(
                     RichText::new(&heading)
                         .font(anvil_ui::semibold(17.0))
@@ -1777,10 +1907,9 @@ impl SettingsApp {
                             ui,
                             text(self.lang, "Правило перестанет открывать сайт сразу в браузере."),
                         );
-                        ui.add_space(6.0);
                     }
                 }
-                ui.add_space(8.0);
+                ui.add_space(12.0);
                 let (primary, cancel) = dialog_buttons(
                     ui,
                     ctx,
@@ -1858,6 +1987,7 @@ impl SettingsApp {
             }))
             .show(ctx, |ui| {
                 ui.set_width(DIALOG_CONTENT_W);
+                ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(
                     RichText::new(&heading)
                         .font(anvil_ui::semibold(17.0))
@@ -1884,7 +2014,7 @@ impl SettingsApp {
                         ),
                     );
                 }
-                ui.add_space(8.0);
+                ui.add_space(12.0);
                 let (primary, cancel) =
                     dialog_buttons(ui, ctx, &primary_label, true, widgets::Kind::Danger);
                 if primary {
@@ -1949,6 +2079,7 @@ impl SettingsApp {
         let program_icon = self.program_icon.as_ref().and_then(|o| o.as_ref());
         let mut check_clicked = false;
         let mut open = true;
+        let viewport_h = ctx.content_rect().height();
         let modal = Modal::new(egui::Id::new("switcheroo-about"))
             .frame(modal_frame(ctx))
             .backdrop_color(egui::Color32::from_black_alpha(if p.dark {
@@ -1958,65 +2089,86 @@ impl SettingsApp {
             }))
             .show(ctx, |ui| {
                 ui.set_width(DIALOG_CONTENT_W);
-                ui.vertical_centered(|ui| {
-                    ui.add_space(8.0);
-                    match program_icon {
-                        Some(handle) => {
-                            ui.add(egui::Image::new(handle).fit_to_exact_size(Vec2::splat(56.0)));
-                        }
-                        None => {
-                            anvil_ui::chrome::app_mark(ui, Icon::Window, 56.0);
-                        }
-                    }
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new("Switcheroo")
-                            .font(anvil_ui::semibold(20.0))
-                            .color(p.text),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "{} {}",
-                            anvil_ui::lang::tr(ctx, "Версия"),
-                            env!("CARGO_PKG_VERSION")
-                        ))
-                        .size(13.0)
-                        .color(p.weak),
-                    );
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(text(
-                            self.lang,
-                            "Выбор браузера для Windows: какой браузер откроет ссылку",
-                        ))
-                        .color(p.text),
-                    );
-                    ui.add_space(12.0);
-                    // Проверка обновлений тем же путём, что авто-проверка при
-                    // открытии настроек; в снимковом запуске сеть не трогаем.
-                    ui.add_enabled_ui(self.shots.is_none(), |ui| {
-                        if widgets::button(
-                            ui,
-                            widgets::Kind::Secondary,
-                            Some(Icon::Refresh),
-                            anvil_ui::lang::tr(ctx, "Проверить обновления"),
-                        )
-                        .clicked()
-                        {
-                            check_clicked = true;
-                        }
+                // Содержимое прокручивается только на минимальной высоте окна:
+                // на обычной прокрутка сжимается под содержимое (`auto_shrink`),
+                // на 300 диалог укладывается в окно вместо обрезки краёв.
+                let about_h = dialog_scroll_h(viewport_h, 1000.0, 28.0);
+                egui::ScrollArea::vertical()
+                    .max_height(about_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(8.0);
+                            match program_icon {
+                                Some(handle) => {
+                                    ui.add(
+                                        egui::Image::new(handle)
+                                            .fit_to_exact_size(Vec2::splat(56.0)),
+                                    );
+                                }
+                                None => {
+                                    anvil_ui::chrome::app_mark(ui, Icon::Window, 56.0);
+                                }
+                            }
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new("Switcheroo")
+                                    .font(anvil_ui::semibold(20.0))
+                                    .color(p.text),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {}",
+                                    anvil_ui::lang::tr(ctx, "Версия"),
+                                    env!("CARGO_PKG_VERSION")
+                                ))
+                                .size(13.0)
+                                .color(p.weak),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(text(
+                                    self.lang,
+                                    "Выбор браузера для Windows: какой браузер откроет ссылку",
+                                ))
+                                .color(p.text),
+                            );
+                            ui.add_space(12.0);
+                            // Проверка обновлений тем же путём, что авто-проверка при
+                            // открытии настроек; в снимковом запуске сеть не трогаем.
+                            ui.add_enabled_ui(self.shots.is_none(), |ui| {
+                                if widgets::button(
+                                    ui,
+                                    widgets::Kind::Secondary,
+                                    Some(Icon::Refresh),
+                                    anvil_ui::lang::tr(ctx, "Проверить обновления"),
+                                )
+                                .clicked()
+                                {
+                                    check_clicked = true;
+                                }
+                            });
+                            // Строка статуса проверки зарезервирована всегда (как
+                            // строки ошибок полей): её появление не двигает подпись
+                            // «Часть семьи Anvil» под ней.
+                            ui.add_space(4.0);
+                            match anvil_update::ui::about_status(ctx, &self.updater) {
+                                Some(status) => {
+                                    widgets::note(ui, &status);
+                                }
+                                None => {
+                                    let _ = ui
+                                        .allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+                                }
+                            }
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(anvil_ui::lang::tr(ctx, "Часть семьи Anvil"))
+                                    .size(12.0)
+                                    .color(p.faint),
+                            );
+                        });
                     });
-                    if let Some(status) = anvil_update::ui::about_status(ctx, &self.updater) {
-                        ui.add_space(4.0);
-                        widgets::note(ui, &status);
-                    }
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(anvil_ui::lang::tr(ctx, "Часть семьи Anvil"))
-                            .size(12.0)
-                            .color(p.faint),
-                    );
-                });
                 let _ = &mut open;
             });
         if modal.should_close() {
@@ -2063,6 +2215,7 @@ impl SettingsApp {
                 .as_deref()
                 .and_then(crate::profiles::container_color_hex)
                 .map(|(r, g, b)| egui::Color32::from_rgb(r, g, b));
+            let is_default = eff_container.as_deref() == Some(cont.id.as_str());
             // Плоская строка внутри сгруппированной карточки: ребёнок профиля выше.
             ui.horizontal(|ui| {
                 ui.add_space(indent);
@@ -2076,49 +2229,77 @@ impl SettingsApp {
                     ui.add_space(24.0);
                 }
                 ui.add_space(8.0);
-                ui.vertical(|ui| {
-                    let name_color = if hidden { p.faint } else { p.text };
-                    ui.label(
-                        RichText::new(truncate(&cont.name, 28))
-                            .size(14.0)
-                            .color(name_color),
-                    )
-                    .on_hover_text(cont.name.clone());
-                    let path_color = if hidden { Some(p.faint) } else { None };
-                    widgets::mono(ui, &truncate(&cont.id, 30), path_color)
-                        .on_hover_text(cont.id.clone());
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let mut show = !hidden;
-                    let toggle = widgets::toggle(ui, &mut show, "");
-                    toggle
-                        .on_hover_text(text(lang, "Показать в окне выбора"))
-                        .clicked()
-                        .then(|| {
-                            *action = Some(RowAction::ToggleContainerHidden(
-                                norm.to_string(),
-                                profile_id.to_string(),
-                                cont.id.clone(),
-                            ))
+                let text_w = row_text_width(ui, RAIL_PROFILE_W);
+                let cont_status = if is_default {
+                    Some((text(lang, "Основной"), Tone::Accent))
+                } else if hidden {
+                    Some((text(lang, "Выключен"), Tone::Neutral))
+                } else {
+                    None
+                };
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_w, ROW_H),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.add_space(2.0);
+                        let name_color = if hidden { p.faint } else { p.text };
+                        let name_text =
+                            fit_to_width(ui, &cont.name, FontId::proportional(14.0), text_w);
+                        ui.label(RichText::new(name_text).size(14.0).color(name_color))
+                            .on_hover_text(cont.name.clone());
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let used = status_second_line(ui, p, cont_status, text_w);
+                            let path_color = if hidden { Some(p.faint) } else { None };
+                            let mono_text = fit_to_width(
+                                ui,
+                                &cont.id,
+                                FontId::monospace(12.5),
+                                (text_w - used).max(20.0),
+                            );
+                            widgets::mono(ui, &mono_text, path_color)
+                                .on_hover_text(cont.id.clone());
                         });
-                    let is_default = eff_container.as_deref() == Some(cont.id.as_str());
-                    if ui
-                        .add(egui::RadioButton::new(is_default, ""))
-                        .on_hover_text(text(lang, "Сделать основным"))
-                        .clicked()
-                    {
-                        *action = Some(RowAction::SetDefaultContainer(
-                            norm.to_string(),
-                            profile_id.to_string(),
-                            cont.id.clone(),
-                        ));
-                    }
-                    if is_default {
-                        widgets::badge(ui, text(lang, "Основной"), Tone::Accent);
-                    } else if hidden {
-                        widgets::badge(ui, text(lang, "Выключен"), Tone::Neutral);
-                    }
-                });
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(RAIL_PROFILE_W, ROW_H),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let mut show = !hidden;
+                        let toggle = widgets::toggle(ui, &mut show, "");
+                        toggle
+                            .on_hover_text(text(lang, "Показать в окне выбора"))
+                            .clicked()
+                            .then(|| {
+                                *action = Some(RowAction::ToggleContainerHidden(
+                                    norm.to_string(),
+                                    profile_id.to_string(),
+                                    cont.id.clone(),
+                                ))
+                            });
+                        ui.add_space(RAIL_GAP);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(28.0, ROW_H),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                if ui
+                                    .add(egui::RadioButton::new(is_default, ""))
+                                    .on_hover_text(text(lang, "Сделать основным"))
+                                    .clicked()
+                                {
+                                    *action = Some(RowAction::SetDefaultContainer(
+                                        norm.to_string(),
+                                        profile_id.to_string(),
+                                        cont.id.clone(),
+                                    ));
+                                }
+                            },
+                        );
+                    },
+                );
             });
             ui.add_space(4.0);
         }
@@ -2138,7 +2319,7 @@ impl SettingsApp {
             .into_iter()
             .map(|exe| self.icons.texture_for(&ctx, &exe))
             .collect();
-        group_card_frame(p).show(ui, |ui| {
+        rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if self.rows.is_empty() {
                 widgets::empty_state(
@@ -2158,20 +2339,42 @@ impl SettingsApp {
                     .get(&norm)
                     .is_some_and(|d| d.profiles.len() > 1);
                 if idx > 0 {
-                    card_divider(ui, p, 48.0);
+                    group_divider(ui, p);
                 }
                 ui.add_space(9.0);
                 ui.horizontal(|ui| {
                     // Значок строки: левый щелчок разворачивает профили
                     // (только многопрофильный браузер), правый — папка браузера.
-                    let icon_resp = match icon {
+                    // Плитка тона группы без своей рамки и картинка в боксе 24
+                    // по центру слота — как значок строки picker; запасной
+                    // знак — прежний `item_mark` со своей плиткой.
+                    let icon_rect = match icon {
                         Some(handle) => {
-                            ui.add(egui::Image::new(handle).fit_to_exact_size(Vec2::splat(28.0)))
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                            ui.painter().rect_filled(
+                                rect,
+                                CornerRadius::same(anvil_ui::theme::radius::CONTROL),
+                                crate::switcheroo_ui::tile_fill(p),
+                            );
+                            let ts = handle.size();
+                            let ts = Vec2::new(ts[0] as f32, ts[1] as f32);
+                            let scale = (24.0 / ts.x.max(1.0)).min(24.0 / ts.y.max(1.0));
+                            ui.painter().image(
+                                handle.id(),
+                                egui::Rect::from_center_size(rect.center(), ts * scale),
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
+                                egui::Color32::WHITE,
+                            );
+                            rect
                         }
-                        None => widgets::item_mark(ui, None, Icon::Window, 28.0),
+                        None => widgets::item_mark(ui, None, Icon::Window, 28.0).rect,
                     };
                     let icon_resp = ui.interact(
-                        icon_resp.rect,
+                        icon_rect,
                         ui.make_persistent_id(("settings-browser-icon", idx)),
                         Sense::click(),
                     );
@@ -2191,8 +2394,10 @@ impl SettingsApp {
                         icon_resp.on_hover_cursor(CursorIcon::PointingHand);
                     }
                     ui.add_space(8.0);
-                    // Бейдж-исключение у имени: скрытый виден по тумблеру, доступность — норма.
-                    let badge: Option<(&'static str, Tone)> = if hidden {
+                    // Статус-исключение — второй строкой перед путём, как
+                    // статусы picker: имя получает всю текстовую колонку,
+                    // скрытый виден по тумблеру, доступность — норма.
+                    let status: Option<(&'static str, Tone)> = if hidden {
                         None
                     } else if row.custom {
                         Some((text(lang, "Свой"), Tone::Neutral))
@@ -2204,119 +2409,112 @@ impl SettingsApp {
                             Some((label, tone))
                         }
                     };
-                    let badge_w = badge
-                        .map(|(l, _)| {
-                            ui.painter()
-                                .layout_no_wrap(
-                                    l.to_string(),
-                                    anvil_ui::semibold(12.0),
-                                    egui::Color32::PLACEHOLDER,
-                                )
-                                .size()
-                                .x
-                                + 14.0
-                                + 8.0
-                        })
-                        .unwrap_or(0.0);
-                    let right_w = 138.0;
-                    let mid_w = (ui.available_width() - right_w).max(48.0);
+                    let text_w = row_text_width(ui, RAIL_WIDE_W);
                     ui.allocate_ui_with_layout(
-                        Vec2::new(mid_w, 40.0),
+                        Vec2::new(text_w, ROW_H),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            ui.horizontal(|ui| {
-                                let name_color = if hidden { p.faint } else { p.text };
-                                let name_font = if hidden {
-                                    FontId::proportional(14.0)
-                                } else {
-                                    anvil_ui::semibold(14.0)
-                                };
-                                let name_text = fit_to_width(
-                                    ui,
-                                    &browser.name,
-                                    name_font.clone(),
-                                    (mid_w - badge_w).max(40.0),
-                                );
-                                ui.label(
-                                    RichText::new(name_text).font(name_font).color(name_color),
-                                )
+                            ui.add_space(2.0);
+                            let name_color = if hidden { p.faint } else { p.text };
+                            let name_font = if hidden {
+                                FontId::proportional(14.0)
+                            } else {
+                                anvil_ui::semibold(14.0)
+                            };
+                            let name_text =
+                                fit_to_width(ui, &browser.name, name_font.clone(), text_w);
+                            ui.label(RichText::new(name_text).font(name_font).color(name_color))
                                 .on_hover_text(browser.name.clone());
-                                if let Some((label, tone)) = badge {
-                                    widgets::badge(ui, label, tone);
-                                }
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                let used = status_second_line(ui, p, status, text_w);
+                                let path_color = if hidden { Some(p.faint) } else { None };
+                                let path_text = fit_to_width(
+                                    ui,
+                                    &browser.exe,
+                                    FontId::monospace(12.5),
+                                    (text_w - used).max(20.0),
+                                );
+                                widgets::mono(ui, &path_text, path_color)
+                                    .on_hover_text(browser.exe.clone());
                             });
-                            let path_color = if hidden { Some(p.faint) } else { None };
-                            let path_text =
-                                fit_to_width(ui, &browser.exe, FontId::monospace(12.5), mid_w);
-                            widgets::mono(ui, &path_text, path_color)
-                                .on_hover_text(browser.exe.clone());
                         },
                     );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // Редкие действия строки — через меню «⋯».
-                        let menu_resp = widgets::icon_button(ui, Icon::More, text(lang, "Ещё"));
-                        let custom = row.custom;
-                        let entries: Vec<(&str, Option<&str>)> = if custom {
-                            vec![
-                                (text(lang, "Изменить…"), None),
-                                (text(lang, "Удалить"), None),
-                            ]
-                        } else {
-                            vec![(text(lang, "Удалить"), None)]
-                        };
-                        let picked = widgets::menu_fit(&menu_resp, 170.0, &entries, |ui| {
-                            let mut picked = None;
-                            if custom
-                                && widgets::menu_item(
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(RAIL_WIDE_W, ROW_H),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            // Редкие действия строки — через меню «⋯» в закреплённом
+                            // рельсе: слоты кнопок на одних x у всех строк группы.
+                            let menu_resp = widgets::icon_button(ui, Icon::More, text(lang, "Ещё"));
+                            ui.add_space(RAIL_GAP);
+                            let custom = row.custom;
+                            let entries: Vec<(&str, Option<&str>)> = if custom {
+                                vec![
+                                    (text(lang, "Изменить…"), None),
+                                    (text(lang, "Удалить"), None),
+                                ]
+                            } else {
+                                vec![(text(lang, "Удалить"), None)]
+                            };
+                            let picked = widgets::menu_fit(&menu_resp, 170.0, &entries, |ui| {
+                                let mut picked = None;
+                                if custom
+                                    && widgets::menu_item(
+                                        ui,
+                                        Some(Icon::Pencil),
+                                        text(lang, "Изменить…"),
+                                        None,
+                                    )
+                                    .clicked()
+                                {
+                                    picked = Some(RowAction::EditCustom(idx));
+                                }
+                                if custom {
+                                    widgets::menu_separator(ui);
+                                }
+                                if widgets::menu_item_danger(
                                     ui,
-                                    Some(Icon::Pencil),
-                                    text(lang, "Изменить…"),
-                                    None,
+                                    Some(Icon::Trash),
+                                    text(lang, "Удалить"),
                                 )
                                 .clicked()
-                            {
-                                picked = Some(RowAction::EditCustom(idx));
+                                {
+                                    picked = Some(RowAction::DeleteBrowser(idx));
+                                }
+                                picked
+                            });
+                            if let Some(Some(a)) = picked {
+                                action = Some(a);
                             }
-                            if custom {
-                                widgets::menu_separator(ui);
-                            }
-                            if widgets::menu_item_danger(
-                                ui,
-                                Some(Icon::Trash),
-                                text(lang, "Удалить"),
-                            )
-                            .clicked()
-                            {
-                                picked = Some(RowAction::DeleteBrowser(idx));
-                            }
-                            picked
-                        });
-                        if let Some(Some(a)) = picked {
-                            action = Some(a);
-                        }
-                        let mut show = !hidden;
-                        let toggle = widgets::toggle(ui, &mut show, "");
-                        toggle
-                            .on_hover_text(text(lang, "Показать в окне выбора"))
-                            .clicked()
-                            .then(|| action = Some(RowAction::ToggleHidden(idx)));
-                        let down_enabled = idx + 1 < self.rows.len();
-                        ui.add_enabled_ui(down_enabled, |ui| {
-                            if widgets::icon_button(ui, Icon::ArrowDown, text(lang, "Ниже"))
+                            let mut show = !hidden;
+                            let toggle = widgets::toggle(ui, &mut show, "");
+                            toggle
+                                .on_hover_text(text(lang, "Показать в окне выбора"))
                                 .clicked()
-                            {
-                                action = Some(RowAction::MoveDown(idx));
-                            }
-                        });
-                        let up_enabled = idx > 0;
-                        ui.add_enabled_ui(up_enabled, |ui| {
-                            if widgets::icon_button(ui, Icon::ChevronUp, text(lang, "Выше"))
-                                .clicked()
-                            {
-                                action = Some(RowAction::MoveUp(idx));
-                            }
-                        });
-                    });
+                                .then(|| action = Some(RowAction::ToggleHidden(idx)));
+                            ui.add_space(RAIL_GAP);
+                            let down_enabled = idx + 1 < self.rows.len();
+                            ui.add_enabled_ui(down_enabled, |ui| {
+                                if widgets::icon_button(ui, Icon::ArrowDown, text(lang, "Ниже"))
+                                    .clicked()
+                                {
+                                    action = Some(RowAction::MoveDown(idx));
+                                }
+                            });
+                            ui.add_space(RAIL_GAP);
+                            let up_enabled = idx > 0;
+                            ui.add_enabled_ui(up_enabled, |ui| {
+                                if widgets::icon_button(ui, Icon::ChevronUp, text(lang, "Выше"))
+                                    .clicked()
+                                {
+                                    action = Some(RowAction::MoveUp(idx));
+                                }
+                            });
+                        },
+                    );
                 });
                 if let Some(disc) = self.discovered.get(&norm)
                     && profile_rows_visible(&self.expanded_browsers, &norm, disc)
@@ -2351,47 +2549,80 @@ impl SettingsApp {
                                 ui.add_space(24.0);
                             }
                             ui.add_space(8.0);
-                            ui.vertical(|ui| {
-                                let name_color = if prof_hidden { p.faint } else { p.text };
-                                ui.label(
-                                    RichText::new(truncate(&prof.name, 28))
-                                        .size(14.0)
-                                        .color(name_color),
-                                )
-                                .on_hover_text(prof.name.clone());
-                                let path_color = if prof_hidden { Some(p.faint) } else { None };
-                                let mono_text = truncate(&prof.id, 30);
-                                widgets::mono(ui, &mono_text, path_color)
-                                    .on_hover_text(prof.id.clone());
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let mut show = !prof_hidden;
-                                let toggle = widgets::toggle(ui, &mut show, "");
-                                toggle
-                                    .on_hover_text(text(lang, "Показать в окне выбора"))
-                                    .clicked()
-                                    .then(|| {
-                                        action = Some(RowAction::ToggleProfileHidden(
-                                            norm.clone(),
-                                            prof.id.clone(),
-                                        ))
+                            let text_w = row_text_width(ui, RAIL_PROFILE_W);
+                            let prof_status = if is_default {
+                                Some((text(lang, "Основной"), Tone::Accent))
+                            } else if prof_hidden {
+                                Some((text(lang, "Выключен"), Tone::Neutral))
+                            } else {
+                                None
+                            };
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(text_w, ROW_H),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.add_space(2.0);
+                                    let name_color = if prof_hidden { p.faint } else { p.text };
+                                    let name_text = fit_to_width(
+                                        ui,
+                                        &prof.name,
+                                        FontId::proportional(14.0),
+                                        text_w,
+                                    );
+                                    ui.label(RichText::new(name_text).size(14.0).color(name_color))
+                                        .on_hover_text(prof.name.clone());
+                                    ui.add_space(2.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
+                                        let used = status_second_line(ui, p, prof_status, text_w);
+                                        let path_color =
+                                            if prof_hidden { Some(p.faint) } else { None };
+                                        let mono_text = fit_to_width(
+                                            ui,
+                                            &prof.id,
+                                            FontId::monospace(12.5),
+                                            (text_w - used).max(20.0),
+                                        );
+                                        widgets::mono(ui, &mono_text, path_color)
+                                            .on_hover_text(prof.id.clone());
                                     });
-                                if ui
-                                    .add(egui::RadioButton::new(is_default, ""))
-                                    .on_hover_text(text(lang, "Сделать основным"))
-                                    .clicked()
-                                {
-                                    action = Some(RowAction::SetDefaultProfile(
-                                        norm.clone(),
-                                        prof.id.clone(),
-                                    ));
-                                }
-                                if is_default {
-                                    widgets::badge(ui, text(lang, "Основной"), Tone::Accent);
-                                } else if prof_hidden {
-                                    widgets::badge(ui, text(lang, "Выключен"), Tone::Neutral);
-                                }
-                            });
+                                },
+                            );
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(RAIL_PROFILE_W, ROW_H),
+                                Layout::right_to_left(Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    let mut show = !prof_hidden;
+                                    let toggle = widgets::toggle(ui, &mut show, "");
+                                    toggle
+                                        .on_hover_text(text(lang, "Показать в окне выбора"))
+                                        .clicked()
+                                        .then(|| {
+                                            action = Some(RowAction::ToggleProfileHidden(
+                                                norm.clone(),
+                                                prof.id.clone(),
+                                            ))
+                                        });
+                                    ui.add_space(RAIL_GAP);
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(28.0, ROW_H),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(egui::RadioButton::new(is_default, ""))
+                                                .on_hover_text(text(lang, "Сделать основным"))
+                                                .clicked()
+                                            {
+                                                action = Some(RowAction::SetDefaultProfile(
+                                                    norm.clone(),
+                                                    prof.id.clone(),
+                                                ));
+                                            }
+                                        },
+                                    );
+                                },
+                            );
                         });
                         self.container_rows(ui, p, &mut action, &norm, disc, prefs, &prof.id, 70.0);
                     }
@@ -2432,30 +2663,59 @@ impl SettingsApp {
                                 ui.add_space(24.0);
                             }
                             ui.add_space(8.0);
-                            ui.vertical(|ui| {
-                                let name_color = if single_hidden { p.faint } else { p.text };
-                                ui.label(
-                                    RichText::new(truncate(&single_name, 28))
-                                        .size(14.0)
-                                        .color(name_color),
-                                )
-                                .on_hover_text(single_name.clone());
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let mut show = !single_hidden;
-                                let toggle = widgets::toggle(ui, &mut show, "");
-                                toggle
-                                    .on_hover_text(text(lang, "Показать в окне выбора"))
-                                    .clicked()
-                                    .then(|| {
-                                        action = Some(RowAction::ToggleProfileHidden(
-                                            norm.clone(),
-                                            single.clone(),
-                                        ))
+                            let text_w = row_text_width(ui, RAIL_PROFILE_W);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(text_w, ROW_H),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.add_space(2.0);
+                                    let name_color = if single_hidden { p.faint } else { p.text };
+                                    let name_text = fit_to_width(
+                                        ui,
+                                        &single_name,
+                                        FontId::proportional(14.0),
+                                        text_w,
+                                    );
+                                    ui.label(RichText::new(name_text).size(14.0).color(name_color))
+                                        .on_hover_text(single_name.clone());
+                                    ui.add_space(2.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
+                                        let _ = status_second_line(
+                                            ui,
+                                            p,
+                                            Some((text(lang, "Основной"), Tone::Accent)),
+                                            text_w,
+                                        );
                                     });
-                                ui.add(egui::RadioButton::new(true, ""));
-                                widgets::badge(ui, text(lang, "Основной"), Tone::Accent);
-                            });
+                                },
+                            );
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(RAIL_PROFILE_W, ROW_H),
+                                Layout::right_to_left(Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    let mut show = !single_hidden;
+                                    let toggle = widgets::toggle(ui, &mut show, "");
+                                    toggle
+                                        .on_hover_text(text(lang, "Показать в окне выбора"))
+                                        .clicked()
+                                        .then(|| {
+                                            action = Some(RowAction::ToggleProfileHidden(
+                                                norm.clone(),
+                                                single.clone(),
+                                            ))
+                                        });
+                                    ui.add_space(RAIL_GAP);
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(28.0, ROW_H),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            let _ = ui.add(egui::RadioButton::new(true, ""));
+                                        },
+                                    );
+                                },
+                            );
                         });
                         self.container_rows(ui, p, &mut action, &norm, disc, prefs, &single, 70.0);
                     }
@@ -2536,7 +2796,7 @@ impl SettingsApp {
         let mut action: Option<RowAction> = None;
         group_label(ui, p, text(lang, "Правила для сайтов"));
         ui.add_space(6.0);
-        group_card_frame(p).show(ui, |ui| {
+        rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if self.config.rules.is_empty() {
                 widgets::empty_state(
@@ -2565,85 +2825,112 @@ impl SettingsApp {
                 };
                 let dim = !rule.enabled;
                 if idx > 0 {
-                    card_divider(ui, p, 0.0);
+                    group_divider(ui, p);
                 }
                 ui.add_space(9.0);
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
+                    let text_w = row_text_width(ui, RAIL_WIDE_W);
+                    let rule_status = if badge_label != text(lang, "Доступен") {
+                        Some((badge_label, badge_tone))
+                    } else {
+                        None
+                    };
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(text_w, ROW_H),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.add_space(2.0);
                             let pattern_color = if dim { p.faint } else { p.text };
+                            let pattern_font = anvil_ui::semibold(14.0);
+                            let pattern_text =
+                                fit_to_width(ui, &rule.pattern, pattern_font.clone(), text_w);
                             ui.label(
-                                RichText::new(truncate(&rule.pattern, 28))
-                                    .font(anvil_ui::semibold(14.0))
+                                RichText::new(pattern_text)
+                                    .font(pattern_font)
                                     .color(pattern_color),
                             )
                             .on_hover_text(rule.pattern.clone());
-                            if badge_label != text(lang, "Доступен") {
-                                widgets::badge(ui, badge_label, badge_tone);
-                            }
-                        });
-                        let name_color = if dim { p.faint } else { p.weak };
-                        let target_text = truncate(&browser_name, 34);
-                        ui.label(RichText::new(target_text).size(13.0).color(name_color))
-                            .on_hover_text(browser_name.clone());
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // Редкие действия строки — через меню «⋯».
-                        let menu_resp = widgets::icon_button(ui, Icon::More, text(lang, "Ещё"));
-                        let entries: Vec<(&str, Option<&str>)> = vec![
-                            (text(lang, "Изменить…"), None),
-                            (text(lang, "Удалить"), None),
-                        ];
-                        let picked = widgets::menu_fit(&menu_resp, 170.0, &entries, |ui| {
-                            let mut picked = None;
-                            if widgets::menu_item(
-                                ui,
-                                Some(Icon::Pencil),
-                                text(lang, "Изменить…"),
-                                None,
-                            )
-                            .clicked()
-                            {
-                                picked = Some(RowAction::EditRule(idx));
-                            }
-                            widgets::menu_separator(ui);
-                            if widgets::menu_item_danger(
-                                ui,
-                                Some(Icon::Trash),
-                                text(lang, "Удалить"),
-                            )
-                            .clicked()
-                            {
-                                picked = Some(RowAction::DeleteRule(idx));
-                            }
-                            picked
-                        });
-                        if let Some(Some(a)) = picked {
-                            action = Some(a);
-                        }
-                        let mut enabled = rule.enabled;
-                        let toggle = widgets::toggle(ui, &mut enabled, "");
-                        toggle
-                            .on_hover_text(text(lang, "Включено"))
-                            .clicked()
-                            .then(|| action = Some(RowAction::ToggleRule(idx)));
-                        let down_enabled = idx + 1 < self.config.rules.len();
-                        ui.add_enabled_ui(down_enabled, |ui| {
-                            if widgets::icon_button(ui, Icon::ArrowDown, text(lang, "Ниже"))
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                let used = status_second_line(ui, p, rule_status, text_w);
+                                let name_color = if dim { p.faint } else { p.weak };
+                                let target_text = fit_to_width(
+                                    ui,
+                                    &browser_name,
+                                    FontId::proportional(13.0),
+                                    (text_w - used).max(20.0),
+                                );
+                                ui.label(RichText::new(target_text).size(13.0).color(name_color))
+                                    .on_hover_text(browser_name.clone());
+                            });
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(RAIL_WIDE_W, ROW_H),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            // Редкие действия строки — через меню «⋯» в закреплённом рельсе.
+                            let menu_resp = widgets::icon_button(ui, Icon::More, text(lang, "Ещё"));
+                            ui.add_space(RAIL_GAP);
+                            let entries: Vec<(&str, Option<&str>)> = vec![
+                                (text(lang, "Изменить…"), None),
+                                (text(lang, "Удалить"), None),
+                            ];
+                            let picked = widgets::menu_fit(&menu_resp, 170.0, &entries, |ui| {
+                                let mut picked = None;
+                                if widgets::menu_item(
+                                    ui,
+                                    Some(Icon::Pencil),
+                                    text(lang, "Изменить…"),
+                                    None,
+                                )
                                 .clicked()
-                            {
-                                action = Some(RowAction::MoveRuleDown(idx));
-                            }
-                        });
-                        let up_enabled = idx > 0;
-                        ui.add_enabled_ui(up_enabled, |ui| {
-                            if widgets::icon_button(ui, Icon::ChevronUp, text(lang, "Выше"))
+                                {
+                                    picked = Some(RowAction::EditRule(idx));
+                                }
+                                widgets::menu_separator(ui);
+                                if widgets::menu_item_danger(
+                                    ui,
+                                    Some(Icon::Trash),
+                                    text(lang, "Удалить"),
+                                )
                                 .clicked()
-                            {
-                                action = Some(RowAction::MoveRuleUp(idx));
+                                {
+                                    picked = Some(RowAction::DeleteRule(idx));
+                                }
+                                picked
+                            });
+                            if let Some(Some(a)) = picked {
+                                action = Some(a);
                             }
-                        });
-                    });
+                            let mut enabled = rule.enabled;
+                            let toggle = widgets::toggle(ui, &mut enabled, "");
+                            toggle
+                                .on_hover_text(text(lang, "Включено"))
+                                .clicked()
+                                .then(|| action = Some(RowAction::ToggleRule(idx)));
+                            ui.add_space(RAIL_GAP);
+                            let down_enabled = idx + 1 < self.config.rules.len();
+                            ui.add_enabled_ui(down_enabled, |ui| {
+                                if widgets::icon_button(ui, Icon::ArrowDown, text(lang, "Ниже"))
+                                    .clicked()
+                                {
+                                    action = Some(RowAction::MoveRuleDown(idx));
+                                }
+                            });
+                            ui.add_space(RAIL_GAP);
+                            let up_enabled = idx > 0;
+                            ui.add_enabled_ui(up_enabled, |ui| {
+                                if widgets::icon_button(ui, Icon::ChevronUp, text(lang, "Выше"))
+                                    .clicked()
+                                {
+                                    action = Some(RowAction::MoveRuleUp(idx));
+                                }
+                            });
+                        },
+                    );
                 });
             }
             ui.add_space(8.0);
@@ -2657,16 +2944,23 @@ impl SettingsApp {
             self.apply_action(action);
         }
 
-        ui.add_space(16.0);
+        ui.add_space(14.0);
         group_label(ui, p, text(lang, "Проверка ссылки"));
         ui.add_space(6.0);
         let result_text = self.test_result();
         let open_url = normalize_test_url(&self.test_url).ok();
+        // Поле проверки — тем же паттерном, что поля редакторов: рамка поля,
+        // в фокусе акцент (раньше фокус рамки не показывал).
+        let test_id = egui::Id::new("sw-test-url");
+        let test_focused = ui.memory(|m| m.has_focus(test_id));
         egui::Frame::new()
             .fill(p.field)
-            .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(anvil_ui::theme::radius::CARD)
-            .inner_margin(Margin::symmetric(12, 6))
+            .stroke(Stroke::new(
+                1.0,
+                if test_focused { p.accent } else { p.border },
+            ))
+            .corner_radius(anvil_ui::theme::radius::CONTROL)
+            .inner_margin(Margin::symmetric(14, 6))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let open_label = text(lang, "Открыть");
@@ -2678,6 +2972,7 @@ impl SettingsApp {
                     let field_w = (ui.available_width() - open_w - 12.0).max(80.0);
                     ui.add(
                         TextEdit::singleline(&mut self.test_url)
+                            .id(test_id)
                             .frame(egui::Frame::NONE)
                             .font(FontId::monospace(13.0))
                             .desired_width(field_w),
@@ -2874,14 +3169,14 @@ impl SettingsApp {
         group_label(ui, p, anvil_ui::lang::tr(&ctx, "Обновления"));
         ui.add_space(6.0);
         let updates_before = (common.check_updates, common.prerelease);
-        group_card_frame(p).show(ui, |ui| {
+        rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::switch(
                 ui,
                 &mut common.check_updates,
                 anvil_ui::lang::tr(&ctx, "Проверять при запуске"),
             );
-            card_divider(ui, p, 0.0);
+            group_divider(ui, p);
             ui.add_enabled_ui(common.check_updates, |ui| {
                 widgets::switch(
                     ui,
@@ -2930,7 +3225,7 @@ impl SettingsApp {
         let mut export_clicked = false;
         let mut import_clicked = false;
         let mut reset_clicked = false;
-        group_card_frame(p).show(ui, |ui| {
+        rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if widgets::button(
                 ui,
@@ -2998,7 +3293,7 @@ impl SettingsApp {
                 }
             }
             ui.add_space(2.0);
-            card_divider(ui, p, 0.0);
+            group_divider(ui, p);
             ui.add_space(8.0);
             if widgets::button(
                 ui,
@@ -3023,30 +3318,35 @@ impl SettingsApp {
         }
 
         ui.add_space(14.0);
+        // Строка «О программе» — та же групповая поверхность, что у остальных
+        // групп: кромка `surface_border`, отступ содержимого 14, подложка
+        // hover внутри кромки и кольцо фокуса при доступе с клавиатуры.
         let (rect, resp) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
-        ui.painter().rect(
-            rect,
-            anvil_ui::theme::radius::CARD,
-            p.card,
-            Stroke::new(1.0, p.border),
-            egui::StrokeKind::Inside,
-        );
+        crate::switcheroo_ui::group_surface(ui, p, rect);
         if resp.hovered() {
             ui.painter()
-                .rect_filled(rect, anvil_ui::theme::radius::CARD, p.hover);
+                .rect_filled(rect.shrink(1.0), anvil_ui::theme::radius::CARD, p.hover);
         }
+        widgets::focus_ring(ui, rect, &resp, anvil_ui::theme::radius::CARD);
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                anvil_ui::lang::tr(&ctx, "О программе"),
+            )
+        });
         let about_clicked = resp.clicked();
         resp.on_hover_cursor(CursorIcon::PointingHand);
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             ui.horizontal_centered(|ui| {
-                ui.add_space(12.0);
+                ui.add_space(14.0);
                 let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                 anvil_ui::icons::paint(ui.painter(), icon_rect, Icon::Info, p.weak);
                 ui.add_space(10.0);
                 ui.label(RichText::new(anvil_ui::lang::tr(&ctx, "О программе")).color(p.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(12.0);
+                    ui.add_space(14.0);
                     ui.label(RichText::new("›").color(p.weak));
                     ui.add_space(8.0);
                     widgets::mono(ui, env!("CARGO_PKG_VERSION"), None);
