@@ -781,7 +781,7 @@ pub fn build_choices(
     let custom_norms: HashSet<String> = settings
         .custom
         .iter()
-        .map(|c| normalize_exe(&c.command))
+        .map(|c| crate::config::custom_norm(&c.command))
         .collect();
     let mut choices = Vec::new();
     for (idx, browser) in browsers.iter().enumerate() {

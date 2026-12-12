@@ -7,7 +7,9 @@
 //! (системные тема и язык, без порядка, скрытых, своих записей и правил).
 //! Запись атомарная: временный файл рядом, затем rename поверх.
 
-use crate::browsers::{Browser, exe_stem, normalize_exe};
+use crate::browsers::{
+    Browser, exe_stem, expanded_command_exe, normalize_exe, normalized_command_exe,
+};
 use crate::rules::Rule;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -256,7 +258,24 @@ pub fn settings_path() -> Option<PathBuf> {
     }
 }
 
-/// Каталог резервных копий рядом с активным файлом настроек.
+/// Единая норма своей записи: exe поля «Команда» с раскрытыми `%VAR%` и
+/// снятыми кавычками. Ею помечаются строки, находится редактируемая запись
+/// и сверяются правила — та же форма, что у нормализованного exe строки
+/// браузера (см. [`effective_browsers`]).
+pub fn custom_norm(command: &str) -> String {
+    normalized_command_exe(command, &crate::browsers::current_env())
+}
+
+/// Файл команды своей записи существует на диске (после раскрытия `%VAR%`
+/// и снятия кавычек). Неблокирующая подсказка редактора: отсутствующий путь
+/// предупреждает, но запись сохранить можно.
+pub fn command_path_exists(command: &str) -> bool {
+    let exe = expanded_command_exe(command, &crate::browsers::current_env());
+    !exe.is_empty() && Path::new(&exe).is_file()
+}
+
+/// Каталог резервных копий рядом с активным файлом настроек: рядом с exe
+/// в портативном режиме, в `%LOCALAPPDATA%\Switcheroo` — в обычном.
 pub fn backups_dir(active_path: &Path) -> PathBuf {
     match active_path.parent() {
         Some(parent) => parent.join("backups"),
@@ -617,21 +636,27 @@ pub fn prune_profile_prefs(
 /// скрытых/удалённых: входной порядок обнаружения, свои — в конец.
 fn merged_browsers(found: Vec<Browser>, settings: &Settings) -> Vec<Browser> {
     let found_norms: HashSet<String> = found.iter().map(|b| normalize_exe(&b.exe)).collect();
+    let env = crate::browsers::current_env();
     let mut merged = found;
     for custom in &settings.custom {
-        let norm = normalize_exe(&custom.command);
+        // Кавычки сняты, %VAR% раскрыты — как у найденных строк, иначе путь
+        // с пробелами в кавычках или переменной не сверится ни с дублем,
+        // ни с диском.
+        let exe = expanded_command_exe(&custom.command, &env);
+        let norm = normalize_exe(&exe);
         if norm.is_empty() || found_norms.contains(&norm) {
             continue;
         }
         if merged.iter().any(|b| normalize_exe(&b.exe) == norm) {
             continue;
         }
+        let exists = Path::new(&exe).is_file();
         merged.push(Browser {
             name: custom.display_name(),
-            exe: custom.command.clone(),
+            exe,
             arg_template: custom.args.clone(),
             is_default: false,
-            exists: Path::new(&custom.command).is_file(),
+            exists,
         });
     }
     merged
@@ -1329,6 +1354,75 @@ mod tests {
             exe_dir.join("settings.json")
         );
         let _ = std::fs::remove_dir_all(&exe_dir);
+    }
+
+    #[test]
+    fn backups_dir_follows_portable_and_appdata_active_paths() {
+        // Портативный активный файл рядом с exe — backups там же.
+        assert_eq!(
+            backups_dir(Path::new(r"E:\Portable\settings.json")),
+            PathBuf::from(r"E:\Portable\backups")
+        );
+        // Обычный активный файл в LOCALAPPDATA — backups рядом с ним.
+        assert_eq!(
+            backups_dir(Path::new(
+                r"C:\Users\Example\AppData\Local\Switcheroo\settings.json"
+            )),
+            PathBuf::from(r"C:\Users\Example\AppData\Local\Switcheroo\backups")
+        );
+    }
+
+    #[test]
+    fn custom_quoted_command_deduped_and_stripped_in_rows() {
+        let found = vec![browser("Alpha", r"C:\X\alpha.exe", false)];
+        let settings = Settings {
+            custom: vec![
+                CustomEntry {
+                    name: "Quoted dup".to_string(),
+                    command: r#""C:\X\alpha.exe""#.to_string(),
+                    args: vec![],
+                },
+                CustomEntry {
+                    name: "Quoted spaced".to_string(),
+                    command: r#""C:\Program Files\Example\example.exe""#.to_string(),
+                    args: vec!["%1".to_string()],
+                },
+            ],
+            ..Settings::default()
+        };
+        let out = effective_browsers(found, &settings, true);
+        let names: Vec<&str> = out.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, ["Alpha", "Quoted spaced"]);
+        // Кавычки сняты; выдуманный путь на тестовой машине не существует.
+        assert_eq!(out[1].exe, r"C:\Program Files\Example\example.exe");
+        assert!(!out[1].exists);
+        // Норма своей записи совпадает с нормой строки браузера.
+        assert_eq!(
+            custom_norm(&settings.custom[1].command),
+            normalize_exe(&out[1].exe)
+        );
+    }
+
+    #[test]
+    fn custom_env_command_expands_in_rows() {
+        let settings = Settings {
+            custom: vec![CustomEntry {
+                name: "Env".to_string(),
+                command: r"%ProgramFiles%\Example\ex.exe".to_string(),
+                args: vec![],
+            }],
+            ..Settings::default()
+        };
+        let out = effective_browsers(Vec::new(), &settings, true);
+        assert_eq!(out.len(), 1);
+        let expected =
+            expanded_command_exe(&settings.custom[0].command, &crate::browsers::current_env());
+        assert_eq!(out[0].exe, expected);
+        assert!(!out[0].exe.contains('"'));
+        assert_eq!(
+            custom_norm(&settings.custom[0].command),
+            normalize_exe(&expected)
+        );
     }
 
     #[test]

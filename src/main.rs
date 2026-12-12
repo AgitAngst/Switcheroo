@@ -220,7 +220,7 @@ fn route_once(url: String) -> RouteStep {
                             || config
                                 .custom
                                 .iter()
-                                .any(|c| browsers::normalize_exe(&c.command) == target_norm)
+                                .any(|c| config::custom_norm(&c.command) == target_norm)
                         {
                             profiles::Discovered::default()
                         } else {
@@ -252,7 +252,7 @@ fn route_once(url: String) -> RouteStep {
                     let disc = if config
                         .custom
                         .iter()
-                        .any(|c| browsers::normalize_exe(&c.command) == target_norm)
+                        .any(|c| config::custom_norm(&c.command) == target_norm)
                     {
                         profiles::Discovered::default()
                     } else {
