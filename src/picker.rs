@@ -213,15 +213,6 @@ pub(crate) fn window_icon_data() -> Option<egui::IconData> {
         .clone()
 }
 
-/// Обрезать строку до `max` символов многоточием (полная — в подсказке).
-pub(crate) fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let cut: String = s.chars().take(max.saturating_sub(1)).collect();
-    format!("{cut}…")
-}
-
 /// Строка «Запоминать для этого сайта» видна, только когда есть браузеры и у ссылки
 /// хост из двух и больше меток (localhost и пустой хост не запоминаются; IPv4 — 4 метки).
 pub(crate) fn remember_visible(url: &str, rows: usize) -> bool {
@@ -5036,15 +5027,6 @@ mod tests {
         assert_eq!(short, 152.0);
         let long = error_block_height("Example Browser", &"ошибка ".repeat(30));
         assert!(long > short, "длинная ошибка: {long} > {short}");
-    }
-
-    #[test]
-    fn truncate_keeps_short_and_cuts_long() {
-        assert_eq!(truncate("коротко", 42), "коротко");
-        let long = "x".repeat(50);
-        let cut = truncate(&long, 42);
-        assert_eq!(cut.chars().count(), 42);
-        assert!(cut.ends_with('…'));
     }
 
     #[test]
