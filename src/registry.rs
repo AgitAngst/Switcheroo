@@ -28,6 +28,7 @@ const CAPABILITIES_PATH: &str = "Software\\Switcheroo\\Capabilities";
 /// его нет (ключа/значения не существует) или прочитать не удалось.
 /// «Нет» и «неизвестно» не смешиваются: первое — факт отсутствия,
 /// второе — сбой чтения (доступ, битый вид), о нём честно говорим «неизвестно».
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadResult<T> {
     /// Значение прочитано.
