@@ -104,6 +104,33 @@ fn open_settings(forward_url: Option<&str>) -> ExitCode {
     }
 }
 
+/// Ссылка после настроек, открытых из пустого picker: адрес из тест-кнопки
+/// настроек (или присланный по IPC в окно настроек) побеждает, иначе —
+/// сохранённая ссылка пустого picker для повторного выбора.
+fn settings_retry_url(settings_outcome: Option<String>, preserved: String) -> String {
+    settings_outcome.unwrap_or(preserved)
+}
+
+/// После пустого picker с «Открыть настройки»: код picker без исхода —
+/// обычный выход (отмена ничего не запускает). С исходом — настройки в
+/// ЭТОМ ЖЕ процессе: singleton уже захвачен (OnceLock отдаёт тот же guard,
+/// IPC второму окну ничего не пересылает и переход не блокирует), а после
+/// настроек ссылка уходит тому же маршруту заново — уже со свежим списком
+/// браузеров (пользователь мог показать скрытый или добавить свой).
+/// Запустить ссылку отсюда ошибочно нельзя: выборов в пустом picker нет.
+fn after_picker(code: ExitCode, retry_url: Option<String>) -> ExitCode {
+    let Some(preserved) = retry_url else {
+        return code;
+    };
+    if let Err(code) = acquire_or_exit_for(None) {
+        return code;
+    }
+    match settings::run_settings(config::Settings::load()) {
+        Ok(outcome) => run_url(settings_retry_url(outcome, preserved)),
+        Err(code) => code,
+    }
+}
+
 /// Маршрут совпавшего правила по его действию: `Open` — прямой запуск
 /// (при неудаче вызывающий всё равно уходит в окно выбора), `ShowPicker` —
 /// окно выбора с предвыбором цели, `DoNothing` — ничего не открывать.
@@ -134,6 +161,8 @@ fn run_url(url: String) -> ExitCode {
     }
     let config = config::Settings::load();
     let found = registry::discover();
+    // Причина возможного пустого picker — до отсева скрытых/удалённых.
+    let empty_reason = config::picker_empty_reason(&found, &config);
     let full = config::effective_browsers(found.clone(), &config, true);
     let picked = config::effective_browsers(found, &config, false);
     let lower = url.to_lowercase();
@@ -162,13 +191,15 @@ fn run_url(url: String) -> ExitCode {
                         let prefs = config.profiles_for(target_norm).cloned();
                         profiles::rule_target_choice(idx, hit.rule, &disc, prefs.as_ref())
                     });
-                    return picker::run_picker_with_preselect(
+                    let (code, retry) = picker::run_picker_with_preselect(
                         url,
                         picked,
                         config,
                         picked_idx.unwrap_or(0),
                         preselect,
+                        empty_reason,
                     );
+                    return after_picker(code, retry);
                 }
                 UrlRoute::Direct => {}
             }
@@ -215,11 +246,13 @@ fn run_url(url: String) -> ExitCode {
                     .iter()
                     .position(|b| browsers::normalize_exe(&b.exe) == target_norm)
                     .unwrap_or(0);
-                return picker::run_picker(url, picked, config, selected);
+                let (code, retry) = picker::run_picker(url, picked, config, selected, empty_reason);
+                return after_picker(code, retry);
             }
         }
     }
-    picker::run_picker(url, picked, config, 0)
+    let (code, retry) = picker::run_picker(url, picked, config, 0, empty_reason);
+    after_picker(code, retry)
 }
 
 fn main() -> ExitCode {
@@ -292,7 +325,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{UrlRoute, pick_url, route_for_action};
+    use super::{UrlRoute, pick_url, route_for_action, settings_retry_url};
     use crate::rules;
 
     #[test]
@@ -326,6 +359,23 @@ mod tests {
         assert_eq!(
             route_for_action(rules::RuleAction::DoNothing),
             UrlRoute::Suppress
+        );
+    }
+
+    #[test]
+    fn settings_retry_preserves_picker_link_unless_settings_named_another() {
+        // Настройки закрыты без адреса — повторный выбор по сохранённой ссылке.
+        assert_eq!(
+            settings_retry_url(None, "https://example.com/a".to_string()),
+            "https://example.com/a"
+        );
+        // Тест-кнопка настроек назвала адрес — он и уходит маршруту.
+        assert_eq!(
+            settings_retry_url(
+                Some("https://example.com/b".to_string()),
+                "https://example.com/a".to_string(),
+            ),
+            "https://example.com/b"
         );
     }
 

@@ -3,7 +3,8 @@
 //! Печатает версию, путь exe, путь settings.json (тот же [`crate::config::settings_path`])
 //! и существует ли он, разбирается ли файл (только вид ошибки — без содержимого),
 //! статус регистрации (ProgId-команда и совпадение её пути с текущим exe,
-//! ProgId из UserChoice для http/https только чтением), число найденных браузеров
+//! ProgId из UserChoice для http/https только чтением; «нет» отдельно от
+//! «неизвестно»), число найденных браузеров
 //! и счётчики правил/своих записей/профилей из настроек. Имена и пути браузеров
 //! и содержимое настроек не печатаются. Код выхода 1 — только при ошибке
 //! чтения/разбора settings.json; нет файла — нормальный первый запуск, код 0.
@@ -29,6 +30,46 @@ pub enum ConfigStatus {
     Error(String),
 }
 
+/// Регистрация текущего exe обработчиком http/https (ProgId-команда).
+/// «Не зарегистрирован» отдельно от «неизвестно»: первое — ключа нет,
+/// второе — прочитать не удалось или путь текущего exe недоступен.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistrationStatus {
+    /// Команда ProgId указывает на текущий exe.
+    CurrentExe,
+    /// Команда есть, но указывает на другой exe (раскрытый из команды путь;
+    /// неразобранную команду кладут как есть).
+    OtherExe(String),
+    /// Команды нет.
+    NotRegistered,
+    /// Прочитать не удалось.
+    Unknown,
+}
+
+/// Выбор браузера по умолчанию для одной схемы (UserChoice, только чтение).
+/// «Не назначен» отдельно от «неизвестно» — как у регистрации.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefaultChoiceStatus {
+    /// Назначен Switcheroo.
+    Switcheroo,
+    /// Назначен другой ProgId (значение как в реестре).
+    Other(String),
+    /// UserChoice нет: браузер по умолчанию для схемы не назначен.
+    NotAssigned,
+    /// Прочитать не удалось.
+    Unknown,
+}
+
+/// Системная диагностика одной картинкой: регистрация текущего exe и выбор
+/// http/https раздельно — та же классификация у `--doctor` и под группой
+/// «Системные настройки» окна настроек (см. `collect_system_diagnostics`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemDiagnostics {
+    pub registration: RegistrationStatus,
+    pub http: DefaultChoiceStatus,
+    pub https: DefaultChoiceStatus,
+}
+
 /// Всё, что нужно отчёту; собирается живым кодом в [`run`], в тестах — вручную.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorInput {
@@ -37,14 +78,8 @@ pub struct DoctorInput {
     pub config_path: Option<String>,
     pub config_exists: bool,
     pub config_status: ConfigStatus,
-    /// ProgId `SwitcherooURL\shell\open\command` нашлась в реестре.
-    pub progid_command_present: bool,
-    /// Её exe после раскрытия переменных совпадает с текущим exe.
-    pub progid_matches_exe: bool,
-    /// UserChoice ProgId для http (только чтение; свой компьютер пользователя).
-    pub userchoice_http: Option<String>,
-    /// UserChoice ProgId для https (только чтение).
-    pub userchoice_https: Option<String>,
+    /// Системная часть: регистрация exe и выбор http/https.
+    pub system: SystemDiagnostics,
     /// Сколько браузеров нашёл реестр (без имён и путей).
     pub browsers_found: usize,
     /// Правил в настройках.
@@ -61,6 +96,86 @@ pub fn progid_matches_exe(command: &str, exe: &str, env: &BTreeMap<String, Strin
         return false;
     };
     normalize_exe(&expand_env(&parsed.exe, env)) == normalize_exe(exe)
+}
+
+/// Классификация регистрации текущего exe по прочитанной команде ProgId.
+/// Пустой exe (текущий путь недоступен) и сбой чтения — [`RegistrationStatus::Unknown`];
+/// пустая команда — как отсутствие.
+pub fn classify_registration(
+    read: &crate::registry::ReadResult<String>,
+    exe: &str,
+    env: &BTreeMap<String, String>,
+) -> RegistrationStatus {
+    use crate::registry::ReadResult;
+    if exe.is_empty() {
+        return RegistrationStatus::Unknown;
+    }
+    match read {
+        ReadResult::Unknown => RegistrationStatus::Unknown,
+        ReadResult::Absent => RegistrationStatus::NotRegistered,
+        ReadResult::Value(command) => {
+            let command = command.trim();
+            if command.is_empty() {
+                return RegistrationStatus::NotRegistered;
+            }
+            if progid_matches_exe(command, exe, env) {
+                RegistrationStatus::CurrentExe
+            } else {
+                match parse_command(command) {
+                    Some(parsed) => RegistrationStatus::OtherExe(expand_env(&parsed.exe, env)),
+                    None => RegistrationStatus::OtherExe(command.to_string()),
+                }
+            }
+        }
+    }
+}
+
+/// Классификация выбора по умолчанию одной схемы по прочитанному ProgId.
+/// Сравнение со Switcheroo — без учёта регистра (ProgId регистр не хранит).
+pub fn classify_choice(read: &crate::registry::ReadResult<String>) -> DefaultChoiceStatus {
+    use crate::registry::ReadResult;
+    match read {
+        ReadResult::Unknown => DefaultChoiceStatus::Unknown,
+        ReadResult::Absent => DefaultChoiceStatus::NotAssigned,
+        ReadResult::Value(progid) => {
+            if progid.eq_ignore_ascii_case(crate::registry::PROG_ID) {
+                DefaultChoiceStatus::Switcheroo
+            } else {
+                DefaultChoiceStatus::Other(progid.clone())
+            }
+        }
+    }
+}
+
+/// Собрать системную диагностику из уже прочитанных значений реестра
+/// (чистая функция поверх входных; живой сбор — [`collect_system_diagnostics`]).
+pub fn diagnose_system(
+    exe: &str,
+    env: &BTreeMap<String, String>,
+    progid_command: &crate::registry::ReadResult<String>,
+    http: &crate::registry::ReadResult<String>,
+    https: &crate::registry::ReadResult<String>,
+) -> SystemDiagnostics {
+    SystemDiagnostics {
+        registration: classify_registration(progid_command, exe, env),
+        http: classify_choice(http),
+        https: classify_choice(https),
+    }
+}
+
+/// Живая системная диагностика: текущий exe, окружение и реестр только
+/// чтением. Зовут `--doctor` и окно настроек; `UserChoice` не пишется никогда.
+pub fn collect_system_diagnostics() -> SystemDiagnostics {
+    let exe = std::env::current_exe()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    diagnose_system(
+        &exe,
+        &crate::browsers::current_env(),
+        &crate::registry::progid_command_read(),
+        &crate::registry::userchoice_read("http"),
+        &crate::registry::userchoice_read("https"),
+    )
 }
 
 /// Отчёт `--doctor`: одна строка на факт, без хвостового перевода строки.
@@ -86,21 +201,26 @@ pub fn build_report(input: &DoctorInput) -> String {
         ConfigStatus::Unavailable => "config-status: unavailable".to_string(),
         ConfigStatus::Error(kind) => format!("config-status: error ({kind})"),
     });
-    lines.push(if !input.progid_command_present {
-        "registration: progid-command (missing)".to_string()
-    } else if input.progid_matches_exe {
-        "registration: progid-command present, matches exe: yes".to_string()
-    } else {
-        "registration: progid-command present, matches exe: no".to_string()
+    lines.push(match &input.system.registration {
+        RegistrationStatus::CurrentExe => {
+            "registration: progid-command present, matches exe: yes".to_string()
+        }
+        RegistrationStatus::OtherExe(_) => {
+            "registration: progid-command present, matches exe: no".to_string()
+        }
+        RegistrationStatus::NotRegistered => "registration: progid-command (missing)".to_string(),
+        RegistrationStatus::Unknown => "registration: unknown (could not read)".to_string(),
     });
-    lines.push(format!(
-        "userchoice-http: {}",
-        input.userchoice_http.as_deref().unwrap_or("(none)")
-    ));
-    lines.push(format!(
-        "userchoice-https: {}",
-        input.userchoice_https.as_deref().unwrap_or("(none)")
-    ));
+    let choice_line = |scheme: &str, choice: &DefaultChoiceStatus| match choice {
+        DefaultChoiceStatus::Switcheroo => {
+            format!("userchoice-{scheme}: {}", crate::registry::PROG_ID)
+        }
+        DefaultChoiceStatus::Other(progid) => format!("userchoice-{scheme}: {progid}"),
+        DefaultChoiceStatus::NotAssigned => format!("userchoice-{scheme}: (none)"),
+        DefaultChoiceStatus::Unknown => format!("userchoice-{scheme}: (unknown)"),
+    };
+    lines.push(choice_line("http", &input.system.http));
+    lines.push(choice_line("https", &input.system.https));
     lines.push(format!("browsers-found: {}", input.browsers_found));
     lines.push(format!("rules: {}", input.rules_count));
     lines.push(format!("custom: {}", input.custom_count));
@@ -180,10 +300,18 @@ pub fn run() -> ExitCode {
         }
     };
 
-    let progid_command = crate::registry::progid_open_command();
-    let progid_matches = progid_command.as_deref().is_some_and(|command| {
-        progid_matches_exe(command, &exe_path, &crate::browsers::current_env())
-    });
+    let exe_for_diagnosis = if std::env::current_exe().is_ok() {
+        exe_path.clone()
+    } else {
+        String::new()
+    };
+    let system = diagnose_system(
+        &exe_for_diagnosis,
+        &crate::browsers::current_env(),
+        &crate::registry::progid_command_read(),
+        &crate::registry::userchoice_read("http"),
+        &crate::registry::userchoice_read("https"),
+    );
 
     let input = DoctorInput {
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -191,10 +319,7 @@ pub fn run() -> ExitCode {
         config_path,
         config_exists,
         config_status,
-        progid_command_present: progid_command.is_some(),
-        progid_matches_exe: progid_matches,
-        userchoice_http: crate::registry::userchoice_progid("http"),
-        userchoice_https: crate::registry::userchoice_progid("https"),
+        system,
         browsers_found: crate::registry::discover().len(),
         rules_count: counts.0,
         custom_count: counts.1,
@@ -216,10 +341,11 @@ mod tests {
             config_path: Some(r"C:\Users\user\AppData\Local\Switcheroo\settings.json".to_string()),
             config_exists: true,
             config_status: ConfigStatus::Ok,
-            progid_command_present: true,
-            progid_matches_exe: true,
-            userchoice_http: Some("SwitcherooURL".to_string()),
-            userchoice_https: Some("SwitcherooURL".to_string()),
+            system: SystemDiagnostics {
+                registration: RegistrationStatus::CurrentExe,
+                http: DefaultChoiceStatus::Switcheroo,
+                https: DefaultChoiceStatus::Switcheroo,
+            },
             browsers_found: 3,
             rules_count: 2,
             custom_count: 1,
@@ -284,29 +410,109 @@ mod tests {
     #[test]
     fn progid_missing_and_mismatch_lines() {
         let mut input = sample_input();
-        input.progid_command_present = false;
-        input.progid_matches_exe = false;
+        input.system.registration = RegistrationStatus::NotRegistered;
         assert!(
             build_report(&input).contains("registration: progid-command (missing)"),
             "{}",
             build_report(&input)
         );
-        input.progid_command_present = true;
+        input.system.registration =
+            RegistrationStatus::OtherExe(r"C:\Other\switcheroo.exe".to_string());
         assert!(
             build_report(&input).contains("registration: progid-command present, matches exe: no"),
+            "{}",
+            build_report(&input)
+        );
+        input.system.registration = RegistrationStatus::Unknown;
+        assert!(
+            build_report(&input).contains("registration: unknown (could not read)"),
             "{}",
             build_report(&input)
         );
     }
 
     #[test]
-    fn userchoice_none_printed_plainly() {
+    fn userchoice_none_and_unknown_printed_plainly() {
         let mut input = sample_input();
-        input.userchoice_http = None;
-        input.userchoice_https = None;
+        input.system.http = DefaultChoiceStatus::NotAssigned;
+        input.system.https = DefaultChoiceStatus::Unknown;
         let report = build_report(&input);
         assert!(report.contains("userchoice-http: (none)"), "{report}");
-        assert!(report.contains("userchoice-https: (none)"), "{report}");
+        assert!(report.contains("userchoice-https: (unknown)"), "{report}");
+    }
+
+    #[test]
+    fn classify_registration_separates_current_other_missing_unknown() {
+        use crate::registry::ReadResult;
+        let env = BTreeMap::new();
+        let exe = r"C:\Tools\switcheroo.exe";
+        assert_eq!(
+            classify_registration(
+                &ReadResult::Value(r#""C:\Tools\switcheroo.exe" "%1""#.to_string()),
+                exe,
+                &env,
+            ),
+            RegistrationStatus::CurrentExe
+        );
+        assert_eq!(
+            classify_registration(
+                &ReadResult::Value(r#""C:\Other\switcheroo.exe" "%1""#.to_string()),
+                exe,
+                &env,
+            ),
+            RegistrationStatus::OtherExe(r"C:\Other\switcheroo.exe".to_string())
+        );
+        assert_eq!(
+            classify_registration(&ReadResult::Absent, exe, &env),
+            RegistrationStatus::NotRegistered
+        );
+        assert_eq!(
+            classify_registration(&ReadResult::Unknown, exe, &env),
+            RegistrationStatus::Unknown
+        );
+        // Неразобранная команда — другой обработчик как есть; пустой текуший exe —
+        // неизвестно (сравнить не с чем), пустая команда — как отсутствие.
+        assert_eq!(
+            classify_registration(&ReadResult::Value("garbage".to_string()), exe, &env),
+            RegistrationStatus::OtherExe("garbage".to_string())
+        );
+        assert_eq!(
+            classify_registration(
+                &ReadResult::Value(r#""C:\Tools\switcheroo.exe""#.to_string()),
+                "",
+                &env,
+            ),
+            RegistrationStatus::Unknown
+        );
+        assert_eq!(
+            classify_registration(&ReadResult::Value("  ".to_string()), exe, &env),
+            RegistrationStatus::NotRegistered
+        );
+    }
+
+    #[test]
+    fn classify_choice_separates_switcheroo_other_unassigned_unknown() {
+        use crate::registry::ReadResult;
+        assert_eq!(
+            classify_choice(&ReadResult::Value("SwitcherooURL".to_string())),
+            DefaultChoiceStatus::Switcheroo
+        );
+        assert_eq!(
+            classify_choice(&ReadResult::Value("switcheroourl".to_string())),
+            DefaultChoiceStatus::Switcheroo
+        );
+        assert_eq!(
+            classify_choice(&ReadResult::Value("ExampleHTML".to_string())),
+            DefaultChoiceStatus::Other("ExampleHTML".to_string())
+        );
+        assert_eq!(
+            classify_choice(&ReadResult::Absent),
+            DefaultChoiceStatus::NotAssigned
+        );
+        assert_eq!(
+            classify_choice(&ReadResult::Unknown),
+            DefaultChoiceStatus::Unknown
+        );
     }
 
     #[test]
