@@ -6,6 +6,7 @@
 //! сценами на выдуманных браузерах (см. `Shots::from_args`).
 
 use crate::browsers::{Browser, current_env};
+use crate::config::PickerEmptyReason;
 use anvil_ui::{Icon, Lang, Palette, ThemeChoice, Tone, widgets};
 use eframe::egui::{
     self, Align, Align2, CornerRadius, CursorIcon, FontId, Key, Layout, Margin, Rect, RichText,
@@ -93,6 +94,15 @@ const STRINGS: &[(&str, &str)] = &[
         "Установите браузер и запустите Switcheroo снова.",
         "Install a browser and run Switcheroo again.",
     ),
+    (
+        "Все браузеры скрыты или удалены",
+        "All browsers are hidden or removed",
+    ),
+    (
+        "Покажите скрытый браузер в настройках или обновите список.",
+        "Show a hidden browser in Settings or refresh the list.",
+    ),
+    ("Открыть настройки", "Open Settings"),
     ("Путь не найден", "Path not found"),
     ("По умолчанию", "Default"),
     ("Не удалось открыть ссылку", "Could not open the link"),
@@ -202,6 +212,28 @@ pub(crate) fn remember_visible(url: &str, rows: usize) -> bool {
         >= 2
 }
 
+/// Тексты пустого состояния без доступных браузеров по причине: нет
+/// установленных — прежний совет; все скрыты/удалены — про настройки.
+/// Поиск без результатов сюда не попадает (там «Ничего не найдено»).
+fn empty_state_texts(
+    lang: Lang,
+    reason: Option<PickerEmptyReason>,
+) -> (&'static str, &'static str) {
+    match reason {
+        Some(PickerEmptyReason::AllHiddenOrRemoved) => (
+            text(lang, "Все браузеры скрыты или удалены"),
+            text(
+                lang,
+                "Покажите скрытый браузер в настройках или обновите список.",
+            ),
+        ),
+        _ => (
+            text(lang, "Браузеры не найдены"),
+            text(lang, "Установите браузер и запустите Switcheroo снова."),
+        ),
+    }
+}
+
 /// Высоты зон окна выбора (css px), направление A: сумма зон + список = высота
 /// окна ровно, без пустого зазора. Шапка без поиска (поле 14 + титул + зазор 4 +
 /// подпись + зазор 12) и с поиском (поле вместо подписи) замерены по снимкам и
@@ -228,6 +260,23 @@ const HINT_ZONE_H: f32 = 40.0;
 const BOTTOM_MARGIN_H: f32 = 14.0;
 /// Пустое состояние набора (иконка + заголовок + заметка с полями).
 const EMPTY_STATE_H: f32 = 135.0;
+/// Кнопка «Открыть настройки» в пустом состоянии без доступных браузеров:
+/// зазор 12 под заметкой + кнопка набора высотой 30.
+const EMPTY_SETTINGS_ZONE_H: f32 = 42.0;
+/// Внутреннее поле от низа кнопки настроек до нижней кромки групповой
+/// поверхности в пустом состоянии. Гарантируется замером реально
+/// отрендеренного низа контента (`empty_needed_height`): константные зоны
+/// формулы высоты расходятся с фактическими высотой шапки/empty-state
+/// на единицы точек, и без замера кнопка у кромки или ниже её.
+const EMPTY_BOTTOM_PAD: f32 = 14.0;
+
+/// Нужная высота окна пустого состояния от реального низа контента:
+/// низ кнопки, внутреннее поле `EMPTY_BOTTOM_PAD` до кромки поверхности
+/// и нижнее поле кадра. Абсолютная величина (курсор от верха окна), поэтому
+/// не зависит от текущей высоты и не колеблется после ресайза.
+fn empty_needed_height(content_bottom: f32) -> f32 {
+    content_bottom + EMPTY_BOTTOM_PAD + BOTTOM_MARGIN_H
+}
 
 /// Высота зоны списка по первым 8 видимым выборам: строки по плотности,
 /// зазоры 2 внутри группы / 8 между браузерами, панель группы: зазор 8 +
@@ -276,7 +325,8 @@ fn visible_digit(position: usize) -> Option<usize> {
 /// Видимая строка запоминания добавляет `REMEMBER_ZONE_H` всегда; отмеченная —
 /// ещё `PREVIEW_ZONE_H`; подсказки — две строки чипов (`HINT_ZONE_H`), язык на
 /// высоту не влияет. Поиск занимает слот подписи: шапка `HEADER_H_SEARCH`
-/// вместо `HEADER_H`. Пустой показ без поиска — шапка + empty-state + поле.
+/// вместо `HEADER_H`. Пустой показ без поиска (нет доступных браузеров) —
+/// шапка + empty-state + кнопка настроек + поле.
 fn choices_height(
     choices: &[crate::profiles::Choice],
     remember_row: bool,
@@ -292,7 +342,7 @@ fn choices_height(
     let remember_extra = if remember_row { REMEMBER_ZONE_H } else { 0.0 };
     let preview_extra = if preview { PREVIEW_ZONE_H } else { 0.0 };
     if choices.is_empty() && !search_visible {
-        return HEADER_H + EMPTY_STATE_H + BOTTOM_MARGIN_H;
+        return HEADER_H + EMPTY_STATE_H + EMPTY_SETTINGS_ZONE_H + BOTTOM_MARGIN_H;
     }
     let list = if choices.is_empty() {
         EMPTY_STATE_H
@@ -633,6 +683,8 @@ pub(crate) enum Scene {
     List,
     Collapsed,
     Empty,
+    EmptyHidden,
+    SearchEmpty,
     Error,
     Settings,
     Search,
@@ -645,6 +697,8 @@ impl Scene {
     fn parse(s: &str) -> Scene {
         match s {
             "empty" => Scene::Empty,
+            "empty-hidden" => Scene::EmptyHidden,
+            "search-empty" => Scene::SearchEmpty,
             "error" => Scene::Error,
             "settings" => Scene::Settings,
             "search" => Scene::Search,
@@ -661,6 +715,8 @@ impl Scene {
             Scene::List => "list",
             Scene::Collapsed => "collapsed",
             Scene::Empty => "empty",
+            Scene::EmptyHidden => "empty-hidden",
+            Scene::SearchEmpty => "search-empty",
             Scene::Error => "error",
             Scene::Settings => "settings",
             Scene::Search => "search",
@@ -709,6 +765,9 @@ pub(crate) struct ShotItem {
     pub(crate) tab: usize,
     /// Открытый диалог сцены настроек: 0 — нет, 1 — редактор браузера, 2 — редактор правила, 3 — «О программе».
     pub(crate) dialog: u8,
+    /// `--scroll-bottom`: сцена настроек прокручена к низу тела вкладки
+    /// (группа «Системные настройки» в кадре); только снимки, на вид не влияет.
+    pub(crate) scroll_bottom: bool,
 }
 
 /// Очередь снимков `--screenshot`: сцена, язык, тёмная ли тема, куда сохранить.
@@ -742,7 +801,7 @@ impl Shots {
 
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
-    /// [--scene list|collapsed|empty|error|settings|search|help|help-small|help-min] [--tab browsers|rules|program]
+    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min] [--tab browsers|rules|program] [--scroll-bottom]
     /// [--dialog editor|rule|about] [--remember] [--favicon] [--scale 1.0|1.25|1.5]
     /// [--density large|compact]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
@@ -809,6 +868,7 @@ impl Shots {
                     path,
                     tab,
                     dialog,
+                    scroll_bottom: args.iter().skip(1).any(|a| a == "--scroll-bottom"),
                 });
             }
         }
@@ -828,7 +888,15 @@ impl Shots {
         let width = picker_width(density_cfg);
         let shots_list_h = choices_height(&demo_choices(), true, remember_shot, false, density);
         let base_size = match scene {
-            Scene::Empty => [width, choices_height(&[], false, false, false, density)],
+            Scene::Empty | Scene::EmptyHidden => {
+                [width, choices_height(&[], false, false, false, density)]
+            }
+            // Поиск без результатов: пустой фильтр при видимом поиске и строке
+            // запоминания (демо-ссылка с хостом из двух меток, браузеры есть).
+            Scene::SearchEmpty => [
+                width,
+                choices_height(&[], true, remember_shot, true, density),
+            ],
             // Демо-ссылка снимков — example.com: строка запоминания видима, Example развёрнут.
             Scene::List | Scene::Help => [width, shots_list_h],
             Scene::HelpSmall => [width, 240.0],
@@ -941,6 +1009,23 @@ struct PickerApp {
     /// кадром только в памяти; на диск — один раз в `on_exit` и только в
     /// режиме «Последнее положение», снимки сюда не пишут).
     last_outer_physical: Option<[i32; 2]>,
+    /// Причина пустого списка без доступных браузеров (нет установленных /
+    /// все скрыты или удалены); тексты пустого состояния — по ней.
+    empty_reason: Option<PickerEmptyReason>,
+    /// Исход наружу при «Открыть настройки» в пустом состоянии: ссылка
+    /// для повторного выбора после настроек (main ведёт её заново тем же
+    /// маршрутом в этом же процессе — singleton/IPC переход не блокируют).
+    outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// Фокус кнопке настроек в пустом состоянии уже отдан (один раз на показ).
+    empty_settings_focused: bool,
+    /// Замеренная нужная высота окна пустого состояния (низ реального
+    /// контента + поле до кромки + нижнее поле кадра; 0 — ещё не меряли).
+    /// `window_height` берёт максимум с формулой: окно растёт ровно до
+    /// поля `EMPTY_BOTTOM_PAD` от кнопки до кромки, а не упирается в неё.
+    empty_needed_h: f32,
+    /// Высота окна ещё не дошла до `empty_needed_h` (ресайз в пути):
+    /// снимкам пустого состояния кадр раньше этого не снимать.
+    empty_height_pending: bool,
 }
 
 /// Предсобранные данные одной подстроки (профиль/контейнер) для панельного
@@ -977,6 +1062,9 @@ enum UiAction {
     Retry,
     ChooseOther,
     ToggleExpand(String),
+    /// Пустое состояние без доступных браузеров: открыть настройки,
+    /// ссылку не запускать (выборов нет — запустить нечего).
+    OpenSettings,
 }
 
 /// Куда уходит Esc по приоритету: помощь → поиск → закрытие окна.
@@ -1008,6 +1096,8 @@ impl PickerApp {
         discovered: std::collections::HashMap<String, crate::profiles::Discovered>,
         preselect: Option<crate::profiles::Choice>,
         mru: crate::mru::MruState,
+        empty_reason: Option<PickerEmptyReason>,
+        outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     ) -> PickerApp {
         let lang = config.language.to_kit();
         crate::accent::install_with_appearance(&cc.egui_ctx, config.theme, config.font_scale_pct());
@@ -1098,6 +1188,11 @@ impl PickerApp {
             mru,
             mru_active,
             last_outer_physical: None,
+            empty_reason,
+            outcome,
+            empty_settings_focused: false,
+            empty_needed_h: 0.0,
+            empty_height_pending: false,
         }
     }
 
@@ -1152,7 +1247,9 @@ impl PickerApp {
     }
 
     /// Высота окна сейчас: по отфильтрованным выборам и видимому поиску,
-    /// плюс блок ошибки запуска, когда он показан.
+    /// плюс блок ошибки запуска, когда он показан; в пустом состоянии без
+    /// доступных браузеров — не ниже замеренной нужной высоты контента
+    /// (см. кадр пустого состояния: поле от кнопки до кромки — из замера).
     fn window_height(&self, search_visible: bool) -> f32 {
         let displayed: Vec<crate::profiles::Choice> = self
             .filtered()
@@ -1166,6 +1263,9 @@ impl PickerApp {
             search_visible,
             density_of(self.config.picker_density),
         );
+        if self.browsers.is_empty() {
+            h = h.max(self.empty_needed_h).min(MAX_WINDOW_H);
+        }
         if let Some((name, message)) = &self.error {
             h = (h + error_block_height(name, message)).min(720.0);
         }
@@ -1288,6 +1388,11 @@ impl PickerApp {
             mru: crate::mru::MruState::default(),
             mru_active: false,
             last_outer_physical: None,
+            empty_reason: None,
+            outcome: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            empty_settings_focused: false,
+            empty_needed_h: 0.0,
+            empty_height_pending: false,
         }
     }
 
@@ -1421,6 +1526,18 @@ impl PickerApp {
                 Scene::Empty => {
                     self.browsers = Vec::new();
                     self.error = None;
+                    self.empty_reason = Some(PickerEmptyReason::NoInstalled);
+                    self.empty_settings_focused = false;
+                    self.empty_needed_h = 0.0;
+                    self.empty_height_pending = false;
+                }
+                Scene::EmptyHidden => {
+                    self.browsers = Vec::new();
+                    self.error = None;
+                    self.empty_reason = Some(PickerEmptyReason::AllHiddenOrRemoved);
+                    self.empty_settings_focused = false;
+                    self.empty_needed_h = 0.0;
+                    self.empty_height_pending = false;
                 }
                 Scene::Error => {
                     self.browsers = demo_browsers();
@@ -1434,10 +1551,13 @@ impl PickerApp {
                     self.browsers = demo_browsers();
                     self.error = None;
                 }
-                Scene::Search => {
+                Scene::Search | Scene::SearchEmpty => {
                     self.browsers = demo_browsers();
                     self.error = None;
                 }
+            }
+            if !matches!(item.scene, Scene::Empty | Scene::EmptyHidden) {
+                self.empty_reason = None;
             }
             self.discovered = demo_discovered();
             self.config = demo_picker_config();
@@ -1485,6 +1605,13 @@ impl PickerApp {
                 }
                 ctx.memory_mut(|m| m.request_focus(search_id()));
             }
+            if item.scene == Scene::SearchEmpty {
+                // Демо-браузеры есть, запрос ничего не находит — третье,
+                // отдельное пустое состояние («Ничего не найдено»).
+                self.search_query = "zzz-no-match".to_string();
+                self.search_active = true;
+                ctx.memory_mut(|m| m.request_focus(search_id()));
+            }
             self.lang = item.lang;
             // Тема снимка тем же путём, что живое окно: HC — палитра из
             // системных цветов (`apply_theme`), остальные — выбор темы кита
@@ -1493,7 +1620,13 @@ impl PickerApp {
             anvil_ui::lang::set_language(ctx, item.lang);
         }
         shots.frame += 1;
-        if shots.frame >= 4 && !shots.asked {
+        // Пустые сцены: кадр ждёт, пока окно дорастёт до замеренной высоты
+        // контента (ресайз в пути — `empty_height_pending` из прошлого кадра
+        // отрисовки); потолок кадров — страховка от вечного ожидания.
+        let awaiting_empty_growth = matches!(item.scene, Scene::Empty | Scene::EmptyHidden)
+            && self.empty_height_pending
+            && shots.frame < 60;
+        if shots.frame >= 4 && !shots.asked && !awaiting_empty_growth {
             shots.asked = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
@@ -2578,6 +2711,7 @@ impl eframe::App for PickerApp {
         let mut action: Option<UiAction> = None;
         let mut search_dirty = false;
         let mut remember_changed = false;
+        let mut empty_height_dirty = false;
         egui::Frame::new()
             .fill(p.bg)
             .inner_margin(Margin::same(14))
@@ -2621,22 +2755,62 @@ impl eframe::App for PickerApp {
                 ui.add_space(12.0);
 
                 if self.browsers.is_empty() {
-                    // Пустое состояние — такая же спокойная групповая
-                    // поверхность, как список (эталон настроек), а не голый
-                    // центр окна: высота окна от этого не меняется.
+                    // Пустое состояние без доступных браузеров — такая же
+                    // спокойная групповая поверхность, как список (эталон
+                    // настроек), а не голый центр окна; тексты — по причине
+                    // (нет установленных / все скрыты или удалены), под ними
+                    // единственное действие — открыть настройки. Окно под
+                    // кнопку выросло на `EMPTY_SETTINGS_ZONE_H` плюс замер
+                    // реального низа контента (см. `empty_needed_height` ниже).
                     let (rect, _) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), ui.available_height()),
                         Sense::hover(),
                     );
                     crate::switcheroo_ui::group_surface(ui, &p, rect);
+                    let (heading, note) = empty_state_texts(lang, self.empty_reason);
+                    let focus_needed = !self.empty_settings_focused && self.shots.is_none();
+                    let mut settings_clicked = false;
+                    let mut measured_needed = 0.0;
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                        widgets::empty_state(
-                            ui,
-                            Icon::Window,
-                            text(lang, "Браузеры не найдены"),
-                            text(lang, "Установите браузер и запустите Switcheroo снова."),
-                        );
+                        widgets::empty_state(ui, Icon::Window, heading, note);
+                        ui.add_space(12.0);
+                        ui.vertical_centered(|ui| {
+                            let resp = widgets::button(
+                                ui,
+                                widgets::Kind::Primary,
+                                None,
+                                text(lang, "Открыть настройки"),
+                            );
+                            if focus_needed {
+                                ctx.memory_mut(|m| m.request_focus(resp.id));
+                            }
+                            settings_clicked = resp.clicked()
+                                || crate::switcheroo_ui::keyboard_activated(ui, &resp);
+                        });
+                        // Реальный низ контента — курсор после кнопки: от него
+                        // (а не от констант формулы) считается нужная высота
+                        // окна с полем `EMPTY_BOTTOM_PAD` внутри поверхности.
+                        measured_needed = empty_needed_height(ui.cursor().min.y);
                     });
+                    if measured_needed > self.empty_needed_h + 0.5 {
+                        self.empty_needed_h = measured_needed;
+                    }
+                    // Окно ещё ниже нужной высоты (ресайз в пути или ручное
+                    // сжатие пустого окна) — высота применяется каждый кадр,
+                    // пока не дойдёт: замер абсолютный, колебаний нет.
+                    self.empty_height_pending = self.empty_needed_h > 0.5
+                        && ctx
+                            .input(|i| i.viewport().inner_rect.map(|r| r.height()))
+                            .is_some_and(|h| self.empty_needed_h > h + 0.5);
+                    if self.empty_height_pending {
+                        empty_height_dirty = true;
+                    }
+                    if focus_needed {
+                        self.empty_settings_focused = true;
+                    }
+                    if settings_clicked {
+                        action = Some(UiAction::OpenSettings);
+                    }
                 } else {
                     let density = density_of(self.config.picker_density);
                     let filtered = self.filtered();
@@ -3208,6 +3382,14 @@ impl eframe::App for PickerApp {
             let search_visible = self.search_visible();
             self.apply_height(&ctx, search_visible);
         }
+        if empty_height_dirty {
+            // Окно ниже замеренной нужной высоты пустого состояния —
+            // применить её (повторяется каждый кадр, пока `inner_rect`
+            // не дойдёт: замер абсолютный, колебаний нет). В снимках —
+            // тоже: кадр пустых сцен ждёт конца роста (см. `shoot_step`).
+            let search_visible = self.search_visible();
+            self.apply_height(&ctx, search_visible);
+        }
         match action {
             Some(UiAction::Confirm(idx)) => self.confirm(&ctx, idx),
             Some(UiAction::ConfirmPrivate(idx)) => self.confirm_with(&ctx, idx, true),
@@ -3230,6 +3412,18 @@ impl eframe::App for PickerApp {
                 self.error = None;
                 let search_visible = self.search_visible();
                 self.apply_height(&ctx, search_visible);
+            }
+            Some(UiAction::OpenSettings) => {
+                // Исход — ссылка для повторного выбора: main после закрытия
+                // окна откроет настройки в этом же процессе (singleton уже
+                // наш) и вернёт ссылку тому же маршруту. Здесь ничего не
+                // запускаем: выборов нет, ошибочно открыть нечего.
+                if self.shots.is_none()
+                    && let Ok(mut slot) = self.outcome.lock()
+                {
+                    *slot = Some(self.url.clone());
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             None => {}
         }
@@ -3260,13 +3454,17 @@ impl eframe::App for PickerApp {
 /// Обычный запуск окна выбора по ссылке. Тема, язык и запоминание — из настроек
 /// (по умолчанию системные из `Settings::default`), `selected` — preselect
 /// строки правила при fallback после ошибки прямого запуска.
+/// Возвращает код выхода и, только из пустого состояния без доступных
+/// браузеров, ссылку для повторного выбора после настроек (`Some(url)`) —
+/// main ведёт её после окна настроек тому же маршруту в этом же процессе.
 pub fn run_picker(
     url: String,
     browsers: Vec<Browser>,
     config: crate::config::Settings,
     selected: usize,
-) -> ExitCode {
-    run_picker_with_preselect(url, browsers, config, selected, None)
+    empty_reason: Option<PickerEmptyReason>,
+) -> (ExitCode, Option<String>) {
+    run_picker_with_preselect(url, browsers, config, selected, None, empty_reason)
 }
 
 /// То же с предвыбором точного выбора правила («Показать выбор»): профиль/
@@ -3278,7 +3476,8 @@ pub fn run_picker_with_preselect(
     config: crate::config::Settings,
     selected: usize,
     preselect: Option<crate::profiles::Choice>,
-) -> ExitCode {
+    empty_reason: Option<PickerEmptyReason>,
+) -> (ExitCode, Option<String>) {
     crate::ipc::start_server_once();
     let remember_row = remember_visible(&url, browsers.len());
     let custom_norms: std::collections::HashSet<String> = config
@@ -3383,19 +3582,31 @@ pub fn run_picker_with_preselect(
     if let Some(icon) = window_icon_data() {
         options.viewport = options.viewport.with_icon(icon);
     }
+    let outcome: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let outcome_for_app = outcome.clone();
     match eframe::run_native(
         "Switcheroo",
         options,
         Box::new(move |cc| {
             Ok(Box::new(PickerApp::new(
-                cc, url, browsers, config, selected, discovered, preselect, mru_state,
+                cc,
+                url,
+                browsers,
+                config,
+                selected,
+                discovered,
+                preselect,
+                mru_state,
+                empty_reason,
+                outcome_for_app,
             )))
         }),
     ) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => (ExitCode::SUCCESS, outcome.lock().unwrap().take()),
         Err(err) => {
             eprintln!("switcheroo: {err}");
-            ExitCode::from(1)
+            (ExitCode::from(1), None)
         }
     }
 }
@@ -3551,9 +3762,10 @@ mod tests {
         assert_eq!(CHEV_ZONE_W, 28.0);
         assert_eq!(RIGHT_ZONES_W, 110.0);
         assert_eq!(BROWSER_RIGHT_ZONES_W, 110.0);
+        // Пустой показ без поиска: шапка + empty-state + кнопка настроек (42) + поле.
         assert_eq!(
             choices_height(&[], true, false, false, DENSITY_COMPACT),
-            230.0
+            272.0
         );
         // Поиск: шапка 94 вместо 81 (+13 к базе; поле в слоте подписи).
         assert_eq!(
@@ -3630,6 +3842,11 @@ mod tests {
             mru: crate::mru::MruState::default(),
             mru_active: false,
             last_outer_physical: None,
+            empty_reason: None,
+            outcome: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            empty_settings_focused: false,
+            empty_needed_h: 0.0,
+            empty_height_pending: false,
         }
     }
 
@@ -3884,6 +4101,94 @@ mod tests {
     }
 
     #[test]
+    fn empty_scenes_are_parsed_and_named() {
+        assert_eq!(Scene::parse("empty-hidden"), Scene::EmptyHidden);
+        assert_eq!(Scene::EmptyHidden.name(), "empty-hidden");
+        assert_eq!(Scene::parse("search-empty"), Scene::SearchEmpty);
+        assert_eq!(Scene::SearchEmpty.name(), "search-empty");
+    }
+
+    #[test]
+    fn empty_needed_height_derives_window_from_real_content_bottom() {
+        // Нужная высота: реальный низ контента + поле до кромки + нижнее
+        // поле кадра — абсолютная величина, от текущей высоты не зависит.
+        assert_eq!(
+            empty_needed_height(310.0),
+            310.0 + EMPTY_BOTTOM_PAD + BOTTOM_MARGIN_H
+        );
+        // Замер — пол высоты пустого окна: с нулём высота — формула, с
+        // замером выше формулы — замер, ниже формулы — снова формула.
+        let mut app = test_picker_app();
+        app.browsers = Vec::new();
+        app.choices = Vec::new();
+        app.remember_visible_flag = false;
+        let base = choices_height(&[], false, false, false, DENSITY_COMPACT);
+        assert_eq!(app.window_height(false), base);
+        app.empty_needed_h = base + 16.0;
+        assert_eq!(app.window_height(false), base + 16.0);
+        app.empty_needed_h = base - 16.0;
+        assert_eq!(app.window_height(false), base);
+    }
+
+    #[test]
+    fn empty_picker_enter_and_digits_launch_nothing() {
+        // Переход в настройки не должен ничего открыть: выборов нет, Enter
+        // и цифры — no-op (ранний выход до confirm), исход пуст, окно живо.
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        app.browsers = Vec::new();
+        app.choices = Vec::new();
+        for key in [Key::Enter, Key::Num1, Key::Num2] {
+            let out = run_keys(&ctx, &mut app, vec![key_event(key)]);
+            assert!(!has_close(&out), "пустой picker клавишами не закрывается");
+            assert!(
+                app.outcome.lock().unwrap().is_none(),
+                "клавиши в пустом состоянии исход в настройки не ставят"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_state_texts_separate_no_installed_from_all_hidden() {
+        // Нет установленных (и отсутствие причины) — прежний совет установить.
+        for reason in [None, Some(PickerEmptyReason::NoInstalled)] {
+            assert_eq!(
+                empty_state_texts(Lang::Ru, reason),
+                (
+                    "Браузеры не найдены",
+                    "Установите браузер и запустите Switcheroo снова."
+                )
+            );
+            assert_eq!(
+                empty_state_texts(Lang::En, reason),
+                (
+                    "No browsers found",
+                    "Install a browser and run Switcheroo again."
+                )
+            );
+        }
+        // Все скрыты/удалены — другой заголовок и совет про настройки.
+        assert_eq!(
+            empty_state_texts(Lang::Ru, Some(PickerEmptyReason::AllHiddenOrRemoved)),
+            (
+                "Все браузеры скрыты или удалены",
+                "Покажите скрытый браузер в настройках или обновите список."
+            )
+        );
+        assert_eq!(
+            empty_state_texts(Lang::En, Some(PickerEmptyReason::AllHiddenOrRemoved)),
+            (
+                "All browsers are hidden or removed",
+                "Show a hidden browser in Settings or refresh the list."
+            )
+        );
+        // Поиск без результатов — отдельная пара набора, не путать с этими.
+        assert_eq!(text(Lang::Ru, "Ничего не найдено"), "Ничего не найдено");
+        assert_eq!(text(Lang::En, "Ничего не найдено"), "Nothing found");
+    }
+
+    #[test]
     fn help_scene_is_parsed_and_named() {
         assert_eq!(Scene::parse("help"), Scene::Help);
         assert_eq!(Scene::Help.name(), "help");
@@ -4072,10 +4377,10 @@ mod tests {
             choices_height(&expanded, false, false, true, DENSITY_LARGE),
             538.0
         );
-        // Пустой показ от плотности не зависит.
+        // Пустой показ от плотности не зависит (кнопка настроек — та же).
         assert_eq!(
             choices_height(&[], true, false, false, DENSITY_LARGE),
-            230.0
+            272.0
         );
     }
     #[test]

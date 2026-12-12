@@ -24,6 +24,20 @@ const APP_DESCRIPTION: &str = "Browser chooser: pick which browser opens every l
 #[allow(dead_code)]
 const CAPABILITIES_PATH: &str = "Software\\Switcheroo\\Capabilities";
 
+/// Итог чтения одного значения реестра для диагностики: значение есть,
+/// его нет (ключа/значения не существует) или прочитать не удалось.
+/// «Нет» и «неизвестно» не смешиваются: первое — факт отсутствия,
+/// второе — сбой чтения (доступ, битый вид), о нём честно говорим «неизвестно».
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadResult<T> {
+    /// Значение прочитано.
+    Value(T),
+    /// Ключа или значения нет.
+    Absent,
+    /// Прочитать не удалось (ошибка, отличная от «не найдено»).
+    Unknown,
+}
+
 /// Найти установленные браузеры: сырые записи реестра в чистую сборку списка.
 pub fn discover() -> Vec<Browser> {
     let raw = read_raw_entries();
@@ -177,20 +191,77 @@ mod imp {
             .map_err(|e| e.to_string())
     }
 
-    /// Команда ProgId Switcheroo (для `--doctor`; только чтение).
-    pub(super) fn progid_open_command() -> Option<String> {
-        progid_command(PROG_ID)
+    fn is_not_found(err: &std::io::Error) -> bool {
+        err.kind() == std::io::ErrorKind::NotFound
     }
 
-    /// ProgId из `UserChoice` схемы (для `--doctor`; только чтение).
-    pub(super) fn userchoice_progid(scheme: &str) -> Option<String> {
+    /// Команда ProgId Switcheroo с различением «нет ключа» и «не прочиталось»:
+    /// HKCR, затем явный WOW6432Node, как в `progid_command` выше.
+    pub(super) fn progid_command_read() -> super::ReadResult<String> {
+        use super::ReadResult;
+        let mut unknown = false;
+        let classes = RegKey::predef(HKEY_CLASSES_ROOT);
+        match classes.open_subkey(format!("{PROG_ID}\\shell\\open\\command")) {
+            Ok(key) => match key.get_value::<String, _>("") {
+                Ok(value) => return ReadResult::Value(value),
+                Err(err) => {
+                    if !is_not_found(&err) {
+                        unknown = true;
+                    }
+                }
+            },
+            Err(err) => {
+                if !is_not_found(&err) {
+                    unknown = true;
+                }
+            }
+        }
+        for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            let root = RegKey::predef(hive);
+            match root.open_subkey(format!(
+                "Software\\WOW6432Node\\Classes\\{PROG_ID}\\shell\\open\\command"
+            )) {
+                Ok(key) => match key.get_value::<String, _>("") {
+                    Ok(value) => return ReadResult::Value(value),
+                    Err(err) => {
+                        if !is_not_found(&err) {
+                            unknown = true;
+                        }
+                    }
+                },
+                Err(err) => {
+                    if !is_not_found(&err) {
+                        unknown = true;
+                    }
+                }
+            }
+        }
+        if unknown {
+            ReadResult::Unknown
+        } else {
+            ReadResult::Absent
+        }
+    }
+
+    /// ProgId из `UserChoice` схемы с различением «не назначен» и «неизвестно»;
+    /// только чтение, `UserChoice` нигде не пишется.
+    pub(super) fn userchoice_read(scheme: &str) -> super::ReadResult<String> {
+        use super::ReadResult;
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let path = format!(
             "Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\{scheme}\\UserChoice"
         );
-        hkcu.open_subkey(&path)
-            .ok()
-            .and_then(|k| string_value(&k, "ProgId"))
+        let key = match hkcu.open_subkey(&path) {
+            Ok(key) => key,
+            Err(err) if is_not_found(&err) => return ReadResult::Absent,
+            Err(_) => return ReadResult::Unknown,
+        };
+        match key.get_value::<String, _>("ProgId") {
+            Ok(value) if !value.trim().is_empty() => ReadResult::Value(value),
+            Ok(_) => ReadResult::Absent,
+            Err(err) if is_not_found(&err) => ReadResult::Absent,
+            Err(_) => ReadResult::Unknown,
+        }
     }
 
     pub(super) fn register(exe: &Path) -> Result<(), String> {
@@ -350,26 +421,27 @@ pub fn default_exes() -> HashSet<String> {
     HashSet::new()
 }
 
-/// Команда ProgId Switcheroo, если ключ есть (для `--doctor`; только чтение).
+/// Команда ProgId Switcheroo для диагностики: «нет» отдельно от «неизвестно».
 #[cfg(windows)]
-pub fn progid_open_command() -> Option<String> {
-    imp::progid_open_command()
+pub fn progid_command_read() -> ReadResult<String> {
+    imp::progid_command_read()
 }
 
 #[cfg(not(windows))]
-pub fn progid_open_command() -> Option<String> {
-    None
+pub fn progid_command_read() -> ReadResult<String> {
+    ReadResult::Unknown
 }
 
-/// ProgId из `UserChoice` схемы http/https, если есть (для `--doctor`; только чтение).
+/// ProgId из `UserChoice` схемы для диагностики: «не назначен» отдельно от
+/// «неизвестно»; только чтение.
 #[cfg(windows)]
-pub fn userchoice_progid(scheme: &str) -> Option<String> {
-    imp::userchoice_progid(scheme)
+pub fn userchoice_read(scheme: &str) -> ReadResult<String> {
+    imp::userchoice_read(scheme)
 }
 
 #[cfg(not(windows))]
-pub fn userchoice_progid(_scheme: &str) -> Option<String> {
-    None
+pub fn userchoice_read(_scheme: &str) -> ReadResult<String> {
+    ReadResult::Unknown
 }
 
 /// Зарегистрировать Switcheroo обработчиком http/https для этого пользователя.

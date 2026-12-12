@@ -104,6 +104,56 @@ fn open_settings(forward_url: Option<&str>) -> ExitCode {
     }
 }
 
+/// Ссылка после настроек, открытых из пустого picker: адрес из тест-кнопки
+/// настроек (или присланный по IPC в окно настроек) побеждает, иначе —
+/// сохранённая ссылка пустого picker для повторного выбора.
+fn settings_retry_url(settings_outcome: Option<String>, preserved: String) -> String {
+    settings_outcome.unwrap_or(preserved)
+}
+
+/// Шаг одного маршрута ссылки: готово (код выхода) или пустой picker
+/// попросил настройки с сохранённой ссылкой для повторного выбора.
+#[derive(Debug, Clone, PartialEq)]
+enum RouteStep {
+    Done(ExitCode),
+    OpenSettings(String),
+}
+
+/// Исход picker в шаг маршрута: без исхода — обычный выход (Esc ничего не
+/// запускает); с исходом — настройки и повторная маршрутизация.
+fn picker_step(code: ExitCode, retry_url: Option<String>) -> RouteStep {
+    match retry_url {
+        Some(preserved) => RouteStep::OpenSettings(preserved),
+        None => RouteStep::Done(code),
+    }
+}
+
+/// Цикл маршрутизации: маршрут → (пустой picker → настройки → маршрут)…
+/// Итерация, а не рекурсия: глубина стека постоянна при любом числе
+/// неизменённых пустых показов подряд (каждый переход — клик пользователя).
+/// Адрес из настроек побеждает сохранённый (`settings_retry_url`, last-wins);
+/// ошибка окна настроек — код выхода без повтора; `Done` — выход как раньше.
+fn drive_routes<FRoute, FSettings>(
+    initial_url: String,
+    mut route: FRoute,
+    mut open_settings: FSettings,
+) -> ExitCode
+where
+    FRoute: FnMut(String) -> RouteStep,
+    FSettings: FnMut() -> Result<Option<String>, ExitCode>,
+{
+    let mut url = initial_url;
+    loop {
+        match route(url) {
+            RouteStep::Done(code) => return code,
+            RouteStep::OpenSettings(preserved) => match open_settings() {
+                Ok(outcome) => url = settings_retry_url(outcome, preserved),
+                Err(code) => return code,
+            },
+        }
+    }
+}
+
 /// Маршрут совпавшего правила по его действию: `Open` — прямой запуск
 /// (при неудаче вызывающий всё равно уходит в окно выбора), `ShowPicker` —
 /// окно выбора с предвыбором цели, `DoNothing` — ничего не открывать.
@@ -122,18 +172,35 @@ fn route_for_action(action: rules::RuleAction) -> UrlRoute {
     }
 }
 
-/// Ссылка: правила решают до окна выбора. Совпало и exe существует — прямой
-/// запуск без окна; ошибка запуска — окно выбора с предвыбором браузера правила
-/// (если он виден в списке), недоступный браузер или отсутствие совпадения —
-/// окно выбора как раньше. Действие правила «Не открывать» завершает запуск
-/// без окна и без открытия; «Показать выбор» сразу ведёт в окно с предвыбором
-/// точного выбора правила (недоступный профиль/контейнер — строка браузера).
+/// Ссылка целиком: singleton захватывается один раз на входе (второй
+/// GUI-запуск уходит в IPC уже существующему экземпляру, как раньше), дальше
+/// — цикл `drive_routes`: один проход маршрута (`route_once`), а из пустого
+/// picker без доступных браузеров — настройки в ЭТОМ ЖЕ процессе (guard уже
+/// наш, IPC переход не блокирует и ссылку ошибочно никуда не запускает:
+/// выборов в пустом picker нет) и повторный проход со свежим списком
+/// браузеров. Цикл итеративный — стек от числа переходов не растёт.
 fn run_url(url: String) -> ExitCode {
     if let Err(code) = acquire_or_exit_for(Some(&url)) {
         return code;
     }
+    drive_routes(url, route_once, || {
+        settings::run_settings(config::Settings::load())
+    })
+}
+
+/// Один проход маршрута ссылки: правила решают до окна выбора. Совпало и exe
+/// существует — прямой запуск без окна; ошибка запуска — окно выбора с
+/// предвыбором браузера правила (если он виден в списке), недоступный браузер
+/// или отсутствие совпадения — окно выбора как раньше. Действие правила
+/// «Не открывать» завершает запуск без окна и без открытия; «Показать выбор»
+/// сразу ведёт в окно с предвыбором точного выбора правила (недоступный
+/// профиль/контейнер — строка браузера). Пустой picker может вернуть шаг
+/// `OpenSettings` — цикл в `run_url` откроет настройки и повторит проход.
+fn route_once(url: String) -> RouteStep {
     let config = config::Settings::load();
     let found = registry::discover();
+    // Причина возможного пустого picker — до отсева скрытых/удалённых.
+    let empty_reason = config::picker_empty_reason(&found, &config);
     let full = config::effective_browsers(found.clone(), &config, true);
     let picked = config::effective_browsers(found, &config, false);
     let lower = url.to_lowercase();
@@ -141,7 +208,7 @@ fn run_url(url: String) -> ExitCode {
         let host = rules::host_of(&url);
         if let Some(hit) = rules::best_rule(&host, &config.rules) {
             match route_for_action(hit.rule.action) {
-                UrlRoute::Suppress => return ExitCode::SUCCESS,
+                UrlRoute::Suppress => return RouteStep::Done(ExitCode::SUCCESS),
                 UrlRoute::PickerWithPreselect => {
                     let target_norm = hit.rule.target.as_str();
                     let picked_idx = picked
@@ -162,13 +229,15 @@ fn run_url(url: String) -> ExitCode {
                         let prefs = config.profiles_for(target_norm).cloned();
                         profiles::rule_target_choice(idx, hit.rule, &disc, prefs.as_ref())
                     });
-                    return picker::run_picker_with_preselect(
+                    let (code, retry) = picker::run_picker_with_preselect(
                         url,
                         picked,
                         config,
                         picked_idx.unwrap_or(0),
                         preselect,
+                        empty_reason,
                     );
+                    return picker_step(code, retry);
                 }
                 UrlRoute::Direct => {}
             }
@@ -204,7 +273,7 @@ fn run_url(url: String) -> ExitCode {
                             transformed.as_deref(),
                             &browsers::current_env(),
                         ) {
-                            Ok(_child) => return ExitCode::SUCCESS,
+                            Ok(_child) => return RouteStep::Done(ExitCode::SUCCESS),
                             Err(err) => {
                                 eprintln!("switcheroo: rule launch failed: {err}");
                             }
@@ -215,11 +284,13 @@ fn run_url(url: String) -> ExitCode {
                     .iter()
                     .position(|b| browsers::normalize_exe(&b.exe) == target_norm)
                     .unwrap_or(0);
-                return picker::run_picker(url, picked, config, selected);
+                let (code, retry) = picker::run_picker(url, picked, config, selected, empty_reason);
+                return picker_step(code, retry);
             }
         }
     }
-    picker::run_picker(url, picked, config, 0)
+    let (code, retry) = picker::run_picker(url, picked, config, 0, empty_reason);
+    picker_step(code, retry)
 }
 
 fn main() -> ExitCode {
@@ -292,8 +363,13 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{UrlRoute, pick_url, route_for_action};
+    use super::{
+        RouteStep, UrlRoute, drive_routes, pick_url, picker_step, route_for_action,
+        settings_retry_url,
+    };
     use crate::rules;
+    use std::cell::{Cell, RefCell};
+    use std::process::ExitCode;
 
     #[test]
     fn no_url_when_no_arguments() {
@@ -327,6 +403,140 @@ mod tests {
             route_for_action(rules::RuleAction::DoNothing),
             UrlRoute::Suppress
         );
+    }
+
+    #[test]
+    fn settings_retry_preserves_picker_link_unless_settings_named_another() {
+        // Настройки закрыты без адреса — повторный выбор по сохранённой ссылке.
+        assert_eq!(
+            settings_retry_url(None, "https://example.com/a".to_string()),
+            "https://example.com/a"
+        );
+        // Тест-кнопка настроек назвала адрес — он и уходит маршруту.
+        assert_eq!(
+            settings_retry_url(
+                Some("https://example.com/b".to_string()),
+                "https://example.com/a".to_string(),
+            ),
+            "https://example.com/b"
+        );
+    }
+
+    #[test]
+    fn picker_outcome_maps_to_done_or_open_settings() {
+        // Esc/отмена в picker — обычный выход, настроек за ним нет.
+        assert_eq!(
+            picker_step(ExitCode::SUCCESS, None),
+            RouteStep::Done(ExitCode::SUCCESS)
+        );
+        assert_eq!(
+            picker_step(ExitCode::from(1), None),
+            RouteStep::Done(ExitCode::from(1))
+        );
+        // Кнопка пустого состояния — шаг в настройки с сохранённой ссылкой.
+        assert_eq!(
+            picker_step(ExitCode::SUCCESS, Some("https://example.com/".to_string())),
+            RouteStep::OpenSettings("https://example.com/".to_string())
+        );
+    }
+
+    #[test]
+    fn drive_routes_repeats_in_a_loop_and_preserves_link_on_esc() {
+        // Подмена UI: маршрут дважды возвращает «открыть настройки» (пустой
+        // список неизменён), настройки закрыты без адреса, третий проход —
+        // Done (пользователь отменил picker). Ссылка одна и та же насквозь.
+        let seen: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let settings_calls = Cell::new(0);
+        let code = drive_routes(
+            "https://example.com/a".to_string(),
+            |url| {
+                seen.borrow_mut().push(url.clone());
+                if seen.borrow().len() <= 2 {
+                    RouteStep::OpenSettings(url)
+                } else {
+                    RouteStep::Done(ExitCode::SUCCESS)
+                }
+            },
+            || {
+                settings_calls.set(settings_calls.get() + 1);
+                Ok(None)
+            },
+        );
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(settings_calls.get(), 2);
+        assert_eq!(
+            *seen.borrow(),
+            [
+                "https://example.com/a".to_string(),
+                "https://example.com/a".to_string(),
+                "https://example.com/a".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn drive_routes_settings_address_wins_and_errors_stop() {
+        // Адрес из настроек (тест-кнопка/IPC, last-wins) идёт в повторный проход.
+        let seen: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let code = drive_routes(
+            "https://example.com/a".to_string(),
+            |url| {
+                let first = seen.borrow().is_empty();
+                seen.borrow_mut().push(url);
+                if first {
+                    RouteStep::OpenSettings("https://example.com/a".to_string())
+                } else {
+                    RouteStep::Done(ExitCode::from(3))
+                }
+            },
+            || Ok(Some("https://example.com/b".to_string())),
+        );
+        assert_eq!(code, ExitCode::from(3));
+        assert_eq!(
+            *seen.borrow(),
+            [
+                "https://example.com/a".to_string(),
+                "https://example.com/b".to_string(),
+            ]
+        );
+        // Ошибка окна настроек — код выхода сразу, повторного прохода нет.
+        let routes = Cell::new(0);
+        let code = drive_routes(
+            "https://example.com/a".to_string(),
+            |url| {
+                routes.set(routes.get() + 1);
+                RouteStep::OpenSettings(url)
+            },
+            || Err(ExitCode::from(1)),
+        );
+        assert_eq!(code, ExitCode::from(1));
+        assert_eq!(routes.get(), 1);
+    }
+
+    #[test]
+    fn drive_routes_many_empty_cycles_stay_iterative() {
+        // Пятьдесят неизменённых пустых переходов подряд: цикл (не рекурсия)
+        // доходит до Done с постоянным стеком; счётчики — доказательство.
+        let routes = Cell::new(0);
+        let settings_calls = Cell::new(0);
+        let code = drive_routes(
+            "https://example.com/a".to_string(),
+            |url| {
+                routes.set(routes.get() + 1);
+                if routes.get() <= 50 {
+                    RouteStep::OpenSettings(url)
+                } else {
+                    RouteStep::Done(ExitCode::SUCCESS)
+                }
+            },
+            || {
+                settings_calls.set(settings_calls.get() + 1);
+                Ok(None)
+            },
+        );
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(routes.get(), 51);
+        assert_eq!(settings_calls.get(), 50);
     }
 
     #[test]

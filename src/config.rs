@@ -583,14 +583,9 @@ pub fn prune_profile_prefs(
     settings.profiles = kept;
 }
 
-/// Эффективный список браузеров: найденные + свои, с применённым порядком.
-/// `include_hidden` — для окна настроек и правил (полный список); picker зовёт с `false`.
-/// Пустой сохранённый порядок сохраняет входной порядок как есть.
-pub fn effective_browsers(
-    found: Vec<Browser>,
-    settings: &Settings,
-    include_hidden: bool,
-) -> Vec<Browser> {
+/// Найденные плюс свои записи без применённого порядка и без отсева
+/// скрытых/удалённых: входной порядок обнаружения, свои — в конец.
+fn merged_browsers(found: Vec<Browser>, settings: &Settings) -> Vec<Browser> {
     let found_norms: HashSet<String> = found.iter().map(|b| normalize_exe(&b.exe)).collect();
     let mut merged = found;
     for custom in &settings.custom {
@@ -609,6 +604,45 @@ pub fn effective_browsers(
             exists: Path::new(&custom.command).is_file(),
         });
     }
+    merged
+}
+
+/// Причина пустого списка окна выбора, когда доступных браузеров нет:
+/// «нет установленных» отдельно от «все скрыты/исключены».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerEmptyReason {
+    /// Ни найденных, ни своих браузеров нет.
+    NoInstalled,
+    /// Браузеры есть, но все скрыты или удалены (надгробия) в настройках.
+    AllHiddenOrRemoved,
+}
+
+/// Причина пустого picker по найденным и настройкам: `None` — видимый выбор
+/// есть. Скрытие профиля браузер не убирает, поэтому смотрим только строки.
+pub fn picker_empty_reason(found: &[Browser], settings: &Settings) -> Option<PickerEmptyReason> {
+    let merged = merged_browsers(found.to_vec(), settings);
+    let any_visible = merged.iter().any(|browser| {
+        let norm = normalize_exe(&browser.exe);
+        !settings.is_removed(&norm) && !settings.is_hidden(&norm)
+    });
+    if any_visible {
+        None
+    } else if merged.is_empty() {
+        Some(PickerEmptyReason::NoInstalled)
+    } else {
+        Some(PickerEmptyReason::AllHiddenOrRemoved)
+    }
+}
+
+/// Эффективный список браузеров: найденные + свои, с применённым порядком.
+/// `include_hidden` — для окна настроек и правил (полный список); picker зовёт с `false`.
+/// Пустой сохранённый порядок сохраняет входной порядок как есть.
+pub fn effective_browsers(
+    found: Vec<Browser>,
+    settings: &Settings,
+    include_hidden: bool,
+) -> Vec<Browser> {
+    let mut merged = merged_browsers(found, settings);
     if !settings.browser_order.is_empty() {
         let rank: std::collections::HashMap<&str, usize> = settings
             .browser_order
@@ -828,6 +862,44 @@ mod tests {
             .map(|b| b.name)
             .collect();
         assert!(picked.is_empty()); // скрытый не попадает в picker
+    }
+
+    #[test]
+    fn picker_empty_reason_separates_none_hidden_removed_and_visible() {
+        // Нет установленных: ни найденных, ни своих.
+        assert_eq!(
+            picker_empty_reason(&[], &Settings::default()),
+            Some(PickerEmptyReason::NoInstalled)
+        );
+        // Все скрыты/исключены: установленные есть, видимых нет.
+        let mut all_hidden = Settings::default();
+        all_hidden.set_hidden(&normalize_exe(r"C:\X\alpha.exe"), true);
+        all_hidden.removed = vec![normalize_exe(r"C:\X\bravo.exe")];
+        assert_eq!(
+            picker_empty_reason(&two_found(), &all_hidden),
+            Some(PickerEmptyReason::AllHiddenOrRemoved)
+        );
+        // Хотя бы один видимый — причины нет; своя запись тоже видима.
+        assert_eq!(
+            picker_empty_reason(&two_found(), &Settings::default()),
+            None
+        );
+        let with_custom = Settings {
+            custom: vec![CustomEntry {
+                name: "Mine".to_string(),
+                command: r"C:\Tools\mine.exe".to_string(),
+                args: vec!["%1".to_string()],
+            }],
+            ..Settings::default()
+        };
+        assert_eq!(picker_empty_reason(&[], &with_custom), None);
+        // Своя запись скрыта, найденных нет — всё равно «все исключены», не «нет установленных».
+        let mut custom_hidden = with_custom;
+        custom_hidden.set_hidden(&normalize_exe(r"C:\Tools\mine.exe"), true);
+        assert_eq!(
+            picker_empty_reason(&[], &custom_hidden),
+            Some(PickerEmptyReason::AllHiddenOrRemoved)
+        );
     }
 
     #[test]

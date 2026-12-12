@@ -55,6 +55,13 @@ const STRINGS: &[(&str, &str)] = &[
         "Обработчик ссылок зарегистрирован",
         "Link handler registered",
     ),
+    ("Регистрация", "Registration"),
+    ("текущий exe", "current exe"),
+    ("другой exe", "another exe"),
+    ("не зарегистрирован", "not registered"),
+    ("неизвестно", "unknown"),
+    ("не назначен", "not assigned"),
+    ("другой обработчик", "another handler"),
     (
         "Браузер будет скрыт из списка до обновления списка.",
         "The browser will stay out of the list until you refresh it.",
@@ -330,6 +337,13 @@ pub struct SettingsApp {
     /// переходный кадр видит высоту, уменьшенную зумом, и сохранение
     /// такого значения испортило бы запомненную высоту.
     awaiting_zoom_height: Option<f32>,
+    /// Системная диагностика под группой «Системные настройки» (та же
+    /// классификация, что у `--doctor`; снимки держат демо-значение и
+    /// реестр вживую не читают).
+    system_diag: crate::doctor::SystemDiagnostics,
+    /// Видно ли окно сейчас (фокус viewport): на возврате фокуса после
+    /// Параметров/регистрации диагностика перечитывается.
+    system_focused: bool,
 }
 
 impl SettingsApp {
@@ -398,6 +412,8 @@ impl SettingsApp {
             check_logged: false,
             pending_zoom_height: None,
             awaiting_zoom_height: None,
+            system_diag: crate::doctor::collect_system_diagnostics(),
+            system_focused: false,
         }
     }
 
@@ -445,6 +461,17 @@ impl SettingsApp {
             check_logged: false,
             pending_zoom_height: None,
             awaiting_zoom_height: None,
+            // Демо-диагностика снимков: регистрация на другой exe (моно-путь
+            // виден), http — Switcheroo, https — другой ProgId. Реестр
+            // снимковый запуск не читает и машину не меняет.
+            system_diag: crate::doctor::SystemDiagnostics {
+                registration: crate::doctor::RegistrationStatus::OtherExe(
+                    r"C:\Program Files\Example\Other\switcheroo.exe".to_string(),
+                ),
+                http: crate::doctor::DefaultChoiceStatus::Switcheroo,
+                https: crate::doctor::DefaultChoiceStatus::Other("ExampleHTML".to_string()),
+            },
+            system_focused: false,
         }
     }
 
@@ -481,6 +508,14 @@ impl SettingsApp {
 
     fn rebuild_rows(&mut self) {
         self.rows = Self::build_rows(self.found_now(), &self.config);
+    }
+
+    /// Перечитать системную диагностику (регистрация exe, выбор http/https).
+    /// Снимки реестр не трогают: там демо-значение конструктора.
+    fn refresh_system_diag(&mut self) {
+        if self.shots.is_none() {
+            self.system_diag = crate::doctor::collect_system_diagnostics();
+        }
     }
 
     fn found_now(&self) -> Vec<Browser> {
@@ -745,6 +780,8 @@ impl SettingsApp {
                     Ok(exe) => crate::registry::register(&exe).map_err(|e| e.to_string()),
                     Err(err) => Err(err.to_string()),
                 });
+                // Статус рядом с действием обновляется сразу, без переоткрытия.
+                self.refresh_system_diag();
             }
             RowAction::DefaultBrowser => {
                 #[cfg(windows)]
@@ -753,6 +790,8 @@ impl SettingsApp {
                         .arg("ms-settings:defaultapps")
                         .spawn();
                 }
+                // Вернётся фокус из Параметров — `logic` перечитает выбор.
+                self.refresh_system_diag();
             }
             RowAction::AddRule => {
                 self.rule_editor = Some(RuleEditor {
@@ -2505,6 +2544,81 @@ impl SettingsApp {
             });
         });
         ui.add_space(6.0);
+        // Диагностика `--doctor` рядом с причиной: регистрация текущего exe
+        // и выбор http/https раздельно; «не назначен» не путать с «неизвестно».
+        // `UserChoice` только читается (см. doctor.rs).
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(text(lang, "Регистрация"))
+                    .size(13.0)
+                    .color(p.weak),
+            );
+            ui.add_space(8.0);
+            let (label, color) = match &self.system_diag.registration {
+                crate::doctor::RegistrationStatus::CurrentExe => {
+                    (text(lang, "текущий exe"), p.success)
+                }
+                crate::doctor::RegistrationStatus::OtherExe(_) => {
+                    (text(lang, "другой exe"), p.warning)
+                }
+                crate::doctor::RegistrationStatus::NotRegistered => {
+                    (text(lang, "не зарегистрирован"), p.weak)
+                }
+                crate::doctor::RegistrationStatus::Unknown => (text(lang, "неизвестно"), p.faint),
+            };
+            ui.label(RichText::new(label).size(13.0).color(color));
+        });
+        if let crate::doctor::RegistrationStatus::OtherExe(path) = &self.system_diag.registration {
+            ui.add_space(2.0);
+            let path_text = fit_to_width(ui, path, FontId::monospace(12.5), ui.available_width());
+            widgets::mono(ui, &path_text, None).on_hover_text(path.clone());
+        }
+        ui.add_space(4.0);
+        for (scheme, choice) in [
+            ("http", &self.system_diag.http),
+            ("https", &self.system_diag.https),
+        ] {
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(48.0, 18.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(RichText::new(format!("{scheme}:")).size(13.0).color(p.weak));
+                    },
+                );
+                ui.add_space(8.0);
+                match choice {
+                    crate::doctor::DefaultChoiceStatus::Switcheroo => {
+                        ui.label(RichText::new("Switcheroo").size(13.0).color(p.success));
+                    }
+                    crate::doctor::DefaultChoiceStatus::Other(progid) => {
+                        ui.label(
+                            RichText::new(text(lang, "другой обработчик"))
+                                .size(13.0)
+                                .color(p.weak),
+                        );
+                        ui.add_space(6.0);
+                        widgets::mono(ui, &truncate(progid, 34), None)
+                            .on_hover_text(progid.clone());
+                    }
+                    crate::doctor::DefaultChoiceStatus::NotAssigned => {
+                        ui.label(
+                            RichText::new(text(lang, "не назначен"))
+                                .size(13.0)
+                                .color(p.weak),
+                        );
+                    }
+                    crate::doctor::DefaultChoiceStatus::Unknown => {
+                        ui.label(
+                            RichText::new(text(lang, "неизвестно"))
+                                .size(13.0)
+                                .color(p.faint),
+                        );
+                    }
+                }
+            });
+            ui.add_space(2.0);
+        }
         match &self.register_result {
             Some(Ok(())) => {
                 ui.horizontal(|ui| {
@@ -3196,6 +3310,13 @@ impl eframe::App for SettingsApp {
             if crate::ipc::server_alive() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
+            // Возврат фокуса (из Параметров после «Браузер по умолчанию…»):
+            // выбор http/https мог измениться — перечитать диагностику.
+            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+            if focused && !self.system_focused {
+                self.refresh_system_diag();
+            }
+            self.system_focused = focused;
         }
     }
 
@@ -3230,7 +3351,7 @@ impl eframe::App for SettingsApp {
                 settings_tabs(ui, &p, lang, &mut self.tab);
                 ui.add_space(12.0);
                 let body_h = ui.available_height();
-                egui::ScrollArea::vertical()
+                let scroll_output = egui::ScrollArea::vertical()
                     .max_height(body_h)
                     .min_scrolled_height(body_h)
                     .auto_shrink([false, false])
@@ -3239,6 +3360,19 @@ impl eframe::App for SettingsApp {
                         2 => self.program_tab(ui, &p),
                         _ => self.browsers_tab(ui, &p),
                     });
+                // Снимки с `--scroll-bottom`: тело вкладки к низу, чтобы группа
+                // «Системные настройки» попала в кадр (живое окно не трогаем).
+                let scroll_bottom = self
+                    .shots
+                    .as_ref()
+                    .and_then(|shots| shots.queue.front())
+                    .is_some_and(|item| item.scroll_bottom);
+                if scroll_bottom {
+                    let mut state = scroll_output.state;
+                    state.offset.y =
+                        (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
+                    state.store(&ctx, scroll_output.id);
+                }
                 let _ = body_h;
             });
         self.browser_editor_dialog(&ctx, &p);
