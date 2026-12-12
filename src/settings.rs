@@ -64,6 +64,10 @@ const STRINGS: &[(&str, &str)] = &[
     ("Профили", "Profiles"),
     ("Открыть папку браузера", "Open browser folder"),
     ("Контейнер", "Container"),
+    (
+        "Для открытия ссылки в контейнере нужно расширение «Open external links in a container» — оно обрабатывает ext+container:; без него Firefox такой адрес не откроет.",
+        "Opening a link in a container requires the “Open external links in a container” extension — it handles ext+container:; without it Firefox will not open such an address.",
+    ),
     ("Основной", "Default profile"),
     ("Сделать основным", "Make default"),
     ("Введите адрес", "Enter an address"),
@@ -2078,15 +2082,21 @@ impl SettingsApp {
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
                     let name_color = if hidden { p.faint } else { p.text };
+                    // Точная подсказка у самой строки: ext+container: без
+                    // расширения не открывается (тот же текст, что в picker).
+                    let container_hint = text(
+                        lang,
+                        "Для открытия ссылки в контейнере нужно расширение «Open external links in a container» — оно обрабатывает ext+container:; без него Firefox такой адрес не откроет.",
+                    );
                     ui.label(
                         RichText::new(truncate(&cont.name, 28))
                             .size(14.0)
                             .color(name_color),
                     )
-                    .on_hover_text(cont.name.clone());
+                    .on_hover_text(format!("{}\n{container_hint}", cont.name));
                     let path_color = if hidden { Some(p.faint) } else { None };
                     widgets::mono(ui, &truncate(&cont.id, 30), path_color)
-                        .on_hover_text(cont.id.clone());
+                        .on_hover_text(format!("{}\n{container_hint}", cont.id));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let mut show = !hidden;

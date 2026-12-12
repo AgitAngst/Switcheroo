@@ -246,6 +246,16 @@ fn paint_carnival_mask(
     }
 }
 
+/// Маска строки: нет, рабочая кнопка приватного запуска или приглушённая
+/// (комбинация не поддерживается — подсказка сообщает ограничение, клик
+/// уходит тем же путём приватного запуска в гейт picker, ничего не обещая).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MaskKind {
+    Hidden,
+    Active,
+    Blocked,
+}
+
 /// Правый рельс строки: закреплённая колонка цифры 20, кнопка маски 32 и
 /// слот шеврона 28 (занят по ширине всегда). Статусы живут ниже имени, в
 /// рельс не входят — x маски одинаков на строках с разными статусами.
@@ -262,7 +272,8 @@ pub(crate) fn row_rail(
     lang: Lang,
     row_rect: Rect,
     digit: Option<usize>,
-    mask: bool,
+    mask_kind: MaskKind,
+    mask_tip: &str,
     mask_bg: egui::Color32,
     chevron: Option<bool>,
     chevron_label: &str,
@@ -304,9 +315,12 @@ pub(crate) fn row_rail(
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label.clone()));
     }
     // Маска: хит-зона 32, значок 19; клик — приватный запуск без выбора режима.
+    // Приглушённая маска комбинации не обещает: подсказка и доступное имя —
+    // само ограничение, курсор обычный.
     let mask_btn = Rect::from_center_size(mask_slot.center(), Vec2::splat(MASK_ZONE_W));
     let mut private_clicked = false;
-    if mask {
+    if mask_kind != MaskKind::Hidden {
+        let blocked = mask_kind == MaskKind::Blocked;
         let resp = ui.interact(
             mask_btn,
             ui.make_persistent_id(("switcheroo-mask", row_idx)),
@@ -317,22 +331,37 @@ pub(crate) fn row_rail(
             ui.painter()
                 .rect_filled(mask_btn, CornerRadius::same(radius::CONTROL), p.hover);
         }
+        let glyph = if blocked {
+            if active { p.weak } else { p.faint }
+        } else if active {
+            p.text
+        } else {
+            p.weak
+        };
         paint_carnival_mask(
             ui,
             mask_btn.center(),
             19.0,
-            if active { p.text } else { p.weak },
+            glyph,
             if active { p.hover } else { mask_bg },
         );
         widgets::focus_ring(ui, mask_btn, &resp, radius::CONTROL);
-        let base = text(lang, "Открыть приватно в {}").replacen("{}", name, 1);
-        let tip = match digit {
-            Some(n) => format!("{base} · Alt+{n}"),
-            None => base.clone(),
+        let (base, tip) = if blocked {
+            (mask_tip.to_string(), mask_tip.to_string())
+        } else {
+            let base = text(lang, "Открыть приватно в {}").replacen("{}", name, 1);
+            let tip = match digit {
+                Some(n) => format!("{base} · Alt+{n}"),
+                None => base.clone(),
+            };
+            (base, tip)
         };
-        let resp = resp
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(tip);
+        let resp = if blocked {
+            resp.on_hover_text(tip)
+        } else {
+            resp.on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(tip)
+        };
         private_clicked = resp.clicked() || keyboard_activated(ui, &resp);
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, base.clone())
@@ -554,7 +583,8 @@ pub(crate) fn browser_card(
         lang,
         rect,
         data.digit,
-        true,
+        MaskKind::Active,
+        "",
         base,
         data.has_expand.then_some(data.expanded),
         text(lang, "Профили"),

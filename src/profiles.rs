@@ -696,6 +696,15 @@ pub fn resolve_choice_privacy(
     resolved
 }
 
+/// Блокирует ли приватный запуск именно этот выбор: приватность вместе с
+/// контейнером (`container_name` из резолва) — комбинацию не обещаем:
+/// `ext+container:` обрабатывает расширение в обычном окне, а приватное окно
+/// контейнеры не поддерживает. Вызывающий при `true` сообщает ограничение и
+/// ничего не запускает — ни обычную сессию, ни иной профиль/контейнер.
+pub fn privacy_blocked_by_container(choice: &Choice, disc: &Discovered, privacy: bool) -> bool {
+    privacy && resolve_choice(choice, disc).container_name.is_some()
+}
+
 /// Эффективный профиль по умолчанию: конфиг-default бьёт нативный, нативный — первый.
 pub fn effective_default_profile<'a>(
     disc: &'a Discovered,
@@ -1389,6 +1398,46 @@ mod tests {
         assert_eq!(plain.args, ["--profile-directory=Profile 1"]);
         let custom = resolve_choice_privacy(&choice, &disc, r"C:\X\chrome.exe", true, true);
         assert_eq!(custom.args, ["--profile-directory=Profile 1"]);
+    }
+
+    #[test]
+    fn privacy_blocked_only_for_container_choices() {
+        let mut disc = disc_chromium();
+        disc.family = Some(Family::Firefox);
+        disc.containers = vec![(
+            "Profile 1".into(),
+            vec![DiscoveredContainer {
+                id: "2".into(),
+                name: "Finance".into(),
+                color: None,
+            }],
+        )];
+        let profile_only = Choice {
+            browser: 0,
+            kind: ChoiceKind::Profile,
+            profile: Some("Profile 1".to_string()),
+            container: None,
+            explicit: true,
+        };
+        let profile_with_container = Choice {
+            container: Some("2".to_string()),
+            ..profile_only.clone()
+        };
+        let container = Choice {
+            kind: ChoiceKind::Container,
+            ..profile_with_container.clone()
+        };
+        // Приватный запуск профиля без контейнера не блокируется.
+        assert!(!privacy_blocked_by_container(&profile_only, &disc, true));
+        // Контейнер (строка контейнера или профиль с контейнером по умолчанию)
+        // блокирует только приватный запуск; обычный проходит как раньше.
+        assert!(privacy_blocked_by_container(
+            &profile_with_container,
+            &disc,
+            true
+        ));
+        assert!(privacy_blocked_by_container(&container, &disc, true));
+        assert!(!privacy_blocked_by_container(&container, &disc, false));
     }
 
     #[test]
