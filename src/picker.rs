@@ -3846,77 +3846,6 @@ impl PickerApp {
         .inner
     }
 
-    /// Поле поиска по образцу `search_field` набора: лупа, рамка `field`,
-    /// в фокусе — акцент; пустое поле показывает подсказку Ctrl+F, непустое —
-    /// кнопку очистки. Возвращает ответ поля и нажата ли очистка.
-    fn search_field(
-        ui: &mut egui::Ui,
-        p: &Palette,
-        lang: Lang,
-        value: &mut String,
-    ) -> (egui::Response, bool) {
-        let id = search_id();
-        let focused = ui.memory(|m| m.has_focus(id));
-        let border = if focused { p.accent } else { p.border };
-        let total_w = ui.available_width();
-        let mut cleared = false;
-        let response = egui::Frame::new()
-            .fill(p.field)
-            .stroke(egui::Stroke::new(1.0, border))
-            .corner_radius(anvil_ui::theme::radius::CONTROL)
-            .inner_margin(Margin {
-                left: 8,
-                right: 6,
-                top: 0,
-                bottom: 0,
-            })
-            .show(ui, |ui| {
-                ui.set_width((total_w - 16.0).max(40.0));
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    anvil_ui::icons::paint(ui.painter(), rect, Icon::Search, p.faint);
-                    let reserve = if value.is_empty() { 64.0 } else { 26.0 };
-                    let edit = egui::TextEdit::singleline(value)
-                        .id(id)
-                        .margin(Margin::ZERO)
-                        .font(egui::FontId::proportional(14.0))
-                        .hint_text(RichText::new(text(lang, "Поиск")).color(p.faint))
-                        .frame(egui::Frame::NONE)
-                        .desired_width((ui.available_width() - reserve).max(40.0));
-                    let r = ui.add(edit);
-                    if value.is_empty() {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
-                            for key in ["Ctrl", "F"] {
-                                let _ = widgets::kbd(ui, key);
-                            }
-                        });
-                    } else {
-                        // Маленькая кнопка очистки в той же строке поля (22 px,
-                        // высота поля от текста не растёт).
-                        let (rect, resp) =
-                            ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-                        let color = if resp.hovered() { p.text } else { p.weak };
-                        anvil_ui::icons::paint(
-                            ui.painter(),
-                            Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
-                            Icon::Close,
-                            color,
-                        );
-                        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                        if resp.clicked() {
-                            cleared = true;
-                        }
-                        resp.on_hover_text(text(lang, "Очистить"));
-                    }
-                    r
-                })
-                .inner
-            })
-            .inner;
-        (response, cleared)
-    }
-
     /// Полный список действий читается в панели «Все клавиши»; только реально
     /// поддержанные сочетания, без выдуманных.
     fn help_items() -> &'static [(&'static [&'static str], &'static str)] {
@@ -5502,7 +5431,14 @@ impl eframe::App for PickerApp {
                 ui.add_space(4.0);
                 // Слот под титулом: подпись или активное поле поиска (не поверх неё).
                 if self.search_visible() {
-                    let (resp, cleared) = Self::search_field(ui, &p, lang, &mut self.search_query);
+                    let (resp, cleared) = anvil_ui::fields_ext::search_field_with_clear(
+                        ui,
+                        search_id(),
+                        &mut self.search_query,
+                        text(lang, "Поиск"),
+                        text(lang, "Очистить"),
+                        Some("Ctrl+F"),
+                    );
                     if cleared {
                         self.search_query.clear();
                         ctx.memory_mut(|m| m.request_focus(search_id()));
