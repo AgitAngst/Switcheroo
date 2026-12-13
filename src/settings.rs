@@ -2650,56 +2650,39 @@ fn join_args(args: &[String]) -> String {
 /// Подпись группы вкладок по макету: 13px semibold приглушённым, обычным
 /// регистром (наборный `section_label` — заглавными 11px, макет спокойнее).
 fn group_label(ui: &mut egui::Ui, p: &Palette, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .font(anvil_ui::semibold(13.0))
-            .color(p.weak),
-    );
+    anvil_ui::surfaces_ext::group_label(ui, text, 13.0, p.weak);
 }
 
 /// Кадр сгруппированной карточки вкладок: заливка `card`, кромка `border`,
 /// радиус набора, поля 12 по бокам и 8 сверху/снизу.
 fn group_card_frame(p: &Palette) -> egui::Frame {
-    egui::Frame::new()
-        .fill(p.card)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(anvil_ui::theme::radius::CARD)
-        .inner_margin(Margin::symmetric(12, 8))
+    anvil_ui::surfaces_ext::surface_frame(p.card, p.border, anvil_ui::theme::radius::CARD, 12, 8)
 }
 
 /// Спокойный разделитель строк внутри сгруппированной карточки: hairline
 /// цветом `border` от текстовой колонки (`indent` от левого края контента).
 /// Остался только у «Оформления» (параллельная ветка его не трогает здесь).
 fn card_divider(ui: &mut egui::Ui, p: &Palette, indent: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.0), Sense::hover());
-    let x0 = (rect.left() + indent).min(rect.right());
-    ui.painter().hline(
-        x0..=rect.right(),
-        rect.center().y,
-        Stroke::new(1.0, p.border),
-    );
+    anvil_ui::surfaces_ext::row_divider(ui, p.border, indent, 9.0);
 }
 
 /// Кадр остальных групп вкладок — токены picker: заливка `card`, кромка
 /// `surface_border` (середина между `border` и `border_strong`), радиус
 /// карточки, единый отступ содержимого 14 по бокам и 8 сверху/снизу.
 fn rest_group_frame(p: &Palette) -> egui::Frame {
-    egui::Frame::new()
-        .fill(p.card)
-        .stroke(Stroke::new(1.0, crate::switcheroo_ui::surface_border(p)))
-        .corner_radius(anvil_ui::theme::radius::CARD)
-        .inner_margin(Margin::symmetric(14, 8))
+    anvil_ui::surfaces_ext::surface_frame(
+        p.card,
+        anvil_ui::surfaces_ext::surface_border(p),
+        anvil_ui::theme::radius::CARD,
+        14,
+        8,
+    )
 }
 
 /// Внутренний разделитель остальных групп — как в picker: 1 px тоном кромки
 /// на всю ширину контента (отступ 14 от краёв поверхности с обеих сторон).
 fn group_divider(ui: &mut egui::Ui, p: &Palette) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.0), Sense::hover());
-    ui.painter().hline(
-        rect.x_range(),
-        rect.center().y,
-        Stroke::new(1.0, crate::switcheroo_ui::surface_border(p)),
-    );
+    anvil_ui::surfaces_ext::row_divider(ui, anvil_ui::surfaces_ext::surface_border(p), 0.0, 9.0);
 }
 
 /// Ширина текстового столбца строки при закреплённом рельсе действий:
@@ -2756,27 +2739,16 @@ fn status_second_line(
     let Some((label, tone)) = status else {
         return 0.0;
     };
-    let color = tone.color(p);
     let (shown, text_w) = status_shown_width(ui, label, max_w);
-    widgets::dot(ui, tone);
-    ui.add_space(4.0);
-    let _ = ui.label(
-        RichText::new(shown)
-            .font(FontId::proportional(12.5))
-            .color(color),
+    anvil_ui::surfaces_ext::status_second_line(
+        ui,
+        p,
+        tone,
+        &shown,
+        separator,
+        STATUS_SEPARATOR_GAP,
+        STATUS_SEPARATOR_W,
     );
-    if separator {
-        ui.add_space(STATUS_SEPARATOR_GAP);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(STATUS_SEPARATOR_W, 12.0), Sense::hover());
-        ui.painter().vline(
-            rect.center().x,
-            rect.y_range(),
-            Stroke::new(1.0, p.border_strong),
-        );
-        ui.add_space(STATUS_SEPARATOR_GAP);
-    } else {
-        ui.add_space(STATUS_SEPARATOR_GAP);
-    }
     status_used_width(text_w, separator)
 }
 
