@@ -158,7 +158,8 @@ pub(crate) fn header(
         ui.spacing_mut().item_spacing.x = 0.0;
         // Хвост пути режется раньше кнопок кластера: зоны зарезервированы.
         let avail =
-            ui.available_width() - 33.0 - SETTINGS_ZONE_W - HEADER_BUTTON_GAP - PENCIL_ZONE_W - 6.0;
+            ui.available_width() - 26.0 - SETTINGS_ZONE_W - HEADER_BUTTON_GAP - PENCIL_ZONE_W - 6.0;
+        ui.set_min_height(38.0);
         let (slot, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
         if let Some(tex) = crate::favicon::favicon_texture(ui.ctx(), url) {
             ui.painter().image(
@@ -168,35 +169,29 @@ pub(crate) fn header(
                 egui::Color32::WHITE,
             );
         }
-        ui.add_space(6.0);
-        let host_font = anvil_ui::semibold(25.0);
-        let host_fit = crate::settings::fit_to_width(ui, &host, host_font.clone(), avail);
-        let host_galley = ui
-            .painter()
-            .layout_no_wrap(host_fit.clone(), host_font.clone(), p.text);
-        let host_w = host_galley.size().x;
-        // Вертикальный разделитель между favicon и доменом (из оригинала).
-        let line_x = ui.cursor().min.x + 0.5;
-        let line_y0 = ui.cursor().top() + 2.0;
-        let line_y1 = line_y0 + (host_galley.size().y - 4.0).max(12.0);
-        ui.painter()
-            .vline(line_x, line_y0..=line_y1, Stroke::new(1.0, p.border));
-        ui.allocate_exact_size(Vec2::new(1.0, host_galley.size().y), Sense::hover());
         ui.add_space(10.0);
-        ui.label(RichText::new(host_fit).font(host_font).color(p.text));
-        if !path.is_empty() {
-            let path_max = (avail - host_w - 6.0).max(0.0);
-            if path_max >= 20.0 {
-                ui.add_space(6.0);
-                let fitted =
-                    crate::settings::fit_to_width(ui, &path, FontId::monospace(12.5), path_max);
-                ui.label(
-                    RichText::new(fitted)
-                        .font(FontId::monospace(12.5))
-                        .color(p.weak),
-                );
-            }
-        }
+        ui.allocate_ui_with_layout(
+            Vec2::new(avail, 38.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let host_font = anvil_ui::semibold(18.0);
+                let host_fit = crate::settings::fit_to_width(ui, &host, host_font.clone(), avail);
+                if path.is_empty() {
+                    ui.add_space(8.0);
+                }
+                ui.label(RichText::new(host_fit).font(host_font).color(p.text));
+                if !path.is_empty() {
+                    let fitted =
+                        crate::settings::fit_to_width(ui, &path, FontId::monospace(12.5), avail);
+                    ui.label(
+                        RichText::new(fitted)
+                            .font(FontId::monospace(12.5))
+                            .color(p.weak),
+                    );
+                }
+            },
+        );
         // Правый кластер у правого края строки: карандаш правки адреса
         // (вход в правку полного URL, тот же путь, что F2; саму правку
         // рисует picker) и следом шестерёнка настроек у самой кромки.
@@ -593,7 +588,7 @@ pub(crate) fn expanded_panel<R>(
         .show(ui, f)
 }
 
-/// Карточка запоминания (плитка + заголовок + подпись + превью + тумблер).
+/// Карточка запоминания (заголовок + превью + тумблер).
 /// Клик по всей карточке переключает; возвращает `true`, если переключила.
 /// `warning` — строка под превью, когда реально побеждающее существующее
 /// правило не даст запомненному примениться (предупреждение рядом с причиной).
@@ -608,9 +603,6 @@ pub(crate) fn remember_card(
     warning: Option<&str>,
     folder_mode: bool,
 ) -> bool {
-    // Карточка, пилюля с HC-ручкой и закладка-пиктограмма — из набора
-    // (`fields_ext`): здесь только содержимое (плитка, тексты, превью,
-    // предупреждение); рамка, тумблер и клик по всей поверхности — там.
     let title = text(
         lang,
         if folder_mode {
@@ -620,9 +612,41 @@ pub(crate) fn remember_card(
         },
     );
     let card_id = ui.make_persistent_id("picker-remember-card");
-    anvil_ui::fields_ext::switch_card(ui, card_id, remember, title, |ui| {
-        anvil_ui::fields_ext::bookmark_tile(ui, 44.0);
-        ui.add_space(10.0);
+    let frame = anvil_ui::surfaces_ext::surface_frame(
+        p.card,
+        surface_border(p),
+        anvil_ui::theme::radius::CARD,
+        12,
+        12,
+    );
+    let card = frame.show(ui, |ui| {
+        let track = Rect::from_min_size(
+            egui::pos2(ui.max_rect().right() - 38.0, ui.cursor().top()),
+            Vec2::new(38.0, 20.0),
+        );
+        ui.set_min_width(ui.available_width());
+        ui.set_min_height(track.height());
+        // Центр ручки совпадает с центром полукруга дорожки: по 3 точки со всех сторон.
+        let radius = track.height() / 2.0;
+        let x = if *remember {
+            track.right() - radius
+        } else {
+            track.left() + radius
+        };
+        let knob = if *remember {
+            p.on_accent
+        } else if p.border_strong == p.text {
+            p.bg
+        } else {
+            p.card
+        };
+        ui.painter().rect_filled(
+            track,
+            10,
+            if *remember { p.accent } else { p.border_strong },
+        );
+        ui.painter()
+            .circle_filled(egui::pos2(x, track.center().y), radius - 3.0, knob);
         ui.vertical(|ui| {
             // Текстовый столбец ограничен: подпись переносится, а не
             // уезжает под тумблер (иначе длинная RU-подпись режется краем).
@@ -631,22 +655,17 @@ pub(crate) fn remember_card(
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(
                 RichText::new(title)
-                    .font(anvil_ui::semibold(15.0))
+                    .font(anvil_ui::semibold(14.0))
                     .color(p.text),
-            );
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(text(
-                    lang,
-                    if folder_mode {
-                        "Ваш выбор будет запомнен для файлов из этой папки и подпапок"
-                    } else {
-                        "Ваш выбор будет запомнен для следующих визитов"
-                    },
-                ))
-                .font(FontId::proportional(12.0))
-                .color(p.weak),
-            );
+            )
+            .on_hover_text(text(
+                lang,
+                if folder_mode {
+                    "Ваш выбор будет запомнен для файлов из этой папки и подпапок"
+                } else {
+                    "Ваш выбор будет запомнен для следующих визитов"
+                },
+            ));
             if let Some((host, browser_name)) = preview {
                 ui.add_space(4.0);
                 let tmpl = text(lang, "Создастся правило: {} → {}");
@@ -717,10 +736,25 @@ pub(crate) fn remember_card(
                 });
             }
         });
-    })
+    });
+    let rect = card.response.rect;
+    let mut response = ui
+        .interact(rect, card_id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let enabled = ui.is_enabled();
+    let changed = enabled && (response.clicked() || keyboard_activated(ui, &response));
+    if changed {
+        *remember = !*remember;
+        response.mark_changed();
+    }
+    widgets::focus_ring(ui, rect, &response, anvil_ui::theme::radius::CARD);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, *remember, title)
+    });
+    changed
 }
 
-/// Нижняя строка окна: слева «↑ ↓ Выбор · Enter Открыть», справа кнопка
+/// Нижняя строка окна: слева «Enter Открыть · Esc Закрыть», справа кнопка
 /// «Все клавиши». Одна строка по макету; возвращает ответ кнопки и признак
 /// активации (клик или Enter/Space при фокусе). В правке адреса
 /// (`editing=true`) подсказки те же клавиши, но с правдивыми действиями —
@@ -729,7 +763,7 @@ pub(crate) fn remember_card(
 /// `anvil_ui::hints_ext::key_hints_row` (тот же набор, без своей копии).
 pub(crate) fn footer_row(
     ui: &mut egui::Ui,
-    _p: &Palette,
+    p: &Palette,
     lang: Lang,
     editing: bool,
 ) -> (egui::Response, bool) {
@@ -747,16 +781,21 @@ pub(crate) fn footer_row(
     } else {
         [
             KeyHint {
-                keys: &["↑", "↓"],
-                label: text(lang, "Выбор"),
-            },
-            KeyHint {
                 keys: &["Enter"],
                 label: text(lang, "Открыть"),
+            },
+            KeyHint {
+                keys: &["Esc"],
+                label: text(lang, "Закрыть"),
             },
         ]
     };
     let mut activated = false;
+    let mut strip = ui.ctx().content_rect();
+    strip.min.y = ui.cursor().top() + 4.0;
+    ui.painter().rect_filled(strip, 0.0, p.surface);
+    ui.painter()
+        .hline(strip.x_range(), strip.top(), Stroke::new(1.0, p.border));
     let (_row, response) = anvil_ui::hints_ext::key_hints_row(ui, &hints, |ui| {
         let resp = widgets::button(
             ui,

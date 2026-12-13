@@ -31,7 +31,7 @@ pub(crate) struct RowDensity {
 }
 
 const DENSITY_COMPACT: RowDensity = RowDensity {
-    browser_h: 65.0,
+    browser_h: 52.0,
     subrow_h: 44.0,
     icon_slot: 28.0,
     icon_box: 24.0,
@@ -413,18 +413,18 @@ fn empty_state_texts(
 /// подправлены после первого прохода (см. отчёт picker-redesign-impl).
 const HEADER_H: f32 = 81.0;
 const HEADER_H_SEARCH: f32 = 94.0;
-/// Высоты строк — по плотности (`RowDensity`): 44/36 компактно, 80/56 крупно.
+/// Высоты строк — по плотности (`RowDensity`): 52/44 компактно, 80/56 крупно.
 /// Зазор внутри группы (браузер→профиль, профиль→профиль, контейнер…).
 const LIST_GAP_INNER: f32 = 2.0;
 /// Зазор между группами браузеров.
-const LIST_GAP_GROUP: f32 = 8.0;
+const LIST_GAP_GROUP: f32 = 1.0;
 /// Дополнительный сдвиг колонки подстрок раскрытого профиля вправо от колонки
 /// браузера (решение владельца 11.12.2026 сверх плана): значок+имя профиля на
 /// 8 px правее браузерных, правый кластер (цифра/счётчик/шеврон) не двигается.
 const PROFILE_SHIFT: f32 = 8.0;
-/// Зона запоминания: зазор 12 + разделитель 1 + зазор 8 + строка галочки
-/// (рендер ~28 в шрифтах кита — по снимкам).
-const REMEMBER_ZONE_H: f32 = 102.0;
+/// Отступ 8 и компактная строка с тумблером.
+const REMEMBER_ZONE_H: f32 = 56.0;
+const VISIBLE_ROWS: usize = 6;
 /// Строка предпросмотра правила: зазор 4 + строка 16.
 const PREVIEW_ZONE_H: f32 = 20.0;
 /// Предупреждение о побеждающем существующем правиле под превью: зазор 2 +
@@ -485,15 +485,15 @@ fn empty_needed_height(content_bottom: f32) -> f32 {
     content_bottom + EMPTY_BOTTOM_PAD + BOTTOM_MARGIN_H
 }
 
-/// Высота зоны списка по первым 8 видимым выборам: строки по плотности,
-/// зазоры 2 внутри группы / 8 между браузерами, панель группы: зазор 8 +
+/// Высота зоны списка по первым 6 видимым выборам: строки по плотности,
+/// зазоры 2 внутри группы / 1 между браузерами, панель группы: зазор 1 +
 /// отступ панели 6 сверху (браузер→первая подстрока) и 6 снизу
-/// (последняя подстрока→следующий браузер); список выше 8 — прокрутка.
+/// (последняя подстрока→следующий браузер); список выше 6 — прокрутка.
 fn list_zone_height(kinds: &[crate::profiles::ChoiceKind], density: RowDensity) -> f32 {
     use crate::profiles::ChoiceKind;
     let mut h = 0.0;
     let mut prev: Option<ChoiceKind> = None;
-    for (i, kind) in kinds.iter().take(8).enumerate() {
+    for (i, kind) in kinds.iter().take(VISIBLE_ROWS).enumerate() {
         if i > 0 {
             h += match (prev, kind) {
                 (Some(ChoiceKind::Browser), k) if *k != ChoiceKind::Browser => {
@@ -513,7 +513,7 @@ fn list_zone_height(kinds: &[crate::profiles::ChoiceKind], density: RowDensity) 
         prev = Some(*kind);
     }
     // Панель закончилась внутри среза — её нижний отступ входит в высоту.
-    if kinds.len() <= 8 && matches!(prev, Some(k) if k != ChoiceKind::Browser) {
+    if kinds.len() <= VISIBLE_ROWS && matches!(prev, Some(k) if k != ChoiceKind::Browser) {
         h += PANEL_PAD;
     }
     h
@@ -528,7 +528,7 @@ fn visible_digit(position: usize) -> Option<usize> {
 }
 
 /// Высота окна по видимым выборам: браузер 44, подстрока 36, зазоры групп 2/8
-/// (`list_zone_height`); список выше 8 строк уходит в прокрутку (окно — по 8).
+/// (`list_zone_height`); список выше 6 строк уходит в прокрутку (окно — по 6).
 /// Видимая строка запоминания добавляет `REMEMBER_ZONE_H` всегда; отмеченная —
 /// ещё `PREVIEW_ZONE_H`; подсказки — две строки чипов (`HINT_ZONE_H`), язык на
 /// высоту не влияет. Поиск занимает слот подписи: шапка `HEADER_H_SEARCH`
@@ -555,7 +555,7 @@ fn choices_height(
         EMPTY_STATE_H
     } else {
         let kinds: Vec<crate::profiles::ChoiceKind> =
-            choices.iter().take(8).map(|c| c.kind).collect();
+            choices.iter().take(VISIBLE_ROWS).map(|c| c.kind).collect();
         list_zone_height(&kinds, density)
     };
     (header + list + remember_extra + preview_extra + HINT_ZONE_H + BOTTOM_MARGIN_H)
@@ -5329,67 +5329,73 @@ impl PickerApp {
                     // клик переключает настоящий адрес ↔ исходная обёртка (тот же
                     // Ctrl+O); высота слота не растёт. Длинная подпись с источником
                     // режется многоточием раньше режима — строка не переполняется.
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        let mode_label =
-                            if self.wrapper_url.is_some() || self.staged_launch.is_some() {
-                                Some(self.open_mode_label(lang))
-                            } else {
-                                None
-                            };
-                        let mode_w = mode_label.as_ref().map_or(0.0, |m| {
-                            ui.painter()
-                                .layout_no_wrap(
-                                    m.clone(),
-                                    FontId::proportional(12.0),
-                                    p.accent_text,
-                                )
-                                .size()
-                                .x
-                        });
-                        let caption = picker_caption(lang, self.source_exe.as_deref());
-                        let caption_avail = (ui.available_width() - mode_w - 14.0).max(60.0);
-                        let caption_font = anvil_ui::semibold(12.0);
-                        let fitted = crate::settings::fit_to_width(
-                            ui,
-                            &caption,
-                            caption_font.clone(),
-                            caption_avail,
-                        );
-                        let caption_resp =
-                            ui.label(RichText::new(fitted).font(caption_font).color(p.weak));
-                        if let Some(tip) = self.source_exe.clone().filter(|s| !s.is_empty()) {
-                            caption_resp.on_hover_text(tip);
-                        }
-                        if let Some(mode) = mode_label {
-                            let action_tip = self.toggle_action_label(lang);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let resp = ui.label(
-                                    RichText::new(mode)
-                                        .font(anvil_ui::semibold(12.0))
-                                        .color(p.accent_text),
-                                );
-                                let hit = ui.interact(
-                                    resp.rect,
-                                    ui.make_persistent_id("picker-link-mode"),
-                                    Sense::click(),
-                                );
-                                let hit = hit
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .on_hover_text(action_tip.clone());
-                                hit.widget_info(|| {
-                                    egui::WidgetInfo::labeled(
-                                        egui::WidgetType::Button,
-                                        true,
-                                        action_tip.clone(),
+                    // Обычный horizontal резервирует высоту кнопки и отнимает
+                    // у шестой строки место даже без кнопок в подписи.
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), 18.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let mode_label =
+                                if self.wrapper_url.is_some() || self.staged_launch.is_some() {
+                                    Some(self.open_mode_label(lang))
+                                } else {
+                                    None
+                                };
+                            let mode_w = mode_label.as_ref().map_or(0.0, |m| {
+                                ui.painter()
+                                    .layout_no_wrap(
+                                        m.clone(),
+                                        FontId::proportional(12.0),
+                                        p.accent_text,
                                     )
-                                });
-                                if hit.clicked() {
-                                    link_toggle_clicked = true;
-                                }
+                                    .size()
+                                    .x
                             });
-                        }
-                    });
+                            let caption = picker_caption(lang, self.source_exe.as_deref());
+                            let caption_avail = (ui.available_width() - mode_w - 14.0).max(60.0);
+                            let caption_font = anvil_ui::semibold(12.0);
+                            let fitted = crate::settings::fit_to_width(
+                                ui,
+                                &caption,
+                                caption_font.clone(),
+                                caption_avail,
+                            );
+                            let caption_resp =
+                                ui.label(RichText::new(fitted).font(caption_font).color(p.weak));
+                            if let Some(tip) = self.source_exe.clone().filter(|s| !s.is_empty()) {
+                                caption_resp.on_hover_text(tip);
+                            }
+                            if let Some(mode) = mode_label {
+                                let action_tip = self.toggle_action_label(lang);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let resp = ui.label(
+                                        RichText::new(mode)
+                                            .font(anvil_ui::semibold(12.0))
+                                            .color(p.accent_text),
+                                    );
+                                    let hit = ui.interact(
+                                        resp.rect,
+                                        ui.make_persistent_id("picker-link-mode"),
+                                        Sense::click(),
+                                    );
+                                    let hit = hit
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .on_hover_text(action_tip.clone());
+                                    hit.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::Button,
+                                            true,
+                                            action_tip.clone(),
+                                        )
+                                    });
+                                    if hit.clicked() {
+                                        link_toggle_clicked = true;
+                                    }
+                                });
+                            }
+                        },
+                    );
                 }
                 // Строка ничьи под подписью группы (и под полем поиска,
                 // когда оно занимает слот): короткое объяснение целиком,
@@ -5460,7 +5466,7 @@ impl PickerApp {
                         });
                     }
                 }
-                ui.add_space(12.0);
+                ui.add_space(6.0);
 
                 let warning_text = self.remember_warning_text();
                 warning_now = warning_text.is_some();
@@ -5544,14 +5550,14 @@ impl PickerApp {
                             (None, Some(message)) => save_error_block_height(message) + 16.0,
                             (None, None) => HINT_ZONE_H,
                         };
-                    // Высота контента списка (до 8 строк в окне, дальше прокрутка):
+                    // Высота контента списка (до 6 строк в окне, дальше прокрутка):
                     // вьюпорт равен ей точно — пустого места под последним рядом нет.
                     let content_h = if filtered.is_empty() {
                         EMPTY_STATE_H
                     } else {
                         let kinds: Vec<crate::profiles::ChoiceKind> = filtered
                             .iter()
-                            .take(8)
+                            .take(VISIBLE_ROWS)
                             .map(|&i| self.choices[i].kind)
                             .collect();
                         list_zone_height(&kinds, density)
@@ -5576,7 +5582,7 @@ impl PickerApp {
                         .auto_shrink([true, true])
                         .show(ui, |ui| {
                             // Без item_spacing вертикальной вёрстки: зазоры строк —
-                            // только наши (2/8), иначе список растёт сверх формулы
+                            // только наши (2/1), иначе список растёт сверх формулы
                             // высоты и последняя строка режется вьюпортом.
                             ui.spacing_mut().item_spacing.y = 0.0;
                             let surface_start = ui.cursor().min;
@@ -5989,16 +5995,6 @@ impl PickerApp {
                 }
 
                 if self.remember_visible_flag && !self.browsers.is_empty() {
-                    // Футер-зона: зазор 12, разделитель во всю внутреннюю ширину,
-                    // зазор 8, строка галочки (сумма — REMEMBER_ZONE_H).
-                    ui.add_space(12.0);
-                    let (div_rect, _) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-                    ui.painter().hline(
-                        div_rect.x_range(),
-                        div_rect.center().y,
-                        egui::Stroke::new(1.0, p.border),
-                    );
                     ui.add_space(8.0);
                     // Субъект превью: папка файла у локального файла (длинная — серединой,
                     // карточка уже окна), хост у ссылки.
@@ -6472,7 +6468,7 @@ pub fn run_picker_with_preselect(
             max: Some(egui::vec2(max_size[0], max_size[1])),
             position: position.map(|[x, y]| egui::pos2(x, y)),
             centered: position.is_none(),
-            resizable: true,
+            resizable: false,
             screenshot: false,
             icon: window_icon_data(),
         };
@@ -6513,7 +6509,7 @@ pub fn run_picker_with_preselect(
                     zoom,
                 ))
                 .with_max_inner_size(crate::accent::builder_size([width, max_height], zoom))
-                .with_resizable(true),
+                .with_resizable(false),
             centered: position.is_none(),
             persist_window: false,
             ..Default::default()
@@ -6702,47 +6698,50 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         // Зоны интеграции: шапка 81 (домен 25px; с поиском 94 — поле в слоте
-        // подписи) + список + запоминание 102 (+предпросмотр 20) + футер 40 + поле 14.
+        // подписи) + список + запоминание 56 (+предпросмотр 20) + футер 40 + поле 14.
         assert_eq!(HINT_ZONE_H, 40.0);
-        assert_eq!(REMEMBER_ZONE_H, 102.0);
+        assert_eq!(REMEMBER_ZONE_H, 56.0);
         assert_eq!(PREVIEW_ZONE_H, 20.0);
         assert_eq!(HEADER_H_SEARCH - HEADER_H, 13.0);
-        // 3 браузера, список 65*3 + 2*8 = 211: без запоминания 81+211+40+14 = 346.
         assert_eq!(
             choices_height(&browsers_only(3), false, false, false, DENSITY_COMPACT),
-            346.0
+            293.0
         );
         assert_eq!(
             choices_height(&browsers_only(3), true, false, false, DENSITY_COMPACT),
-            448.0
+            349.0
         );
         assert_eq!(
             choices_height(&browsers_only(3), true, true, false, DENSITY_COMPACT),
-            468.0
+            369.0
         );
-        // 4 браузера свёрнуты: список 65*4 + 3*8 = 284.
         assert_eq!(
             choices_height(&browsers_only(4), true, false, false, DENSITY_COMPACT),
-            521.0
+            402.0
         );
         assert_eq!(
             choices_height(&browsers_only(4), true, true, false, DENSITY_COMPACT),
-            541.0
+            422.0
         );
-        // 6 свёрнутых браузеров: список 65*6 + 5*8 = 430.
         assert_eq!(
             choices_height(&browsers_only(6), true, false, false, DENSITY_COMPACT),
-            667.0
+            508.0
         );
         assert_eq!(
             choices_height(&browsers_only(6), true, true, false, DENSITY_COMPACT),
-            687.0
+            528.0
         );
         assert_eq!(
             choices_height(&browsers_only(6), false, false, false, DENSITY_COMPACT),
-            565.0
+            452.0
         );
         // Сетка строки: цифра 20, маска 32, шеврон 28, зазоры 4/8, скроллбар 14.
+        for density in [DENSITY_COMPACT, DENSITY_LARGE] {
+            assert_eq!(
+                choices_height(&browsers_only(9), true, false, true, density),
+                choices_height(&browsers_only(6), true, false, true, density)
+            );
+        }
         assert_eq!(DIGIT_ZONE_W, 20.0);
         assert_eq!(MASK_ZONE_W, 32.0);
         assert_eq!(CHEV_ZONE_W, 28.0);
@@ -6756,24 +6755,24 @@ mod tests {
         // Поиск: шапка 94 вместо 81 (+13 к базе; поле в слоте подписи).
         assert_eq!(
             choices_height(&browsers_only(3), true, false, true, DENSITY_COMPACT),
-            461.0
+            362.0
         );
         assert_eq!(
             choices_height(&browsers_only(3), true, true, true, DENSITY_COMPACT),
-            481.0
+            382.0
         );
         assert_eq!(
             choices_height(&browsers_only(3), false, false, true, DENSITY_COMPACT),
-            359.0
+            306.0
         );
         // Пустой отфильтрованный список: шапка поиска + empty-state + зоны футера.
         assert_eq!(
             choices_height(&[], true, false, true, DENSITY_COMPACT),
-            385.0
+            339.0
         );
         assert_eq!(
             choices_height(&[], true, true, true, DENSITY_COMPACT),
-            405.0
+            359.0
         );
         assert_eq!(
             choices_height(&[], false, false, true, DENSITY_COMPACT),
@@ -6783,7 +6782,7 @@ mod tests {
         assert_eq!(
             choices_height(&browsers_only(3), true, false, true, DENSITY_COMPACT)
                 + error_block_height("Example Browser", "The system cannot find x"),
-            461.0 + 152.0
+            362.0 + 152.0
         );
     }
 
@@ -8656,8 +8655,8 @@ mod tests {
 
     #[test]
     fn error_height_capped_by_small_screen_monitor() {
-        // Самый высокий живой кадр (зона ошибки) при 150% на экране 1366×768:
-        // окно выбора в базе 720, но монитор с рамкой даёт потолок ~464 —
+        // Кадр с ошибкой при 150% на экране 1366×768:
+        // монитор с рамкой даёт потолок ~464 —
         // `apply_height` берёт минимум, и низ окна не уходит за работу.
         let mut app = test_picker_app();
         app.error = Some((
@@ -8665,7 +8664,7 @@ mod tests {
             "The system cannot find the file specified".to_string(),
         ));
         let tallest = app.window_height(false);
-        assert_eq!(tallest, 720.0, "обычный кадр ошибки упирается в предел 720");
+        assert!(tallest <= MAX_WINDOW_H);
         let small = crate::cursor_placement::WorkArea {
             x: 0.0,
             y: 0.0,
@@ -8673,6 +8672,7 @@ mod tests {
             h: 728.0,
         };
         let cap = crate::cursor_placement::height_cap(small, (16.0, 31.0), 1.5).unwrap();
+        assert!(tallest > cap, "сценарий должен требовать уменьшения окна");
         let live = tallest.min(cap);
         assert!(
             live < 500.0,
@@ -8688,7 +8688,7 @@ mod tests {
             h: 1112.0,
         };
         let big_cap = crate::cursor_placement::height_cap(big, (16.0, 31.0), 1.25).unwrap();
-        assert_eq!(tallest.min(big_cap), 720.0);
+        assert_eq!(tallest.min(big_cap), tallest);
     }
 
     #[test]
@@ -9657,26 +9657,25 @@ mod tests {
             choice(1, ChoiceKind::Browser),
             choice(2, ChoiceKind::Browser),
         ];
-        // Список: 65+36+36+65+65 с панелью 8+6 / 6+8 = 321; окно 81+321+40+14 (+102)(+20)(поиск +13).
         assert_eq!(
             choices_height(&expanded, false, false, false, DENSITY_COMPACT),
-            456.0
+            396.0
         );
         assert_eq!(
             choices_height(&expanded, true, false, false, DENSITY_COMPACT),
-            558.0
+            452.0
         );
         assert_eq!(
             choices_height(&expanded, true, true, false, DENSITY_COMPACT),
-            578.0
+            472.0
         );
         assert_eq!(
             choices_height(&expanded, false, false, true, DENSITY_COMPACT),
-            469.0
+            409.0
         );
         assert_eq!(
             choices_height(&expanded, true, false, true, DENSITY_COMPACT),
-            571.0
+            465.0
         );
         // Цифры видимого порядка — плоский список с раскрытыми профилями:
         // второй браузер после двух профилей — позиция 4 (цифра 5, не 2).
@@ -9726,31 +9725,28 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        // 3 браузера крупно: список 80*3 + 2*8 = 256; окно 81+256+40+14 = 391,
-        // с запоминанием +102 = 493, с предпросмотром +20 = 513.
         assert_eq!(
             choices_height(&browsers_only(3), false, false, false, DENSITY_LARGE),
-            391.0
+            377.0
         );
         assert_eq!(
             choices_height(&browsers_only(3), true, false, false, DENSITY_LARGE),
-            493.0
+            433.0
         );
         assert_eq!(
             choices_height(&browsers_only(3), true, true, false, DENSITY_LARGE),
-            513.0
+            453.0
         );
         // Поиск (+13) и ошибка запуска (+216 и высота блока по длине) — те же прибавки.
         assert_eq!(
             choices_height(&browsers_only(3), true, false, true, DENSITY_LARGE),
-            506.0
+            446.0
         );
         assert_eq!(
             choices_height(&browsers_only(3), true, false, true, DENSITY_LARGE)
                 + error_block_height("Example Browser", "The system cannot find x"),
-            506.0 + 152.0
+            446.0 + 152.0
         );
-        // Развёрнуто крупно: 80+56+56+80+80 + панель 8+6 / 6+8 = 390; окно 81+390+40+14 = 525.
         use crate::profiles::ChoiceKind;
         let choice = |browser, kind| crate::profiles::Choice {
             browser,
@@ -9768,11 +9764,11 @@ mod tests {
         ];
         assert_eq!(
             choices_height(&expanded, false, false, false, DENSITY_LARGE),
-            525.0
+            504.0
         );
         assert_eq!(
             choices_height(&expanded, false, false, true, DENSITY_LARGE),
-            538.0
+            517.0
         );
         // Пустой показ от плотности не зависит (кнопка настроек — та же).
         assert_eq!(

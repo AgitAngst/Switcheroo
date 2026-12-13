@@ -398,10 +398,10 @@ fn file_reject_text(kind: FileRejectKind, lang: config::LangCfg, path: &str) -> 
         (
             FileRejectKind::Disabled,
             config::LangCfg::Ru,
-        ) => "Локальные файлы отключены.\n\nВключите настройку «Локальные файлы (.html/.htm и file://)» в окне настроек, чтобы открывать локальные файлы .html/.htm и адреса file:// в окне выбора."
+        ) => "Локальные файлы отключены.\n\nВключите «Открывать HTML-файлы» в разделе «Ссылки», чтобы открывать локальные файлы .html/.htm и адреса file:// в окне выбора."
             .to_string(),
         (FileRejectKind::Disabled, config::LangCfg::En) => {
-            "Local files are disabled.\n\nTurn on the “Local files (.html/.htm and file://)” setting in Settings to open local .html/.htm files and file:// addresses in the picker."
+            "Local files are disabled.\n\nTurn on “Open HTML files” under Links to open local .html/.htm files and file:// addresses in the picker."
                 .to_string()
         }
         (FileRejectKind::Folder, config::LangCfg::Ru) => format!(
@@ -1604,10 +1604,10 @@ mod tests {
         // Выключенная настройка: оба языка называют настройку по имени.
         let ru = file_reject_text(FileRejectKind::Disabled, LangCfg::Ru, "file:///C:/a.html");
         assert!(ru.contains("Локальные файлы отключены"), "{ru}");
-        assert!(ru.contains("«Локальные файлы"), "{ru}");
+        assert!(ru.contains("«Открывать HTML-файлы»"), "{ru}");
         let en = file_reject_text(FileRejectKind::Disabled, LangCfg::En, "file:///C:/a.html");
         assert!(en.contains("Local files are disabled"), "{en}");
-        assert!(en.contains("Local files (.html/.htm and file://)"), "{en}");
+        assert!(en.contains("“Open HTML files”"), "{en}");
         // Папка без .html: прямо сказано «папка» и какой путь нужен.
         let ru = file_reject_text(FileRejectKind::Folder, LangCfg::Ru, r"C:\docs");
         assert!(ru.contains("Это папка, а не файл .html"), "{ru}");
