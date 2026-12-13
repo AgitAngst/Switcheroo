@@ -108,6 +108,7 @@ const STRINGS: &[(&str, &str)] = &[
         "Show a hidden browser in Settings or refresh the list.",
     ),
     ("Открыть настройки", "Open Settings"),
+    ("Настройки", "Settings"),
     ("Путь не найден", "Path not found"),
     ("По умолчанию", "Default"),
     ("Не удалось открыть ссылку", "Could not open the link"),
@@ -1106,6 +1107,9 @@ pub(crate) enum Scene {
     /// Локальный файл: имя файла и папка в шапке, карточка запоминания
     /// папки, без карандаша правки и индикаторов очистки/обёртки.
     LocalFile,
+    /// Очень длинный адрес: хост и хвост пути режутся по ширине строки
+    /// раньше правого кластера шапки (карандаш и шестерёнка на месте).
+    LongLink,
 }
 
 impl Scene {
@@ -1128,6 +1132,7 @@ impl Scene {
             "wrapped" => Scene::Wrapped,
             "tie" => Scene::Tie,
             "local-file" => Scene::LocalFile,
+            "long-link" => Scene::LongLink,
             _ => Scene::List,
         }
     }
@@ -1152,6 +1157,7 @@ impl Scene {
             Scene::Wrapped => "wrapped",
             Scene::Tie => "tie",
             Scene::LocalFile => "local-file",
+            Scene::LongLink => "long-link",
         }
     }
 }
@@ -1364,7 +1370,9 @@ impl Shots {
                 choices_height(&[], true, remember_shot, true, density),
             ],
             // Демо-ссылка снимков — example.com: строка запоминания видима, Example развёрнут.
-            Scene::List | Scene::Help | Scene::Wrapped | Scene::LocalFile => [width, shots_list_h],
+            Scene::List | Scene::Help | Scene::Wrapped | Scene::LocalFile | Scene::LongLink => {
+                [width, shots_list_h]
+            }
             Scene::HelpSmall => [width, 240.0],
             // Минимальная высота окна выбора (180, как в `run_picker`).
             Scene::HelpMin => [width, 180.0],
@@ -1870,8 +1878,9 @@ enum UiAction {
     /// Закрыть окно после успешного запуска без повторного сохранения.
     CloseLaunched,
     ToggleExpand(String),
-    /// Пустое состояние без доступных браузеров: открыть настройки,
-    /// ссылку не запускать (выборов нет — запустить нечего).
+    /// Открыть настройки штатным путём (кнопка пустого состояния или
+    /// шестерёнка шапки): текущий запрос уходит исходом для повторного
+    /// маршрута после настроек, ссылка кликом не запускается.
     OpenSettings,
 }
 
@@ -2338,6 +2347,24 @@ impl PickerApp {
         }
     }
 
+    /// Сообщение для повторного маршрута после настроек (штатный переход
+    /// из picker в настройки и обратно): адрес — исходная обёртка целиком,
+    /// иначе до-очистный внутренний, иначе текущий; источник и
+    /// `force_picker` входа сохраняются. Повторный маршрут чистит заново,
+    /// поэтому терять оригинал в переходе нельзя; после подтверждения
+    /// правки оригинала уже нет — уходит новый адрес.
+    fn settings_handoff(&self) -> crate::ipc::Incoming {
+        crate::ipc::Incoming {
+            url: self
+                .wrapper_url
+                .clone()
+                .or_else(|| self.original_url.clone())
+                .unwrap_or_else(|| self.url.clone()),
+            source_exe: self.source_exe.clone(),
+            force_picker: self.force_picker,
+        }
+    }
+
     /// Подтвердить правку адреса: строгая проверка черновика; негодный —
     /// ошибка под полем, правка остаётся открытой, `url` не тронут, браузер
     /// не запускается (возврат `false`). Годный заменяет `url` целиком —
@@ -2731,6 +2758,17 @@ impl PickerApp {
             let url = link.launch_url.clone();
             config.local_files = true;
             (url, None, Vec::new(), Some(link))
+        } else if shots.scene() == Scene::LongLink {
+            // Выдуманный очень длинный адрес: хост режется многоточием,
+            // хвост пути по ширине всё равно не помещается — кнопки
+            // правого кластера шапки остаются на месте.
+            (
+                "https://very-long-subdomain-for-picker.example.com/some/really/long/path/that/keeps/going/and/going?query=1&other=2#section"
+                    .to_string(),
+                None,
+                Vec::new(),
+                None,
+            )
         } else {
             (demo_url.to_string(), None, Vec::new(), None)
         };
@@ -3235,6 +3273,7 @@ impl PickerApp {
                 | Scene::Wrapped
                 | Scene::Tie
                 | Scene::LocalFile
+                | Scene::LongLink
                 | Scene::Help
                 | Scene::HelpSmall
                 | Scene::HelpMin => {
@@ -3354,6 +3393,15 @@ impl PickerApp {
                 .expect("demo local file parses");
                 self.url = link.launch_url.clone();
                 self.file_link = Some(link);
+                self.original_url = None;
+                self.removed_params.clear();
+                self.url_edit_text = self.url.clone();
+            }
+            if item.scene == Scene::LongLink {
+                // Демо очень длинного адреса (как в `shots` при создании):
+                // поля показа напрямую, файл/очистка тут ни при чём.
+                self.url = "https://very-long-subdomain-for-picker.example.com/some/really/long/path/that/keeps/going/and/going?query=1&other=2#section".to_string();
+                self.file_link = None;
                 self.original_url = None;
                 self.removed_params.clear();
                 self.url_edit_text = self.url.clone();
@@ -5317,7 +5365,7 @@ impl eframe::App for PickerApp {
                 } else {
                     let line_top = ui.cursor().top();
                     let shown_url = self.effective_url().to_owned();
-                    pencil_clicked = crate::switcheroo_ui::header(
+                    let header_actions = crate::switcheroo_ui::header(
                         ui,
                         &p,
                         lang,
@@ -5325,7 +5373,16 @@ impl eframe::App for PickerApp {
                         // Карандаш приглушён и у локального файла: правка
                         // адреса к файлам не применяется (см. `start_url_edit`).
                         !self.launched && self.file_link.is_none(),
+                        // Шестерёнка активна и при пустом списке, ошибке и
+                        // локальном файле; приглушена только после
+                        // успешного запуска (повторный маршрут после
+                        // настроек открыл бы ссылку второй раз).
+                        !self.launched,
                     );
+                    pencil_clicked = header_actions.pencil;
+                    if header_actions.settings {
+                        action = Some(UiAction::OpenSettings);
+                    }
                     let line = Rect::from_min_max(
                         egui::pos2(ui.cursor().min.x, line_top),
                         egui::pos2(ui.cursor().max.x, ui.cursor().min.y),
@@ -6404,31 +6461,18 @@ impl eframe::App for PickerApp {
                 // Исход — сообщение для повторного выбора целиком (адрес,
                 // источник, `force_picker`): main после закрытия окна откроет
                 // настройки в этом же процессе (singleton уже наш) и вернёт
-                // его тому же маршруту. Здесь ничего не запускаем: выборов
-                // нет, ошибочно открыть нечего. Идёт правка — сперва
-                // подтвердить черновик: исходом уходит новый адрес; негодный
-                // остаётся в поле с ошибкой, настройки не открываются, старый
-                // адрес молча не подменяется.
+                // его тому же маршруту. Здесь ничего не запускаем и настроек
+                // не перезаписываем — переход только закрывает это окно.
+                // Идёт правка — сперва подтвердить черновик: исходом уходит
+                // новый адрес; негодный остаётся в поле с ошибкой, настройки
+                // не открываются, старый адрес молча не подменяется.
                 if self.editing_url && !self.commit_url_edit(&ctx) {
                     // Правка остаётся открытой с ошибкой; действие снято.
                 } else {
                     if self.shots.is_none()
                         && let Ok(mut slot) = self.outcome.lock()
                     {
-                        // Повторный маршрут после настроек чистит заново —
-                        // исходный (до очистки) адрес целиком, иначе оригинал
-                        // потерялся бы в переходе; источник и Shift
-                        // сохраняются. После подтверждения правки оригинала
-                        // уже нет (очистка сброшена) — уходит новый адрес.
-                        *slot = Some(crate::ipc::Incoming {
-                            url: self
-                                .wrapper_url
-                                .clone()
-                                .or_else(|| self.original_url.clone())
-                                .unwrap_or_else(|| self.url.clone()),
-                            source_exe: self.source_exe.clone(),
-                            force_picker: self.force_picker,
-                        });
+                        *slot = Some(self.settings_handoff());
                     }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -6463,9 +6507,10 @@ impl eframe::App for PickerApp {
 /// `force_picker`). Тема, язык и запоминание — из настроек
 /// (по умолчанию системные из `Settings::default`), `selected` — preselect
 /// строки правила при fallback после ошибки прямого запуска.
-/// Возвращает код выхода и, только из пустого состояния без доступных
-/// браузеров, сообщение для повторного выбора после настроек целиком —
-/// main ведёт его после окна настроек тому же маршруту в этом же процессе.
+/// Возвращает код выхода и, при переходе в настройки (кнопка пустого
+/// состояния или шестерёнка шапки), сообщение для повторного выбора после
+/// настроек целиком — main ведёт его после окна настроек тому же маршруту
+/// в этом же процессе.
 pub fn run_picker(
     prepared: PreparedUrl,
     browsers: Vec<Browser>,
@@ -7890,6 +7935,109 @@ mod tests {
             cleaned_indicator_text(Lang::En, &removed, true),
             "Showing the original link"
         );
+    }
+
+    #[test]
+    fn settings_handoff_preserves_request_context() {
+        // Штатный переход picker → настройки → повторный маршрут: адрес
+        // уходит исходным целиком (обёртка старше до-очистного, тот старше
+        // текущего), источник и force_picker входа не теряются.
+        let mut app = test_picker_app();
+        app.source_exe = Some(r"C:\Tools\MailApp.exe".to_string());
+        app.force_picker = true;
+        assert_eq!(
+            app.settings_handoff(),
+            crate::ipc::Incoming {
+                url: "https://example.com/".to_string(),
+                source_exe: Some(r"C:\Tools\MailApp.exe".to_string()),
+                force_picker: true,
+            }
+        );
+        app.original_url = Some("https://example.com/?utm_source=demo".to_string());
+        assert_eq!(
+            app.settings_handoff().url,
+            "https://example.com/?utm_source=demo"
+        );
+        app.wrapper_url = Some("https://wrap.example/original".to_string());
+        let handed = app.settings_handoff();
+        assert_eq!(handed.url, "https://wrap.example/original");
+        assert_eq!(handed.source_exe.as_deref(), Some(r"C:\Tools\MailApp.exe"));
+        assert!(handed.force_picker);
+    }
+
+    #[test]
+    fn header_gear_and_pencil_clicks_are_independent() {
+        // Изолированное демо без окна и рабочего стола: клик по шестерёнке
+        // в шапке возвращает settings (тот же штатный переход, что у кнопки
+        // пустого состояния), клик по карандашу следом слева — pencil;
+        // выключенная шестерёнка (уже запущенный показ) не срабатывает.
+        use crate::switcheroo_ui::{HeaderActions, header};
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        fn click_frames(x: f32, y: f32) -> Vec<Vec<egui::Event>> {
+            let pos = egui::pos2(x, y);
+            vec![
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ]
+        }
+        let run = |events: Vec<egui::Event>, settings_enabled: bool| -> HeaderActions {
+            let mut captured = HeaderActions::default();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(440.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let p = Palette::of_ctx(ui.ctx());
+                captured = header(
+                    ui,
+                    &p,
+                    Lang::Ru,
+                    "https://example.com/some/path",
+                    true,
+                    settings_enabled,
+                );
+            });
+            out.textures_delta.clear();
+            captured
+        };
+        let click_at = |x: f32, y: f32, settings_enabled: bool| -> HeaderActions {
+            let mut last = HeaderActions::default();
+            for events in click_frames(x, y) {
+                last = run(events, settings_enabled);
+            }
+            last
+        };
+        // Первый кадр раскладывает шапку; затем клики по центрам зон:
+        // шестерёнка у правого края (440−14), карандаш следом слева
+        // (440−28−4−14), строка заголовка центрирована на y≈15.
+        let _ = run(vec![], true);
+        let gear = click_at(426.0, 15.0, true);
+        assert!(gear.settings, "клик по шестерёнке открывает настройки");
+        assert!(!gear.pencil, "шестерёнка не трогает карандаш");
+        let pencil = click_at(394.0, 15.0, true);
+        assert!(pencil.pencil, "клик по карандашу открывает правку");
+        assert!(!pencil.settings, "карандаш не открывает настройки");
+        let dimmed = click_at(426.0, 15.0, false);
+        assert!(!dimmed.settings, "приглушённая шестерёнка не срабатывает");
+        assert!(!dimmed.pencil, "приглушённая шестерёнка — не карандаш");
     }
 
     #[test]

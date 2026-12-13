@@ -95,24 +95,93 @@ pub(crate) fn split_host_path(url: &str) -> (String, String) {
 /// само состояние правки полного URL держит picker, здесь только кнопка.
 pub(crate) const PENCIL_ZONE_W: f32 = 28.0;
 
+/// Кнопка-шестерёнка настроек в шапке: та же компактная зона 28 и глиф 16,
+/// что у карандаша; стоит у самого правого края, карандаш — следом слева.
+pub(crate) const SETTINGS_ZONE_W: f32 = 28.0;
+
+/// Зазор между кнопками правого кластера шапки (карандаш и шестерёнка).
+const HEADER_BUTTON_GAP: f32 = 4.0;
+
+/// Активации кнопок правого кластера шапки за один кадр: карандаш правки
+/// адреса и шестерёнка настроек; что делать с каждой — решает picker.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeaderActions {
+    pub pencil: bool,
+    pub settings: bool,
+}
+
+/// Одна кнопка-значок правого кластера шапки по готовому rect зоны 28:
+/// глиф 16, подсказка она же доступное имя; выключенная приглушена и не
+/// срабатывает. Rect'ы кластера считает `header` вручную в визуальном
+/// порядке слева направо — тем же порядком идут Tab и доступное чтение
+/// (правый кластер через RTL-layout вёл фокус справа налево).
+#[allow(clippy::too_many_arguments)]
+fn header_icon_button(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    rect: Rect,
+    icon: Icon,
+    label: &str,
+    tip: &str,
+    enabled: bool,
+    id: &str,
+) -> bool {
+    let resp = ui.interact(rect, ui.make_persistent_id(id), Sense::click());
+    let active = resp.hovered() || resp.has_focus();
+    if active && enabled {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(radius::CONTROL), p.hover);
+    }
+    let glyph = if !enabled {
+        p.faint
+    } else if active {
+        p.text
+    } else {
+        p.weak
+    };
+    anvil_ui::icons::paint(
+        ui.painter(),
+        Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+        icon,
+        glyph,
+    );
+    widgets::focus_ring(ui, rect, &resp, radius::CONTROL);
+    let resp = resp
+        .on_hover_cursor(if enabled {
+            CursorIcon::PointingHand
+        } else {
+            CursorIcon::Default
+        })
+        .on_hover_text(tip.to_string());
+    let clicked = enabled && (resp.clicked() || keyboard_activated(ui, &resp));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    clicked
+}
+
 /// Шапка: слот favicon 16 (зарезервирован всегда — хост не прыгает при поздней
 /// загрузке), вертикальный разделитель, домен semibold 25, путь моно faint 12,5
-/// на той же строке и карандаш правки адреса у правого края. Глобус из
-/// оригинала не рисуется (функции не несёт). `pencil_enabled=false` —
-/// приглушённая кнопка (браузер уже запущен: старый URL не переоткрыть).
+/// на той же строке и правый кластер действий адреса: карандаш правки адреса
+/// и шестерёнка настроек у правого края (зоны зарезервированы всегда, путь
+/// режется раньше них). Глобус из оригинала не рисуется (функции не несёт).
+/// `pencil_enabled=false` — приглушённый карандаш (браузер уже запущен:
+/// старый URL не переоткрыть); `settings_enabled=false` — так же приглушённая
+/// шестерёнка (после успешного запуска переход в настройки уже не нужен:
+/// повторный маршрут после них открыл бы ссылку второй раз).
 pub(crate) fn header(
     ui: &mut egui::Ui,
     p: &Palette,
     lang: Lang,
     url: &str,
     pencil_enabled: bool,
-) -> bool {
+    settings_enabled: bool,
+) -> HeaderActions {
     let (host, path) = split_host_path(url);
-    let mut pencil_clicked = false;
+    let mut actions = HeaderActions::default();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        // Хвост пути режется раньше карандаша: зона кнопки зарезервирована.
-        let avail = ui.available_width() - 33.0 - PENCIL_ZONE_W - 6.0;
+        // Хвост пути режется раньше кнопок кластера: зоны зарезервированы.
+        let avail =
+            ui.available_width() - 33.0 - SETTINGS_ZONE_W - HEADER_BUTTON_GAP - PENCIL_ZONE_W - 6.0;
         let (slot, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
         if let Some(tex) = crate::favicon::favicon_texture(ui.ctx(), url) {
             ui.painter().image(
@@ -151,50 +220,50 @@ pub(crate) fn header(
                 );
             }
         }
-        // Карандаш у адреса — у правого края строки: вход в правку полного
-        // URL (тот же путь, что F2), саму правку рисует picker.
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(PENCIL_ZONE_W), Sense::hover());
-            let resp = ui.interact(
-                rect,
-                ui.make_persistent_id("picker-url-edit-pencil"),
-                Sense::click(),
-            );
-            let active = resp.hovered() || resp.has_focus();
-            if active && pencil_enabled {
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::same(radius::CONTROL), p.hover);
-            }
-            let glyph = if !pencil_enabled {
-                p.faint
-            } else if active {
-                p.text
-            } else {
-                p.weak
-            };
-            anvil_ui::icons::paint(
-                ui.painter(),
-                Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
-                Icon::Pencil,
-                glyph,
-            );
-            widgets::focus_ring(ui, rect, &resp, radius::CONTROL);
-            let label = text(lang, "Изменить адрес");
-            let resp = resp
-                .on_hover_cursor(if pencil_enabled {
-                    CursorIcon::PointingHand
-                } else {
-                    CursorIcon::Default
-                })
-                .on_hover_text(format!("{label} · F2"));
-            pencil_clicked = pencil_enabled && (resp.clicked() || keyboard_activated(ui, &resp));
-            resp.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, pencil_enabled, label)
-            });
-        });
+        // Правый кластер у правого края строки: карандаш правки адреса
+        // (вход в правку полного URL, тот же путь, что F2; саму правку
+        // рисует picker) и следом шестерёнка настроек у самой кромки.
+        // Rect'ы кластера — вручную от правого края, interact — в
+        // визуальном порядке слева направо (Tab и чтение диктором идут
+        // тем же порядком). Шестерёнка доступна всегда, кроме уже
+        // запущенного показа (см. `settings_enabled` выше).
+        let cluster_w = SETTINGS_ZONE_W + HEADER_BUTTON_GAP + PENCIL_ZONE_W;
+        let row_h = ui.cursor().height().max(PENCIL_ZONE_W);
+        ui.add_space((ui.available_width() - cluster_w).max(0.0));
+        let (cluster, _) = ui.allocate_exact_size(Vec2::new(cluster_w, row_h), Sense::hover());
+        let cy = cluster.center().y;
+        let pencil_rect = Rect::from_center_size(
+            egui::pos2(cluster.left() + PENCIL_ZONE_W / 2.0, cy),
+            Vec2::splat(PENCIL_ZONE_W),
+        );
+        let gear_rect = Rect::from_center_size(
+            egui::pos2(cluster.right() - SETTINGS_ZONE_W / 2.0, cy),
+            Vec2::splat(SETTINGS_ZONE_W),
+        );
+        let pencil_label = text(lang, "Изменить адрес");
+        actions.pencil = header_icon_button(
+            ui,
+            p,
+            pencil_rect,
+            Icon::Pencil,
+            pencil_label,
+            &format!("{pencil_label} · F2"),
+            pencil_enabled,
+            "picker-url-edit-pencil",
+        );
+        let settings_label = text(lang, "Настройки");
+        actions.settings = header_icon_button(
+            ui,
+            p,
+            gear_rect,
+            Icon::Gear,
+            settings_label,
+            settings_label,
+            settings_enabled,
+            "picker-settings-gear",
+        );
     });
-    pencil_clicked
+    actions
 }
 
 /// Значок exe по центру слота в боксе с сохранением пропорций.
