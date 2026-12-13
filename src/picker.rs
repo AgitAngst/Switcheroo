@@ -6320,7 +6320,15 @@ impl anvil_d3d::Content for PickerApp {
     }
 
     fn clear(&self, ctx: &egui::Context) -> egui::Color32 {
-        Palette::of_ctx(ctx).bg
+        // Тот же путь, что у настроек: clear_color_of учитывает подменённую
+        // палитру (в т.ч. высокой контрастности), см. accent.rs.
+        let c = anvil_ui::chrome::clear_color_of(ctx);
+        egui::Color32::from_rgba_unmultiplied(
+            (c[0] * 255.0).round() as u8,
+            (c[1] * 255.0).round() as u8,
+            (c[2] * 255.0).round() as u8,
+            (c[3] * 255.0).round() as u8,
+        )
     }
 }
 

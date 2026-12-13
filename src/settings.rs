@@ -6869,7 +6869,9 @@ impl anvil_d3d::Content for SettingsApp {
     }
 
     fn clear(&self, ctx: &egui::Context) -> egui::Color32 {
-        let c = anvil_ui::chrome::clear_color(&ctx.global_style().visuals, crate::accent::MAGENTA);
+        // clear_color_of, а не clear_color(visuals, акцент): учитывает
+        // подменённую палитру (в т.ч. высокой контрастности), см. accent.rs.
+        let c = anvil_ui::chrome::clear_color_of(ctx);
         egui::Color32::from_rgba_unmultiplied(
             (c[0] * 255.0).round() as u8,
             (c[1] * 255.0).round() as u8,
