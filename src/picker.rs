@@ -152,6 +152,13 @@ const STRINGS: &[(&str, &str)] = &[
     ("Открыть по номеру", "Open by number"),
     ("Открыть приватно", "Open privately"),
     ("Копировать ссылку", "Copy link"),
+    ("Изменить адрес", "Edit address"),
+    ("Введите адрес", "Enter an address"),
+    ("Неверный адрес", "Invalid address"),
+    (
+        "Enter — подтвердить, Esc — отмена",
+        "Enter to confirm, Esc to cancel",
+    ),
     ("Закрепить / открепить", "Pin / unpin"),
     ("Закрыть", "Close"),
     ("Перейти к кнопкам", "Move to buttons"),
@@ -189,6 +196,46 @@ const STRINGS: &[(&str, &str)] = &[
 /// Id поля поиска picker — по нему Ctrl+F/Ctrl+K передают фокус полю.
 fn search_id() -> egui::Id {
     egui::Id::new("switcheroo-picker-search")
+}
+
+/// Id поля правки адреса picker — по нему F2/карандаш передают фокус полю.
+fn url_edit_id() -> egui::Id {
+    egui::Id::new("switcheroo-picker-url-edit")
+}
+
+/// Ошибка подтверждения правки адреса: пустой текст — «Введите адрес»,
+/// остальное негодное — «Неверный адрес» (те же формулировки, что у
+/// проверки ссылки в настройках).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UrlEditError {
+    Empty,
+    Invalid,
+}
+
+/// Строгая проверка правки полного URL по существующему http(s) входу
+/// (`rules::valid_http_url` — та же проверка, что у IPC кадра): явная
+/// схема http/https и непустой хост, текст без пробелов внутри.
+/// Внешние пробелы отрезаются; годный результат — обрезанный текст как
+/// набран (регистр схемы/пути не трогаем).
+fn validate_url_edit(raw: &str) -> Result<String, UrlEditError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(UrlEditError::Empty);
+    }
+    if crate::rules::valid_http_url(trimmed) {
+        Ok(trimmed.to_string())
+    } else {
+        Err(UrlEditError::Invalid)
+    }
+}
+
+impl UrlEditError {
+    fn message(self, lang: Lang) -> String {
+        match self {
+            UrlEditError::Empty => text(lang, "Введите адрес").to_string(),
+            UrlEditError::Invalid => text(lang, "Неверный адрес").to_string(),
+        }
+    }
 }
 
 pub(crate) fn text(lang: Lang, key: &str) -> &str {
@@ -280,6 +327,10 @@ const PREVIEW_ZONE_H: f32 = 20.0;
 /// две строки по 16 (длинное предупреждение переносится в карточке; окно
 /// следует за высотой точно так же, как за превью).
 const WARNING_ZONE_H: f32 = 34.0;
+/// Строка ошибки подтверждения правки адреса под полем: зазор 2 + строка
+/// текста 16. Окно вырастает на неё, пока ошибка показана, и возвращается
+/// при подтверждении/отмене правки.
+const URL_EDIT_ERROR_H: f32 = 18.0;
 /// Выдуманный текст отказа сохранения для снимков `--save-error` и сцены
 /// `save-error` (только демо-окно; реальный файл снимками не трогается).
 pub(crate) const SHOT_SAVE_ERROR: &str = "The system cannot find the path specified. (os error 3)";
@@ -733,6 +784,9 @@ pub(crate) enum Scene {
     /// Отмеченное запоминание, но существующее точное правило реально
     /// побеждает новое: предупреждение в карточке запоминания.
     RememberWarning,
+    /// Правка полного адреса: поле вместо титула, под ним ошибка
+    /// подтверждения негодного черновика.
+    UrlEdit,
 }
 
 impl Scene {
@@ -750,6 +804,7 @@ impl Scene {
             "help-min" => Scene::HelpMin,
             "save-error" => Scene::SaveError,
             "remember-warning" => Scene::RememberWarning,
+            "url-edit" => Scene::UrlEdit,
             _ => Scene::List,
         }
     }
@@ -769,6 +824,7 @@ impl Scene {
             Scene::HelpMin => "help-min",
             Scene::SaveError => "save-error",
             Scene::RememberWarning => "remember-warning",
+            Scene::UrlEdit => "url-edit",
         }
     }
 }
@@ -850,7 +906,7 @@ impl Shots {
 
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
-    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min] [--tab browsers|rules|program] [--scroll-bottom]
+    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit] [--tab browsers|rules|program] [--scroll-bottom]
     /// [--dialog editor|rule|about] [--remember] [--favicon] [--scale 1.0|1.25|1.5]
     /// [--density large|compact]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
@@ -974,6 +1030,8 @@ impl Shots {
                 width,
                 choices_height(&demo_choices(), true, true, false, density) + WARNING_ZONE_H,
             ],
+            // Поле правки адреса + строка ошибки подтверждения под ним.
+            Scene::UrlEdit => [width, shots_list_h + URL_EDIT_ERROR_H],
             // Снимок программной вкладки — высотой окна в максимуме: иначе
             // секция «Данные» уезжает под сгиб прокрутки и в снимок не попадает.
             Scene::Settings => [
@@ -1068,6 +1126,20 @@ struct PickerApp {
     /// Текст поиска по видимым выборам; поле видно при `search_active` или непустом тексте.
     search_query: String,
     search_active: bool,
+    /// Идёт правка полного URL (карандаш у адреса или F2): вместо шапки —
+    /// поле с черновиком. Enter в правке только подтверждает адрес (браузер
+    /// не запускает), Esc отменяет только правку; подтверждённый адрес
+    /// заменяет `url` целиком — запуск, Ctrl+C, MRU, favicon и превью
+    /// правила дальше читают только его. Черновик в `url` не попадает до
+    /// подтверждения (или явного запуска кликом, что подтверждает сперва).
+    editing_url: bool,
+    /// Черновик адреса в поле правки; стартует полным текущим URL.
+    url_edit_text: String,
+    /// Ошибка последнего подтверждения в правке; поле остаётся открытым
+    /// с этим текстом, `url` не тронут.
+    url_edit_error: Option<UrlEditError>,
+    /// Фокус полю правки ещё не отдан (запросить в кадре отрисовки поля).
+    url_edit_focus_pending: bool,
     /// Панель «Все клавиши» открыта; Esc закрывает её и возвращает фокус.
     help_open: bool,
     /// Фокус в панели: 0 — крестик, 1.. — пункты списка (Tab/стрелки).
@@ -1164,16 +1236,21 @@ enum UiAction {
     OpenSettings,
 }
 
-/// Куда уходит Esc по приоритету: помощь → поиск → закрытие окна.
+/// Куда уходит Esc по приоритету: правка адреса → помощь → поиск →
+/// закрытие окна. Правка старше всех: Esc в поле отменяет только правку,
+/// не помощь, не поиск и не окно.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EscapeAction {
+    CancelUrlEdit,
     CloseHelp,
     ClearSearch,
     CloseWindow,
 }
 
-fn escape_action(help_open: bool, search_visible: bool) -> EscapeAction {
-    if help_open {
+fn escape_action(editing_url: bool, help_open: bool, search_visible: bool) -> EscapeAction {
+    if editing_url {
+        EscapeAction::CancelUrlEdit
+    } else if help_open {
         EscapeAction::CloseHelp
     } else if search_visible {
         EscapeAction::ClearSearch
@@ -1258,6 +1335,7 @@ impl PickerApp {
             &running_names,
         );
         PickerApp {
+            url_edit_text: url.clone(),
             url,
             browsers,
             choices,
@@ -1277,6 +1355,9 @@ impl PickerApp {
             expanded_profiles,
             running,
             pinned: false,
+            editing_url: false,
+            url_edit_error: None,
+            url_edit_focus_pending: false,
             search_query: String::new(),
             search_active: false,
             help_open: false,
@@ -1322,6 +1403,108 @@ impl PickerApp {
             self.selected = self.choices.len().saturating_sub(1);
         }
         self.clamp_selected_to_filter();
+    }
+
+    /// Войти в правку полного URL (карандаш у адреса или F2): черновик —
+    /// текущий адрес целиком, фокус полю отдаёт кадр отрисовки. Уже
+    /// запущенный браузер переоткрывать нечем — правка не начинается
+    /// (иначе черновик расходился бы с уже открытым адресом).
+    fn start_url_edit(&mut self) {
+        if self.editing_url || self.launched {
+            return;
+        }
+        self.editing_url = true;
+        self.url_edit_text = self.url.clone();
+        self.url_edit_error = None;
+        self.url_edit_focus_pending = true;
+        // Помощь поверх окна и правка адреса не живут вместе: панель
+        // закрываем без возврата фокуса её кнопке (фокус уходит полю).
+        self.help_open = false;
+        self.help_focus = 0;
+        self.help_scroll_focus = false;
+    }
+
+    /// Отменить только правку: черновик и ошибка подтверждения выбрасываются,
+    /// подтверждённый `url` не тронут, окно и поиск правка не трогает.
+    /// Фокус из поля убран вовсе (не кнопке): Enter после отмены снова
+    /// открывает выбранный браузер, а не переоткрывает правку.
+    fn cancel_url_edit(&mut self, ctx: &egui::Context) {
+        self.editing_url = false;
+        self.url_edit_error = None;
+        self.url_edit_text = self.url.clone();
+        self.url_edit_focus_pending = false;
+        ctx.memory_mut(|m| m.surrender_focus(url_edit_id()));
+        let search_visible = self.search_visible();
+        self.apply_height(ctx, search_visible);
+    }
+
+    /// MRU подтверждённого адреса — как при открытии окна для этого хоста:
+    /// недавний выбор разворачивает свою группу, уходит первым и выбирается
+    /// сам; записи нет — прежний MRU-порядок старого адреса откатывается
+    /// перестройкой в исходный порядок. Правило нового хоста здесь не
+    /// применяется: правка живёт внутри уже открытого выбора, а не новым
+    /// маршрутом (автоматического запуска по Enter нет вовсе).
+    fn sync_mru_for_url(&mut self) {
+        let entry = self
+            .mru
+            .entry_for_host(&crate::rules::host_of(&self.url))
+            .cloned();
+        self.mru_active = entry.is_some();
+        if let Some(entry) = entry {
+            if let Some(synth) = crate::mru::synthetic_choice(&entry, &self.browsers) {
+                let (extra_browsers, extra_profiles) =
+                    preselect_expansions(&self.browsers, Some(&synth));
+                self.expanded_browsers.extend(extra_browsers);
+                self.expanded_profiles.extend(extra_profiles);
+            }
+            self.rebuild_choices();
+            let (_, selected) = crate::mru::reorder_for_mru(&self.choices, &self.browsers, &entry);
+            if let Some(selected) = selected {
+                self.selected = selected;
+            }
+            self.clamp_selected_to_filter();
+        } else {
+            self.rebuild_choices();
+        }
+    }
+
+    /// Подтвердить правку адреса: строгая проверка черновика; негодный —
+    /// ошибка под полем, правка остаётся открытой, `url` не тронут, браузер
+    /// не запускается (возврат `false`). Годный заменяет `url` целиком —
+    /// шапка (домен/путь), Ctrl+C, MRU, favicon (origin нового адреса),
+    /// превью правила и сам запуск дальше читают только новый адрес;
+    /// файл правил при этом не меняется (правило пишется лишь при явном
+    /// запуске отмеченного запоминания, как раньше). Сброс запоминания и
+    /// ошибки запуска — новый адрес, как при принятом по IPC.
+    fn commit_url_edit(&mut self, ctx: &egui::Context) -> bool {
+        if !self.editing_url {
+            return true;
+        }
+        match validate_url_edit(&self.url_edit_text) {
+            Err(err) => {
+                self.url_edit_error = Some(err);
+                let search_visible = self.search_visible();
+                self.apply_height(ctx, search_visible);
+                false
+            }
+            Ok(new_url) => {
+                self.url = new_url;
+                self.editing_url = false;
+                self.url_edit_error = None;
+                self.url_edit_text = self.url.clone();
+                self.url_edit_focus_pending = false;
+                self.error = None;
+                self.error_retry_privacy = false;
+                self.remember = false;
+                self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
+                self.warning_on = false;
+                self.sync_mru_for_url();
+                ctx.memory_mut(|m| m.surrender_focus(url_edit_id()));
+                let search_visible = self.search_visible();
+                self.apply_height(ctx, search_visible);
+                true
+            }
+        }
     }
 
     /// Строка поиска показывается, только когда есть браузеры и поиск активен
@@ -1370,6 +1553,9 @@ impl PickerApp {
         }
         if self.remember_warning_text().is_some() {
             h += WARNING_ZONE_H;
+        }
+        if self.editing_url && self.url_edit_error.is_some() {
+            h += URL_EDIT_ERROR_H;
         }
         if let Some(message) = &self.save_error {
             h += save_error_block_height(message);
@@ -1549,6 +1735,10 @@ impl PickerApp {
             pinned: false,
             search_query: String::new(),
             search_active: false,
+            editing_url: false,
+            url_edit_text: demo_url.to_string(),
+            url_edit_error: None,
+            url_edit_focus_pending: false,
             help_open,
             help_focus,
             help_scroll_focus,
@@ -1623,6 +1813,29 @@ impl PickerApp {
         // отказало): второй запуск выбором строки/Enter/цифрой не делается.
         if self.launched {
             return;
+        }
+        // Явный запуск кликом по строке/маске во время правки: старый URL
+        // молча не запускается. Годный черновик подтверждается сперва
+        // (запуск идёт уже по новому адресу, а индекс кликнутого выбора
+        // перепроверяется по составу после возможной MRU-перестановки);
+        // негодный — подтверждение отказывает, запуск не делается, правка
+        // остаётся открытой с ошибкой под полем.
+        let mut idx = idx;
+        if self.editing_url {
+            let clicked = self.choices.get(idx).cloned();
+            if !self.commit_url_edit(ctx) {
+                return;
+            }
+            if let Some(clicked) = clicked
+                && let Some(pos) = self.choices.iter().position(|c| {
+                    c.browser == clicked.browser
+                        && c.kind == clicked.kind
+                        && c.profile == clicked.profile
+                        && c.container == clicked.container
+                })
+            {
+                idx = pos;
+            }
         }
         let Some(choice) = self.choices.get(idx).cloned() else {
             return;
@@ -1787,7 +2000,7 @@ impl PickerApp {
         };
         if shots.frame == 0 {
             match item.scene {
-                Scene::List | Scene::Help | Scene::HelpSmall | Scene::HelpMin => {
+                Scene::List | Scene::Help | Scene::HelpSmall | Scene::HelpMin | Scene::UrlEdit => {
                     self.browsers = demo_browsers();
                     self.error = None;
                     self.error_retry_privacy = false;
@@ -1850,6 +2063,10 @@ impl PickerApp {
             self.config.picker_density = shots.density;
             self.remember = shots.remember;
             self.launched = false;
+            self.editing_url = false;
+            self.url_edit_error = None;
+            self.url_edit_focus_pending = false;
+            self.url_edit_text = self.url.clone();
             self.save_error = None;
             self.warning_on = false;
             if item.scene == Scene::SaveError {
@@ -1919,6 +2136,15 @@ impl PickerApp {
                 self.search_query = "zzz-no-match".to_string();
                 self.search_active = true;
                 ctx.memory_mut(|m| m.request_focus(search_id()));
+            }
+            if item.scene == Scene::UrlEdit {
+                // Выдуманная правка: черновик — другой адрес, последнее
+                // подтверждение отказало («Неверный адрес»), поле в фокусе.
+                self.editing_url = true;
+                self.url_edit_text = "https://edited.example/some/long/path?query=1".to_string();
+                self.url_edit_error = Some(UrlEditError::Invalid);
+                self.url_edit_focus_pending = false;
+                ctx.memory_mut(|m| m.request_focus(url_edit_id()));
             }
             self.lang = item.lang;
             // Тема снимка тем же путём, что живое окно: HC — палитра из
@@ -2007,6 +2233,29 @@ impl PickerApp {
             }
             return;
         }
+        // Правка полного адреса старше всех прочих клавиш окна: пока поле
+        // открыто, его текст не запускает браузер, не фильтрует поиск и не
+        // двигает выбор. Enter только подтверждает правку (годную — адрес
+        // заменён, браузер НЕ открывается; негодную — ошибка под полем,
+        // правка остаётся), Esc отменяет только правку. Цифры, стрелки,
+        // Ctrl+F/K, Ctrl+C и F1 поле не перехватывает: печатные клавиши и
+        // Ctrl+C уходят в само поле обычными событиями egui.
+        if self.editing_url {
+            let (escape, enter) = ctx.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, Key::Escape),
+                    i.consume_key(egui::Modifiers::NONE, Key::Enter),
+                )
+            });
+            if escape {
+                self.cancel_url_edit(ctx);
+            } else if enter {
+                let _ = self.commit_url_edit(ctx);
+            }
+            // F2 в правке ничего не делает (поле уже открыто).
+            let _ = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F2));
+            return;
+        }
         let search_focused = ctx.memory(|m| m.has_focus(search_id()));
         let focused = ctx.memory(|m| m.focused());
         let other_focus = focused.is_some_and(|id| id != search_id());
@@ -2027,8 +2276,8 @@ impl PickerApp {
             }
         }
         // Alt+цифры съедаем раньше голых цифр, чтобы Alt-вариант не ушёл обычным.
-        let (escape, down, up, enter, f1, copy, search_shortcut, digit, alt_digit) =
-            ctx.input_mut(|i| {
+        let (escape, down, up, enter, f1, f2, copy, search_shortcut, digit, alt_digit) = ctx
+            .input_mut(|i| {
                 let escape = i.consume_key(egui::Modifiers::NONE, Key::Escape);
                 // Tab — фокус по кнопкам (маска, шеврон, «Все клавиши»);
                 // стрелки — по списку.
@@ -2038,6 +2287,9 @@ impl PickerApp {
                 let enter = !other_focus && i.consume_key(egui::Modifiers::NONE, Key::Enter);
                 // F1 потребляем: иначе egui покажет свою справку.
                 let f1 = i.consume_key(egui::Modifiers::NONE, Key::F1);
+                // F2 — правка полного адреса; съедаем и после запуска
+                // (там правка не начинается, см. `start_url_edit`).
+                let f2 = i.consume_key(egui::Modifiers::NONE, Key::F2);
                 let copy = !search_focused
                     && (i.consume_key(egui::Modifiers::CTRL, Key::C)
                         || i.consume_key(egui::Modifiers::COMMAND, Key::C));
@@ -2067,12 +2319,20 @@ impl PickerApp {
                     up,
                     enter,
                     f1,
+                    f2,
                     copy,
                     search_shortcut,
                     digit,
                     alt_digit,
                 )
             });
+        if f2 {
+            // Правка адреса фокус уведёт полю; поиск при этом не трогаем —
+            // поле поиска может остаться видимым под уже открытым полем
+            // адреса, Esc потом отменяет сначала правку, затем поиск.
+            self.start_url_edit();
+            return;
+        }
         if search_shortcut && !self.browsers.is_empty() {
             self.search_active = true;
             ctx.memory_mut(|m| m.request_focus(search_id()));
@@ -2080,7 +2340,11 @@ impl PickerApp {
             return;
         }
         if escape {
-            match escape_action(false, self.search_visible()) {
+            match escape_action(self.editing_url, false, self.search_visible()) {
+                // Правка адреса обрабатывается выше своим приоритетом.
+                EscapeAction::CancelUrlEdit => {
+                    self.cancel_url_edit(ctx);
+                }
                 EscapeAction::ClearSearch => {
                     // Первый Esc по активному поиску очищает его и уводит фокус;
                     // отменяет окно только второй Esc без поиска.
@@ -2145,6 +2409,53 @@ impl PickerApp {
         {
             self.confirm_with(ctx, filtered[pos], true);
         }
+    }
+
+    /// Поле правки полного адреса вместо шапки: слот favicon 16 у подтверждённого
+    /// адреса (origin черновика не дёргаем вопросами на каждую клавишу — новый
+    /// favicon подтянется после подтверждения шапкой), моноширинное поле на всю
+    /// ширину, в фокусе — акцент. Фокус по `url_edit_focus_pending` просит
+    /// первый же кадр поля. Возвращает ответ поля.
+    fn url_edit_row(
+        ui: &mut egui::Ui,
+        p: &Palette,
+        value: &mut String,
+        favicon_url: &str,
+        focus_pending: &mut bool,
+    ) -> egui::Response {
+        let id = url_edit_id();
+        if *focus_pending {
+            *focus_pending = false;
+            ui.ctx().memory_mut(|m| m.request_focus(id));
+        }
+        let focused = ui.memory(|m| m.has_focus(id));
+        let border = if focused { p.accent } else { p.border };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (slot, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+            if let Some(tex) = crate::favicon::favicon_texture(ui.ctx(), favicon_url) {
+                ui.painter().image(
+                    tex.id(),
+                    slot,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            }
+            ui.add_space(6.0);
+            let frame = egui::Frame::new()
+                .fill(p.field)
+                .stroke(egui::Stroke::new(1.0, border))
+                .corner_radius(anvil_ui::theme::radius::CONTROL)
+                .inner_margin(Margin::symmetric(8, 4));
+            ui.add(
+                egui::TextEdit::singleline(value)
+                    .id(id)
+                    .font(egui::FontId::monospace(13.0))
+                    .frame(frame)
+                    .desired_width((ui.available_width() - 22.0).max(80.0)),
+            )
+        })
+        .inner
     }
 
     /// Поле поиска по образцу `search_field` набора: лупа, рамка `field`,
@@ -2228,6 +2539,7 @@ impl PickerApp {
             (&["Alt+1–9"], "Открыть приватно"),
             (&["Ctrl+F", "Ctrl+K"], "Поиск"),
             (&["Ctrl+C"], "Копировать ссылку"),
+            (&["F2"], "Изменить адрес"),
             (&["F1"], "Закрепить / открепить"),
             (&["Tab"], "Перейти к кнопкам"),
             (&["Esc"], "Закрыть"),
@@ -2937,7 +3249,15 @@ impl PickerApp {
     /// в run_url — совпало и доступно → прямой запуск и закрытие (`true`),
     /// иначе новый URL с предвыбором браузера правила и пересчётом высоты.
     fn apply_incoming_url(&mut self, ctx: &egui::Context, url: String) -> bool {
+        // Принятый адрес побеждает и незавершённую правку (last wins,
+        // как между самими адресами): черновик выбрасывается, поле
+        // закрыто, фокус из него убран до замены адреса ниже.
+        self.editing_url = false;
+        self.url_edit_error = None;
+        self.url_edit_focus_pending = false;
+        ctx.memory_mut(|m| m.surrender_focus(url_edit_id()));
         self.url = url.clone();
+        self.url_edit_text = url.clone();
         self.remember = false;
         self.remember_visible_flag = remember_visible(&url, self.browsers.len());
         self.error = None;
@@ -3065,6 +3385,7 @@ impl eframe::App for PickerApp {
             self.help_scroll_focus = false;
         }
         let mut action: Option<UiAction> = None;
+        let mut pencil_clicked = false;
         let mut search_dirty = false;
         let mut remember_changed = false;
         let mut empty_height_dirty = false;
@@ -3080,14 +3401,36 @@ impl eframe::App for PickerApp {
                 let content_rect = ui.max_rect();
                 // Титул: хост полужирным, путь моноширинным следом; полную ссылку
                 // в подсказку вешаем hover-прямоугольником поверх строки заголовка.
-                let line_top = ui.cursor().top();
-                crate::switcheroo_ui::header(ui, &p, &self.url);
-                let line = Rect::from_min_max(
-                    egui::pos2(ui.cursor().min.x, line_top),
-                    egui::pos2(ui.cursor().max.x, ui.cursor().min.y),
-                );
-                ui.interact(line, ui.id().with("picker-url"), Sense::hover())
-                    .on_hover_text(self.url.clone());
+                // В правке адреса титул заменяет поле полного URL (карандаш у
+                // адреса и F2 сюда ведут): под полем — ошибка последнего
+                // подтверждения, окно под неё выросло (`URL_EDIT_ERROR_H`).
+                if self.editing_url {
+                    Self::url_edit_row(
+                        ui,
+                        &p,
+                        &mut self.url_edit_text,
+                        &self.url,
+                        &mut self.url_edit_focus_pending,
+                    );
+                    if let Some(err) = self.url_edit_error {
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(err.message(lang))
+                                .font(egui::FontId::proportional(12.5))
+                                .color(p.danger),
+                        );
+                    }
+                } else {
+                    let line_top = ui.cursor().top();
+                    pencil_clicked =
+                        crate::switcheroo_ui::header(ui, &p, lang, &self.url, !self.launched);
+                    let line = Rect::from_min_max(
+                        egui::pos2(ui.cursor().min.x, line_top),
+                        egui::pos2(ui.cursor().max.x, ui.cursor().min.y),
+                    );
+                    ui.interact(line, ui.id().with("picker-url"), Sense::hover())
+                        .on_hover_text(self.url.clone());
+                }
                 ui.add_space(4.0);
                 // Слот под титулом: подпись или активное поле поиска (не поверх неё).
                 if self.search_visible() {
@@ -3100,6 +3443,14 @@ impl eframe::App for PickerApp {
                         search_dirty = true;
                         self.clamp_selected_to_filter();
                     }
+                } else if self.editing_url {
+                    // Подпись слота в правке — как подтвердить и отменить;
+                    // Enter здесь только подтверждает, браузер не открывает.
+                    ui.label(
+                        RichText::new(text(lang, "Enter — подтвердить, Esc — отмена"))
+                            .font(egui::FontId::proportional(12.0))
+                            .color(p.weak),
+                    );
                 } else {
                     // Заголовок группы — мелкий полужирный вторичный, как
                     // подписи разделов настроек («Порядок в окне выбора»).
@@ -3182,6 +3533,11 @@ impl eframe::App for PickerApp {
                     } else {
                         0.0
                     }) + (if preview_on { PREVIEW_ZONE_H } else { 0.0 })
+                        + (if self.editing_url && self.url_edit_error.is_some() {
+                            URL_EDIT_ERROR_H
+                        } else {
+                            0.0
+                        })
                         + (if warning_now { WARNING_ZONE_H } else { 0.0 })
                         + match (&self.error, &self.save_error) {
                             (Some((name, message)), _) => error_block_height(name, message) + 16.0,
@@ -3806,6 +4162,11 @@ impl eframe::App for PickerApp {
             });
 
         self.pending_scroll = false;
+        if pencil_clicked && !self.help_open {
+            // Карандаш у адреса — тот же вход в правку, что F2; после
+            // успешного запуска кнопка приглушена и сюда не доходит.
+            self.start_url_edit();
+        }
         if remember_changed && self.shots.is_none() {
             // Галочка меняет высоту (предпросмотр правила): окно следует за ней.
             let search_visible = self.search_visible();
@@ -3866,13 +4227,20 @@ impl eframe::App for PickerApp {
                 // Исход — ссылка для повторного выбора: main после закрытия
                 // окна откроет настройки в этом же процессе (singleton уже
                 // наш) и вернёт ссылку тому же маршруту. Здесь ничего не
-                // запускаем: выборов нет, ошибочно открыть нечего.
-                if self.shots.is_none()
-                    && let Ok(mut slot) = self.outcome.lock()
-                {
-                    *slot = Some(self.url.clone());
+                // запускаем: выборов нет, ошибочно открыть нечего. Идёт
+                // правка — сперва подтвердить черновик: исходом уходит
+                // новый адрес; негодный остаётся в поле с ошибкой, настройки
+                // не открываются, старый адрес молча не подменяется.
+                if self.editing_url && !self.commit_url_edit(&ctx) {
+                    // Правка остаётся открытой с ошибкой; действие снято.
+                } else {
+                    if self.shots.is_none()
+                        && let Ok(mut slot) = self.outcome.lock()
+                    {
+                        *slot = Some(self.url.clone());
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             None => {}
         }
@@ -4285,6 +4653,10 @@ mod tests {
             pinned: false,
             search_query: String::new(),
             search_active: false,
+            editing_url: false,
+            url_edit_text: "https://example.com/".to_string(),
+            url_edit_error: None,
+            url_edit_focus_pending: false,
             help_open: false,
             help_focus: 0,
             help_scroll_focus: false,
@@ -4381,6 +4753,224 @@ mod tests {
         assert!(app.save_error.is_none(), "повторная запись сняла ошибку");
         assert!(good.exists(), "повтор записал временный файл настроек");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn key_event_mod(key: Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn url_edit_validation_is_strict_http() {
+        assert_eq!(
+            validate_url_edit(" https://Example.COM/Path?q=1 "),
+            Ok("https://Example.COM/Path?q=1".to_string())
+        );
+        assert_eq!(
+            validate_url_edit("http://localhost:8080/x"),
+            Ok("http://localhost:8080/x".to_string())
+        );
+        assert_eq!(validate_url_edit("  "), Err(UrlEditError::Empty));
+        assert_eq!(validate_url_edit(""), Err(UrlEditError::Empty));
+        for bad in [
+            "ftp://example.com/",
+            "example.com/path",
+            "https://",
+            "https:///path",
+            "https://exam ple.com/",
+            "https://example.com/a b",
+            "//example.com/",
+        ] {
+            assert_eq!(validate_url_edit(bad), Err(UrlEditError::Invalid), "{bad}");
+        }
+    }
+
+    #[test]
+    fn escape_priority_edit_beats_help_and_search() {
+        assert_eq!(escape_action(true, true, true), EscapeAction::CancelUrlEdit);
+        assert_eq!(escape_action(false, true, true), EscapeAction::CloseHelp);
+        assert_eq!(escape_action(false, false, true), EscapeAction::ClearSearch);
+        assert_eq!(
+            escape_action(false, false, false),
+            EscapeAction::CloseWindow
+        );
+    }
+
+    #[test]
+    fn f2_opens_edit_enter_commits_without_launch_ctrlc_copies_new() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        let out = run_keys(&ctx, &mut app, vec![key_event(Key::F2)]);
+        assert!(app.editing_url, "F2 открывает правку адреса");
+        assert_eq!(app.url_edit_text, app.url);
+        assert!(!has_close(&out));
+        app.url_edit_text = "https://other.example/new?x=1".to_string();
+        let out = run_keys(&ctx, &mut app, vec![key_event(Key::Enter)]);
+        assert!(
+            !app.editing_url,
+            "Enter подтверждает правку и закрывает поле"
+        );
+        assert_eq!(app.url, "https://other.example/new?x=1");
+        assert!(!app.launched, "подтверждение правки браузер не запускает");
+        assert!(
+            app.error.is_none(),
+            "ошибки запуска от Enter быть не должно"
+        );
+        assert!(!has_close(&out), "окно после подтверждения остаётся");
+        // Ctrl+C после подтверждения копирует новый адрес, не старый.
+        let out = run_keys(
+            &ctx,
+            &mut app,
+            vec![key_event_mod(Key::C, egui::Modifiers::CTRL)],
+        );
+        let copied = out
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            });
+        assert_eq!(copied.as_deref(), Some("https://other.example/new?x=1"));
+    }
+
+    #[test]
+    fn enter_in_edit_with_invalid_keeps_edit_url_and_window() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        app.start_url_edit();
+        let h_plain = app.window_height(false);
+        app.url_edit_text = "ftp://example.com/".to_string();
+        let out = run_keys(&ctx, &mut app, vec![key_event(Key::Enter)]);
+        assert!(app.editing_url, "негодный адрес: правка остаётся открытой");
+        assert_eq!(app.url_edit_error, Some(UrlEditError::Invalid));
+        assert_eq!(
+            app.url, "https://example.com/",
+            "подтверждённый URL не тронут"
+        );
+        assert!(!app.launched && app.error.is_none(), "запуска не было");
+        assert!(!has_close(&out), "окно не закрывается");
+        assert_eq!(
+            app.window_height(false),
+            h_plain + URL_EDIT_ERROR_H,
+            "окно выросло ровно на строку ошибки правки"
+        );
+        // Цифра в правке — текст поля, а не запуск выбора.
+        let out = run_keys(&ctx, &mut app, vec![key_event(Key::Num1)]);
+        assert!(app.editing_url && !app.launched && app.error.is_none());
+        assert!(!has_close(&out));
+    }
+
+    #[test]
+    fn esc_in_edit_cancels_only_the_edit() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        app.search_active = true;
+        app.search_query = "exa".to_string();
+        app.start_url_edit();
+        app.url_edit_text = "https://changed.example/".to_string();
+        let out = run_keys(&ctx, &mut app, vec![key_event(Key::Escape)]);
+        assert!(!app.editing_url, "Esc отменил правку");
+        assert_eq!(app.url, "https://example.com/", "адрес прежний");
+        assert_eq!(app.url_edit_text, app.url, "черновик сброшен к адресу");
+        assert!(!has_close(&out), "окно Esc в правке не закрывает");
+        assert_eq!(app.search_query, "exa", "поиск Esc в правке не трогает");
+        assert!(app.search_active);
+    }
+
+    #[test]
+    fn click_confirm_commits_draft_and_never_launches_old_url() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        // Годный черновик: клик по строке подтверждает его и запускает уже
+        // новый адрес (подставной exe даёт ошибку запуска — не валидации).
+        let mut app = test_picker_app();
+        app.start_url_edit();
+        app.url_edit_text = "https://clicked.example/page".to_string();
+        app.confirm(&ctx, app.selected);
+        assert!(!app.editing_url, "клик подтвердил правку");
+        assert_eq!(app.url, "https://clicked.example/page");
+        assert!(app.error.is_some(), "запуск нового адреса был (ошибка exe)");
+        assert!(app.url_edit_error.is_none());
+        // Негодный черновик: запуска нет вовсе, старый адрес не уходит.
+        let mut app = test_picker_app();
+        app.start_url_edit();
+        app.url_edit_text = "not-a-url".to_string();
+        app.confirm(&ctx, app.selected);
+        assert!(app.editing_url, "правка осталась открытой");
+        assert_eq!(app.url, "https://example.com/");
+        assert!(app.error.is_none(), "браузер не запускался");
+        assert_eq!(app.url_edit_error, Some(UrlEditError::Invalid));
+    }
+
+    #[test]
+    fn commit_syncs_remember_preview_and_mru_for_new_host() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        // MRU для нового хоста: недавний выбор — Demo Browser (индекс 1).
+        let demo_exe = app.browsers[1].exe.clone();
+        app.mru.entries.push(crate::mru::MruEntry {
+            host: "other.example".to_string(),
+            target: crate::browsers::normalize_exe(&demo_exe),
+            kind: crate::mru::MruKind::Browser,
+            profile: None,
+            container: None,
+        });
+        app.remember = true;
+        app.start_url_edit();
+        app.url_edit_text = "https://other.example/page".to_string();
+        assert!(app.commit_url_edit(&ctx));
+        assert!(app.mru_active, "MRU нового хоста активна");
+        assert_eq!(app.choices[0].browser, 1, "группа MRU-браузера первая");
+        assert_eq!(app.selected, 0, "выбран недавний выбор нового хоста");
+        assert!(
+            !app.remember,
+            "запоминание сброшено на новый адрес (как IPC)"
+        );
+        // Предпросмотр/карточка — по новому хосту: localhost карточку прячет.
+        app.start_url_edit();
+        app.url_edit_text = "http://localhost/page".to_string();
+        assert!(app.commit_url_edit(&ctx));
+        assert!(!app.remember_visible_flag, "для localhost карточки нет");
+        assert!(
+            !app.mru_active,
+            "MRU старого хоста откачена отсутствием записи"
+        );
+    }
+
+    #[test]
+    fn f2_after_launch_does_not_start_edit() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        app.launched = true;
+        let _ = run_keys(&ctx, &mut app, vec![key_event(Key::F2)]);
+        assert!(!app.editing_url, "после запуска правка не начинается");
+    }
+
+    #[test]
+    fn incoming_url_cancels_url_edit_last_wins() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        app.start_url_edit();
+        app.url_edit_text = "https://draft.example/junk".to_string();
+        app.url_edit_error = Some(UrlEditError::Invalid);
+        let launched = app.apply_incoming_url(&ctx, "https://incoming.example/a".to_string());
+        assert!(!launched);
+        assert!(!app.editing_url, "IPC отменяет незавершённую правку");
+        assert!(app.url_edit_error.is_none());
+        assert_eq!(app.url, "https://incoming.example/a");
+        assert_eq!(app.url_edit_text, "https://incoming.example/a");
     }
 
     #[test]
@@ -4867,10 +5457,13 @@ mod tests {
 
     #[test]
     fn escape_closes_help_before_search_and_window() {
-        assert_eq!(escape_action(true, true), EscapeAction::CloseHelp);
-        assert_eq!(escape_action(true, false), EscapeAction::CloseHelp);
-        assert_eq!(escape_action(false, true), EscapeAction::ClearSearch);
-        assert_eq!(escape_action(false, false), EscapeAction::CloseWindow);
+        assert_eq!(escape_action(false, true, true), EscapeAction::CloseHelp);
+        assert_eq!(escape_action(false, true, false), EscapeAction::CloseHelp);
+        assert_eq!(escape_action(false, false, true), EscapeAction::ClearSearch);
+        assert_eq!(
+            escape_action(false, false, false),
+            EscapeAction::CloseWindow
+        );
     }
 
     #[test]
@@ -5051,7 +5644,7 @@ mod tests {
     #[test]
     fn help_lists_only_declared_actions() {
         let items = PickerApp::help_items();
-        assert_eq!(items.len(), 9);
+        assert_eq!(items.len(), 10);
         for (keys, label) in items {
             assert!(!keys.is_empty());
             assert_ne!(text(Lang::En, label), *label, "нет перевода: {label}");

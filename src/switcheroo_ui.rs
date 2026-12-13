@@ -84,14 +84,29 @@ pub(crate) fn split_host_path(url: &str) -> (String, String) {
     }
 }
 
+/// Кнопка карандаша у адреса в шапке: хит-зона 28 у правого края строки,
+/// глиф 16; возвращает активацию (клик или Enter/Space при фокусе) —
+/// само состояние правки полного URL держит picker, здесь только кнопка.
+pub(crate) const PENCIL_ZONE_W: f32 = 28.0;
+
 /// Шапка: слот favicon 16 (зарезервирован всегда — хост не прыгает при поздней
 /// загрузке), вертикальный разделитель, домен semibold 25, путь моно faint 12,5
-/// на той же строке. Глобус из оригинала не рисуется (функции не несёт).
-pub(crate) fn header(ui: &mut egui::Ui, p: &Palette, url: &str) {
+/// на той же строке и карандаш правки адреса у правого края. Глобус из
+/// оригинала не рисуется (функции не несёт). `pencil_enabled=false` —
+/// приглушённая кнопка (браузер уже запущен: старый URL не переоткрыть).
+pub(crate) fn header(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    lang: Lang,
+    url: &str,
+    pencil_enabled: bool,
+) -> bool {
     let (host, path) = split_host_path(url);
+    let mut pencil_clicked = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        let avail = ui.available_width() - 33.0;
+        // Хвост пути режется раньше карандаша: зона кнопки зарезервирована.
+        let avail = ui.available_width() - 33.0 - PENCIL_ZONE_W - 6.0;
         let (slot, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
         if let Some(tex) = crate::favicon::favicon_texture(ui.ctx(), url) {
             ui.painter().image(
@@ -130,7 +145,50 @@ pub(crate) fn header(ui: &mut egui::Ui, p: &Palette, url: &str) {
                 );
             }
         }
+        // Карандаш у адреса — у правого края строки: вход в правку полного
+        // URL (тот же путь, что F2), саму правку рисует picker.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(PENCIL_ZONE_W), Sense::hover());
+            let resp = ui.interact(
+                rect,
+                ui.make_persistent_id("picker-url-edit-pencil"),
+                Sense::click(),
+            );
+            let active = resp.hovered() || resp.has_focus();
+            if active && pencil_enabled {
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::same(radius::CONTROL), p.hover);
+            }
+            let glyph = if !pencil_enabled {
+                p.faint
+            } else if active {
+                p.text
+            } else {
+                p.weak
+            };
+            anvil_ui::icons::paint(
+                ui.painter(),
+                Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+                Icon::Pencil,
+                glyph,
+            );
+            widgets::focus_ring(ui, rect, &resp, radius::CONTROL);
+            let label = text(lang, "Изменить адрес");
+            let resp = resp
+                .on_hover_cursor(if pencil_enabled {
+                    CursorIcon::PointingHand
+                } else {
+                    CursorIcon::Default
+                })
+                .on_hover_text(format!("{label} · F2"));
+            pencil_clicked = pencil_enabled && (resp.clicked() || keyboard_activated(ui, &resp));
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, pencil_enabled, label)
+            });
+        });
     });
+    pencil_clicked
 }
 
 /// Значок exe по центру слота в боксе с сохранением пропорций.

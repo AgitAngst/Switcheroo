@@ -218,6 +218,21 @@ pub fn host_of(text: &str) -> String {
     s
 }
 
+/// Строгая годность адреса для входа программы: явная схема http/https
+/// (регистр не важен), непустой хост из [`host_of`] и ни одного пробела или
+/// управляющего символа внутри. Голый хост без схемы входом не считается —
+/// схема обязана быть в тексте (IPC кадр и правка адреса в picker).
+pub fn valid_http_url(url: &str) -> bool {
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let lower = url.to_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return false;
+    }
+    !host_of(url).is_empty()
+}
+
 /// Совпадение одного шаблона с хостом:
 /// (класс exact>domain>zone, метки, точно ли хост равен суффиксу).
 fn score(host: &str, pattern: &Pattern) -> Option<(u8, usize, bool)> {
@@ -334,6 +349,20 @@ mod tests {
             classify("youtube.com:8443").unwrap(),
             classify("youtube.com").unwrap()
         );
+    }
+
+    #[test]
+    fn valid_http_url_strict_scheme_host_no_whitespace() {
+        assert!(valid_http_url("https://example.com/a?b=1"));
+        assert!(valid_http_url("HTTP://Example.COM:8080/"));
+        assert!(valid_http_url("http://localhost/x"));
+        assert!(!valid_http_url("ftp://example.com/"));
+        assert!(!valid_http_url("example.com/path"));
+        assert!(!valid_http_url("https://"));
+        assert!(!valid_http_url("https:///path"));
+        assert!(!valid_http_url("https://example.com/a b"));
+        assert!(!valid_http_url(" https://example.com/"));
+        assert!(!valid_http_url(""));
     }
 
     #[test]

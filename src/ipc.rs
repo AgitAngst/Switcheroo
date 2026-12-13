@@ -56,11 +56,7 @@ pub fn decode_frame(bytes: &[u8]) -> Result<String, FrameError> {
 
 #[cfg(any(windows, test))]
 pub fn valid_url(url: &str) -> bool {
-    let lower = url.to_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-        return false;
-    }
-    !crate::rules::host_of(url).is_empty()
+    crate::rules::valid_http_url(url)
 }
 
 static CHANNEL: OnceLock<(
@@ -307,6 +303,7 @@ mod tests {
             Err(FrameError::InvalidUrl)
         );
         assert!(!valid_url("https://"));
+        assert!(!valid_url("https://example.com/a b"));
     }
 
     #[test]
