@@ -137,6 +137,11 @@ const STRINGS: &[(&str, &str)] = &[
         "Ваш выбор будет запомнен для следующих визитов",
         "Your choice will be remembered for future visits",
     ),
+    ("Запоминать для этой папки", "Remember this folder"),
+    (
+        "Ваш выбор будет запомнен для файлов из этой папки и подпапок",
+        "Your choice will be remembered for files in this folder and its subfolders",
+    ),
     ("Профили", "Profiles"),
     ("клавиша", "key"),
     ("Основной", "Default profile"),
@@ -338,15 +343,36 @@ pub(crate) fn window_icon_data() -> Option<egui::IconData> {
 
 /// Строка «Запоминать для этого сайта» видна, только когда есть браузеры и у ссылки
 /// хост из двух и больше меток (localhost и пустой хост не запоминаются; IPv4 — 4 метки).
+/// У локального файла та же строка — про папку файла: видна при любом пути с
+/// браузерами (в показ с файлом программа приходит только признанной формой
+/// гейта `file_link`, так что синтаксический разбор здесь достаточен).
 pub(crate) fn remember_visible(url: &str, rows: usize) -> bool {
     if rows == 0 {
         return false;
+    }
+    if crate::file_link::parse_file_input(url, None).is_some() {
+        return true;
     }
     crate::rules::host_of(url)
         .split('.')
         .filter(|label| !label.is_empty())
         .count()
         >= 2
+}
+
+/// Папка в превью правила не шире карточки: длинные пути режутся серединой
+/// (полная папка — в шапке и в правиле как сохранено). Потолок — по символам.
+fn elide_preview_folder(folder: &str) -> String {
+    let chars: Vec<char> = folder.chars().collect();
+    if chars.len() <= 30 {
+        folder.to_string()
+    } else {
+        format!(
+            "{}…{}",
+            chars[..15].iter().collect::<String>(),
+            chars[chars.len() - 14..].iter().collect::<String>()
+        )
+    }
 }
 
 /// Текст строки индикатора очистки: в очищенном виде — что удалено, в
@@ -1077,6 +1103,9 @@ pub(crate) enum Scene {
     /// Ничья правил разных целей: список отфильтрован до соперничающих
     /// вариантов, строка объяснения с действием «Показать все».
     Tie,
+    /// Локальный файл: имя файла и папка в шапке, карточка запоминания
+    /// папки, без карандаша правки и индикаторов очистки/обёртки.
+    LocalFile,
 }
 
 impl Scene {
@@ -1098,6 +1127,7 @@ impl Scene {
             "cleaned" => Scene::Cleaned,
             "wrapped" => Scene::Wrapped,
             "tie" => Scene::Tie,
+            "local-file" => Scene::LocalFile,
             _ => Scene::List,
         }
     }
@@ -1121,6 +1151,7 @@ impl Scene {
             Scene::Cleaned => "cleaned",
             Scene::Wrapped => "wrapped",
             Scene::Tie => "tie",
+            Scene::LocalFile => "local-file",
         }
     }
 }
@@ -1211,7 +1242,7 @@ impl Shots {
 
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
-    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie] [--tab browsers|rules|program] [--scroll-bottom] [--scroll-frac 0..1] [--min-height] [--height N] [--journal-empty]
+    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie|local-file] [--tab browsers|rules|program] [--scroll-bottom] [--scroll-frac 0..1] [--min-height] [--height N] [--journal-empty]
     /// [--dialog editor|rule|about|rule-protocol|rule-nothing|rule-custom] [--remember] [--favicon] [--test-details] [--scale 1.0|1.25|1.5]
     /// [--density large|compact]`.
     /// [--density large|compact]`.
@@ -1333,7 +1364,7 @@ impl Shots {
                 choices_height(&[], true, remember_shot, true, density),
             ],
             // Демо-ссылка снимков — example.com: строка запоминания видима, Example развёрнут.
-            Scene::List | Scene::Help | Scene::Wrapped => [width, shots_list_h],
+            Scene::List | Scene::Help | Scene::Wrapped | Scene::LocalFile => [width, shots_list_h],
             Scene::HelpSmall => [width, 240.0],
             // Минимальная высота окна выбора (180, как в `run_picker`).
             Scene::HelpMin => [width, 180.0],
@@ -1386,9 +1417,9 @@ impl Shots {
                         crate::config::WINDOW_MAX_HEIGHT,
                     )
                 } else if args.iter().skip(1).any(|a| a == "--min-height") {
-                    // Снимок на минимальной высоте окна (программная вкладка
-                    // и редакторы): диалог/группа видны только частями по
-                    // прокрутке — проверка, что ничего не обрезано жёстко.
+                    // Снимок на минимальной высоте окна (программная вкладка,
+                    // вкладка правил и редакторы): диалог/группа видны только
+                    // частями по прокрутке — проверка, что ничего не обрезано жёстко.
                     crate::config::WINDOW_MIN_HEIGHT
                 } else if tab == 2 || test_details_shot {
                     // Программная вкладка и подробности проверки — высотой
@@ -1486,6 +1517,11 @@ pub(crate) struct PreparedUrl {
     /// побеждает). Протокольный этап сюда не кладётся: окно выбора
     /// запускает только браузеры, протокол открывается прямым путём.
     pub staged_launch: Option<String>,
+    /// Локальный файл этого показа (`Some` — вход признан файлом гейтом
+    /// `file_link` при включённой настройке): распаковка и очистка к нему
+    /// не применялись, `cleaned` держит собранный/входной `file://`-адрес,
+    /// правила — папок, а не доменов; правка адреса (F2) отключена.
+    pub file: Option<crate::file_link::FileLink>,
 }
 
 impl PreparedUrl {
@@ -1499,6 +1535,39 @@ impl PreparedUrl {
         source_exe: Option<String>,
         force_picker: bool,
     ) -> Self {
+        // Локальный файл — первым: признанный гейтом `file_link` (настройка
+        // включена, файл существует) вход обёрток и очистки не проходит —
+        // Safe Links и трекинг-параметры к файлам не применяются; адрес
+        // запуска — собранный `file://` голого пути либо вход побайтно.
+        let file = if config.local_files {
+            let cwd = std::env::current_dir().ok();
+            match crate::file_link::gate(raw, true, cwd.as_deref()) {
+                crate::file_link::FileGate::Ready(link) => Some(link),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(link) = &file {
+            let launch = link.launch_url.clone();
+            return PreparedUrl {
+                cleaned: crate::url_clean::CleanedUrl {
+                    url: launch.clone(),
+                    original: launch.clone(),
+                    removed: Vec::new(),
+                    signed: false,
+                },
+                wrapped: None,
+                wrapper_raw: launch,
+                open_wrapper: false,
+                source_exe: source_exe
+                    .as_deref()
+                    .and_then(crate::source_app::clean_source_exe),
+                force_picker,
+                staged_launch: None,
+                file: Some(link.clone()),
+            };
+        }
         let resolved = crate::link_unwrap::ResolvedLink::resolve(
             raw,
             config.unwrap_known_links,
@@ -1516,6 +1585,7 @@ impl PreparedUrl {
                 .and_then(crate::source_app::clean_source_exe),
             force_picker,
             staged_launch: None,
+            file: None,
         }
     }
 
@@ -1665,6 +1735,10 @@ struct PickerApp {
     /// Кэш картинок профилей Chromium (аватар по идентичности, один декод за запуск).
     avatars: crate::profile_icons::AvatarCache,
     config: crate::config::Settings,
+    /// Локальный файл показа (см. `PreparedUrl::file`): `Some` — папка
+    /// правила вместо хоста, правка адреса и очистка недоступны, MRU по
+    /// пустому хосту молчит сам. Заменяется целиком с адресом по IPC.
+    file_link: Option<crate::file_link::FileLink>,
     remember: bool,
     remember_visible_flag: bool,
     /// Сессионная развёрнутость: picker всегда стартует свёрнутым (решение владельца 10.12.2026),
@@ -1855,6 +1929,7 @@ impl PickerApp {
             source_exe,
             force_picker,
             staged_launch,
+            file: file_link,
         } = prepared;
         let url = cleaned.url.clone();
         let original_url = cleaned.changed().then(|| cleaned.original.clone());
@@ -1976,6 +2051,7 @@ impl PickerApp {
             icons: crate::exe_icons::IconCache::default(),
             avatars: crate::profile_icons::AvatarCache::default(),
             config,
+            file_link,
             remember: false,
             remember_visible_flag,
             expanded_browsers,
@@ -2124,7 +2200,9 @@ impl PickerApp {
     /// запущенный браузер переоткрывать нечем — правка не начинается
     /// (иначе черновик расходился бы с уже открытым адресом).
     fn start_url_edit(&mut self, ctx: &egui::Context) {
-        if self.editing_url || self.launched {
+        // Локальный файл правки не имеет: F2/карандаш к файлам не применяются
+        // (проверка черновика остаётся строгой http(s) — см. `validate_url_edit`).
+        if self.editing_url || self.launched || self.file_link.is_some() {
             return;
         }
         self.editing_url = true;
@@ -2481,6 +2559,12 @@ impl PickerApp {
         if !(self.remember && self.remember_visible_flag) {
             return None;
         }
+        // У запоминания папки предупреждения о побеждающем доменном правиле
+        // нет: конкуренция папок — длина папки (`file_rule_match`), а диалог
+        // запоминания для файла показывает превью без строки предупреждения.
+        if self.file_link.is_some() {
+            return None;
+        }
         let choice = self.choices.get(self.selected)?;
         let browser = self.browsers.get(choice.browser)?;
         let norm = crate::browsers::normalize_exe(&browser.exe);
@@ -2589,7 +2673,6 @@ impl PickerApp {
         let help_scroll_focus = matches!(shots.scene(), Scene::HelpSmall | Scene::HelpMin);
         let demo_url = "https://example.com/some/long/path?query=1";
         let demo_list = demo_browsers();
-        let remember_visible_flag = remember_visible(demo_url, demo_list.len());
         let discovered = demo_discovered();
         let mut config = demo_picker_config();
         config.picker_density = shots.density;
@@ -2626,20 +2709,35 @@ impl PickerApp {
         }
         // Сцена `cleaned`: выдуманный очищенный адрес с оригиналом и именами —
         // строка индикатора под шапкой как в живом окне после очистки.
-        let (shot_url, shot_original, shot_removed) = if shots.scene() == Scene::Cleaned {
+        let (shot_url, shot_original, shot_removed, shot_file) = if shots.scene() == Scene::Cleaned
+        {
             (
-                "https://example.com/some/long/path?id=42#section".to_string(),
-                Some(
-                    "https://example.com/some/long/path?utm_source=demo&fbclid=demo123&id=42#section"
-                        .to_string(),
-                ),
-                vec!["utm_source".to_string(), "fbclid".to_string()],
+                    "https://example.com/some/long/path?id=42#section".to_string(),
+                    Some(
+                        "https://example.com/some/long/path?utm_source=demo&fbclid=demo123&id=42#section"
+                            .to_string(),
+                    ),
+                    vec!["utm_source".to_string(), "fbclid".to_string()],
+                    None,
+                )
+        } else if shots.scene() == Scene::LocalFile {
+            // Демо локального файла: выдуманный путь, файл на диске снимку не нужен —
+            // разбор только синтаксический, показ тот же, что у признанного гейтом входа.
+            let link = crate::file_link::parse_file_input(
+                "file:///C:/Example%20Docs/reports/page.html",
+                None,
             )
+            .expect("demo local file parses");
+            let url = link.launch_url.clone();
+            config.local_files = true;
+            (url, None, Vec::new(), Some(link))
         } else {
-            (demo_url.to_string(), None, Vec::new())
+            (demo_url.to_string(), None, Vec::new(), None)
         };
+        let remember_visible_flag = remember_visible(&shot_url, demo_list.len());
         PickerApp {
             config,
+            file_link: shot_file,
             remember: shots.remember,
             remember_visible_flag,
             expanded_browsers: demo_expanded_browsers(),
@@ -3036,16 +3134,28 @@ impl PickerApp {
                 // с карточкой запоминания; повтор — только запись на диск
                 // (`retry_pending_save`), запуск не дублируется.
                 if self.remember && self.remember_visible_flag {
-                    let host = crate::rules::host_of(&self.url);
                     let prefs = self.config.profiles_for(&norm).cloned();
                     let stored =
                         crate::profiles::stored_profile_ref(&choice, &disc, prefs.as_ref());
-                    crate::config::upsert_rule(&mut self.config, &host, &browser.exe, stored);
-                    // Запомненное правило воспроизводит только что сделанный
-                    // запуск: окно приложения по предвыбору — тем же флагом
-                    // (upsert всегда вставляет новое правило первым).
-                    if launched_app && let Some(remembered) = self.config.rules.first_mut() {
-                        remembered.app_window = true;
+                    if let Some(file) = &self.file_link {
+                        // Файл: запоминается папка файла (подпапки наследуют
+                        // правилом) — доменное правило по пустому хосту здесь
+                        // не пишется никогда.
+                        crate::config::upsert_file_rule(
+                            &mut self.config,
+                            &file.folder,
+                            &browser.exe,
+                            stored,
+                        );
+                    } else {
+                        let host = crate::rules::host_of(&self.url);
+                        crate::config::upsert_rule(&mut self.config, &host, &browser.exe, stored);
+                        // Запомненное правило воспроизводит только что сделанный
+                        // запуск: окно приложения по предвыбору — тем же флагом
+                        // (upsert всегда вставляет новое правило первым).
+                        if launched_app && let Some(remembered) = self.config.rules.first_mut() {
+                            remembered.app_window = true;
+                        }
                     }
                     match self.persist_config() {
                         Ok(()) => {
@@ -3124,6 +3234,7 @@ impl PickerApp {
                 | Scene::UrlEdit
                 | Scene::Wrapped
                 | Scene::Tie
+                | Scene::LocalFile
                 | Scene::Help
                 | Scene::HelpSmall
                 | Scene::HelpMin => {
@@ -3231,6 +3342,21 @@ impl PickerApp {
                 self.wrapper_url = None;
                 self.wrapped_outlook = false;
                 self.open_wrapper = false;
+            }
+            if item.scene == Scene::LocalFile {
+                // Демо локального файла: поля показа — напрямую (как Wrapped выше);
+                // файл на диске снимку не нужен, разбор только синтаксический.
+                self.config.local_files = true;
+                let link = crate::file_link::parse_file_input(
+                    "file:///C:/Example%20Docs/reports/page.html",
+                    None,
+                )
+                .expect("demo local file parses");
+                self.url = link.launch_url.clone();
+                self.file_link = Some(link);
+                self.original_url = None;
+                self.removed_params.clear();
+                self.url_edit_text = self.url.clone();
             }
             if item.scene == Scene::SaveError {
                 // Выдуманный показ: браузер открыт, запоминание отмечено,
@@ -4493,6 +4619,27 @@ impl PickerApp {
         ctx: &egui::Context,
         message: crate::ipc::Incoming,
     ) -> bool {
+        // Локальный файл получателя гейтится по настройкам именно этого
+        // показа: выключенное распознавание и несуществующий/негодный путь
+        // принятое сообщение отклоняют целиком — текущий адрес, черновик
+        // правки и всё остальное остаются как были.
+        {
+            let cwd = std::env::current_dir().ok();
+            match crate::file_link::gate(&message.url, self.config.local_files, cwd.as_deref()) {
+                crate::file_link::FileGate::Disabled => {
+                    eprintln!("switcheroo: ignoring local-file message (disabled in settings)");
+                    return false;
+                }
+                crate::file_link::FileGate::Rejected => {
+                    eprintln!(
+                        "switcheroo: ignoring local-file message (missing or not allowed): {}",
+                        message.url
+                    );
+                    return false;
+                }
+                crate::file_link::FileGate::NotFile | crate::file_link::FileGate::Ready(_) => {}
+            }
+        }
         // Принятый адрес побеждает и незавершённую правку (last wins,
         // как между самими адресами): черновик выбрасывается, поле
         // закрыто, фокус из него убран до замены адреса ниже.
@@ -4523,6 +4670,7 @@ impl PickerApp {
         self.force_picker = prepared.force_picker;
         // Принятый по IPC адрес — источник `ipc` для журнала целиком.
         self.journal_origin = crate::journal::Source::Ipc;
+        self.file_link = prepared.file.clone();
         let url = prepared.cleaned.url.clone();
         self.url = url.clone();
         self.url_edit_text = url.clone();
@@ -4547,6 +4695,11 @@ impl PickerApp {
         // Каждое плечо решения присваивает предвыбор или завершает показ (`Suppress`/успешный запуск).
         let preselect_browser: Option<usize>;
         let mut app_exact_idx: Option<usize> = None;
+        // Локальный файл маршрутизируется только правилами папок: доменные
+        // правила, ничьи и запасная настройка к нему не применяются.
+        if self.file_link.is_some() {
+            return self.apply_file_message(ctx);
+        }
         // Единое ядро маршрута — то же, что у CLI-входа (`main::route_once`
         // и `no_match::decide_resolution`): полный адрес + источник принятого
         // сообщения; спрашивающая ничья — окно только с её вариантами
@@ -4590,13 +4743,30 @@ impl PickerApp {
                 crate::url_rewrite::StageOutcome::Protocol { .. } => {
                     let proto_url = outcome.direct_url().unwrap_or_default().to_string();
                     let prefix = rule.protocol.as_deref().unwrap_or_default();
+                    // Журнал этапа по IPC (#13×#14): исход открытия адреса
+                    // приложения; адрес санитизируется ядром журнала.
+                    let journal_protocol = |result: &str| {
+                        if self.config.journal_enabled {
+                            crate::journal::record(&crate::journal::JournalEntry::now(
+                                crate::journal::Source::Ipc,
+                                &url,
+                                &proto_url,
+                                crate::journal::DECISION_RULE,
+                                Some(&rule.pattern),
+                                None,
+                                result,
+                            ));
+                        }
+                    };
                     match crate::url_rewrite::open_protocol_url(&proto_url, prefix) {
                         Ok(()) => {
+                            journal_protocol(crate::journal::RESULT_LAUNCHED);
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             return true;
                         }
                         Err(err) => {
                             eprintln!("switcheroo: protocol launch failed: {err}");
+                            journal_protocol(crate::journal::RESULT_FAILED);
                         }
                     }
                 }
@@ -4948,6 +5118,117 @@ impl PickerApp {
         self.apply_height(ctx, false);
         false
     }
+
+    /// Принятый адрес — локальный файл: маршрут только по правилам папок
+    /// (единое ядро `no_match` к файлам не применяется — ни доменные правила,
+    /// ни запасная настройка): совпавшее правило папки без Shift запускает
+    /// цель напрямую, недоступная цель и Shift — показ с предвыбором цели
+    /// правила, без правила — показ без предвыбора. Возврат — как у
+    /// `apply_incoming_message`: `true` — окно закрыто успешным запуском.
+    /// Окна приложения у папок нет: предвыбор цели её не несёт никогда.
+    fn apply_file_message(&mut self, ctx: &egui::Context) -> bool {
+        let Some(file) = self.file_link.clone() else {
+            return false;
+        };
+        // Снимок запущенности освежается на принятый адрес, как у http-ветки.
+        let running_names = crate::running::snapshot_running_names();
+        self.running = crate::running::running_flags(
+            &self
+                .browsers
+                .iter()
+                .map(|b| b.exe.clone())
+                .collect::<Vec<_>>(),
+            &running_names,
+        );
+        let rule = crate::file_link::file_rule_match(&self.config.file_rules, &file.path).cloned();
+        let mut preselect_browser: Option<usize> = None;
+        let mut exact_idx: Option<usize> = None;
+        if let Some(rule) = &rule {
+            preselect_browser = self
+                .browsers
+                .iter()
+                .position(|b| crate::browsers::normalize_exe(&b.exe) == rule.target);
+            let synthetic = crate::rules::Rule {
+                pattern: String::new(),
+                target: rule.target.clone(),
+                enabled: true,
+                profile: rule.profile.clone(),
+                action: crate::rules::RuleAction::Open,
+                source_exe: None,
+                app_window: false,
+                rewrite: None,
+                protocol: None,
+            };
+            if !self.force_picker
+                && let Some(browser) = self
+                    .all_browsers
+                    .iter()
+                    .find(|b| crate::browsers::normalize_exe(&b.exe) == rule.target)
+                    .cloned()
+            {
+                let disc = self.route_discovered(&browser);
+                let prefs = self.config.profiles_for(&rule.target).cloned();
+                let (status, resolved) =
+                    crate::profiles::resolve_rule(&synthetic, &disc, prefs.as_ref());
+                if status == crate::profiles::RuleResolve::Launch {
+                    let launch_url = self.launch_url().to_string();
+                    let transformed = resolved
+                        .container_name
+                        .as_ref()
+                        .map(|name| crate::profiles::container_url(&launch_url, name));
+                    match crate::browsers::launch_choice(
+                        &browser,
+                        &launch_url,
+                        &resolved.args,
+                        transformed.as_deref(),
+                        &current_env(),
+                    ) {
+                        Ok(_child) => {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            return true;
+                        }
+                        Err(err) => {
+                            eprintln!("switcheroo: folder rule launch failed: {err}");
+                        }
+                    }
+                }
+            }
+            // Точный выбор цели (профиль/контейнер) разворачивается в показ,
+            // как предвыбор правила http-ветки.
+            if let Some(bi) = preselect_browser {
+                let browser = self.browsers[bi].clone();
+                let disc = self.route_discovered(&browser);
+                let prefs = self.config.profiles_for(&rule.target).cloned();
+                if let Some(target_choice) =
+                    crate::profiles::rule_target_choice(bi, &synthetic, &disc, prefs.as_ref())
+                {
+                    let (extra_browsers, extra_profiles) =
+                        preselect_expansions(&self.browsers, Some(&target_choice));
+                    self.expanded_browsers.extend(extra_browsers);
+                    self.expanded_profiles.extend(extra_profiles);
+                    self.rebuild_choices();
+                    exact_idx = self.choices.iter().position(|c| {
+                        c.browser == target_choice.browser
+                            && c.kind == target_choice.kind
+                            && c.profile == target_choice.profile
+                            && c.container == target_choice.container
+                    });
+                }
+            }
+        }
+        self.selected = exact_idx
+            .or_else(|| {
+                preselect_browser.and_then(|bi| {
+                    self.choices.iter().position(|c| {
+                        c.browser == bi && c.kind == crate::profiles::ChoiceKind::Browser
+                    })
+                })
+            })
+            .unwrap_or(0);
+        self.sync_tie_for_url(false);
+        self.apply_height(ctx, false);
+        false
+    }
 }
 
 impl eframe::App for PickerApp {
@@ -5036,8 +5317,15 @@ impl eframe::App for PickerApp {
                 } else {
                     let line_top = ui.cursor().top();
                     let shown_url = self.effective_url().to_owned();
-                    pencil_clicked =
-                        crate::switcheroo_ui::header(ui, &p, lang, &shown_url, !self.launched);
+                    pencil_clicked = crate::switcheroo_ui::header(
+                        ui,
+                        &p,
+                        lang,
+                        &shown_url,
+                        // Карандаш приглушён и у локального файла: правка
+                        // адреса к файлам не применяется (см. `start_url_edit`).
+                        !self.launched && self.file_link.is_none(),
+                    );
                     let line = Rect::from_min_max(
                         egui::pos2(ui.cursor().min.x, line_top),
                         egui::pos2(ui.cursor().max.x, ui.cursor().min.y),
@@ -5853,11 +6141,17 @@ impl eframe::App for PickerApp {
                         egui::Stroke::new(1.0, p.border),
                     );
                     ui.add_space(8.0);
+                    // Субъект превью: папка файла у локального файла (длинная — серединой,
+                    // карточка уже окна), хост у ссылки.
+                    let preview_subject = match &self.file_link {
+                        Some(file) => elide_preview_folder(&file.folder),
+                        None => crate::rules::host_of(&self.url),
+                    };
                     let preview = if self.remember {
                         self.choices.get(self.selected).and_then(|c| {
                             self.browsers
                                 .get(c.browser)
-                                .map(|b| (crate::rules::host_of(&self.url), b.name.clone()))
+                                .map(|b| (preview_subject.clone(), b.name.clone()))
                         })
                     } else {
                         None
@@ -5869,6 +6163,7 @@ impl eframe::App for PickerApp {
                         &mut self.remember,
                         preview.as_ref().map(|(h, b)| (h.as_str(), b.as_str())),
                         warning_text.as_deref(),
+                        self.file_link.is_some(),
                     ) {
                         remember_changed = true;
                     }
@@ -6583,6 +6878,7 @@ mod tests {
             icons: crate::exe_icons::IconCache::default(),
             avatars: crate::profile_icons::AvatarCache::default(),
             config,
+            file_link: None,
             remember: false,
             remember_visible_flag: true,
             expanded_browsers,
@@ -9348,6 +9644,132 @@ mod tests {
         assert!(remember_visible("http://127.0.0.1:8080/", 2));
         assert!(!remember_visible("http://localhost:3000/", 3));
         assert!(!remember_visible("https://example.com/", 0));
+    }
+
+    #[test]
+    fn file_shaped_display_uses_folder_remember_and_no_url_edit() {
+        // Локальный файл: карточка запоминания видна по папке при браузерах,
+        // валидатор правки адреса остаётся строгим http(s) (файл в F2 негоден),
+        // а сама правка из показа файла не начинается никогда.
+        assert!(remember_visible("file:///C:/docs/a.html", 2));
+        assert!(remember_visible("file:///C:/a.htm", 1));
+        assert!(!remember_visible("file:///C:/docs/a.html", 0));
+        assert_eq!(
+            validate_url_edit("file:///C:/docs/a.html"),
+            Err(UrlEditError::Invalid)
+        );
+        let ctx = egui::Context::default();
+        let mut app = test_picker_app();
+        app.file_link = crate::file_link::parse_file_input("file:///C:/docs/a.html", None);
+        assert!(app.file_link.is_some());
+        app.start_url_edit(&ctx);
+        assert!(!app.editing_url, "F2 у файла правку не начинает");
+        // Предупреждения о побеждающем доменном правиле у файла нет никогда.
+        app.remember = true;
+        app.remember_visible_flag = true;
+        assert!(app.remember_warning_text().is_none());
+        let (host, path) = crate::switcheroo_ui::split_host_path("file:///C:/docs/a.html");
+        assert_eq!(host, "a.html");
+        assert_eq!(path, r"C:\docs");
+    }
+
+    #[test]
+    fn preview_subject_elides_to_budget_by_measure() {
+        // Замер — условные 10px на символ: строка целиком шире бюджета —
+        // середина заменена многоточием под бюджет; влезающая не тронута.
+        let measure = |s: &str| s.chars().count() as f32 * 10.0;
+        assert_eq!(
+            crate::switcheroo_ui::elide_middle_to_budget("short", 100.0, measure),
+            "short"
+        );
+        let shown = crate::switcheroo_ui::elide_middle_to_budget(
+            "C:\\Example Docs\\reports",
+            150.0,
+            measure,
+        );
+        assert!(shown.contains('…'), "{shown}");
+        assert!(measure(&shown) <= 150.0, "{shown}");
+        assert!(shown.starts_with("C:"), "{shown}");
+        assert!(shown.ends_with("reports"), "{shown}");
+    }
+
+    #[test]
+    fn preview_folder_elides_middle_of_long_paths() {
+        assert_eq!(elide_preview_folder(r"C:\docs"), r"C:\docs");
+        let long = r"C:\Example Docs\reports\page.html";
+        let shown = elide_preview_folder(long);
+        assert!(shown.contains('…'), "{shown}");
+        assert!(shown.chars().count() <= 30, "{shown}");
+        assert!(shown.starts_with(r"C:\Example Docs"), "{shown}");
+        assert!(shown.ends_with("page.html"), "{shown}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_with_http_text_inside_prepares_as_file_not_link() {
+        // Судья W3-15 п.4: содержимое файла программой не читается — файл,
+        // внутри которого лежит http-адрес, готовится как файл (file://),
+        // а не как ссылка; обёртка и очистка к нему не применены.
+        let dir = std::env::temp_dir().join(format!(
+            "switcheroo-picker-filecontent-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("inside.html");
+        std::fs::write(&file, "https://example.com/not-a-link?utm_source=x").unwrap();
+        let mut config = demo_picker_config();
+        config.local_files = true;
+        config.unwrap_known_links = true;
+        config.clean_tracking = true;
+        let raw = file.to_string_lossy().replace('\\', "/");
+        let prepared = PreparedUrl::prepare(&raw, &config, None, false);
+        let link = prepared.file.expect("файл признан файлом, не ссылкой");
+        assert!(
+            link.launch_url.starts_with("file:///"),
+            "{}",
+            link.launch_url
+        );
+        assert_eq!(prepared.cleaned.url, link.launch_url);
+        assert!(prepared.wrapped.is_none(), "обёртки у файла нет");
+        assert!(
+            prepared.cleaned.removed.is_empty(),
+            "очистка к файлу не применялась"
+        );
+        assert!(!prepared.cleaned.url.contains("utm_source"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_incoming_replaces_file_display_wholly() {
+        // Судья W3-15 п.4: http-адрес (даже с `.html` в конце пути) — ссылка,
+        // а не файл: принятый по IPC он целиком заменяет файловый показ.
+        let ctx = egui::Context::default();
+        let mut app = test_picker_app();
+        app.file_link = crate::file_link::parse_file_input("file:///C:/docs/a.html", None);
+        app.url = "file:///C:/docs/a.html".to_string();
+        let _ = app.apply_incoming_message(
+            &ctx,
+            crate::ipc::Incoming::new("https://example.com/page.html"),
+        );
+        assert!(app.file_link.is_none(), "http-вход файловый показ снял");
+        assert_eq!(app.url, "https://example.com/page.html");
+    }
+
+    #[test]
+    fn file_confirm_failure_writes_no_domain_or_folder_rule() {
+        // Демо-exe на диске нет: запуск отказывает, и запоминание (ни доменное,
+        // ни папки) при отказе не пишется — файловая ветка confirm ведёт себя
+        // как доменная до точки записи.
+        let ctx = egui::Context::default();
+        let mut app = test_picker_app();
+        app.file_link = crate::file_link::parse_file_input("file:///C:/docs/a.html", None);
+        app.url = "file:///C:/docs/a.html".to_string();
+        app.remember = true;
+        app.remember_visible_flag = true;
+        app.confirm_with(&ctx, 0, false);
+        assert!(app.error.is_some(), "спawn выдуманного exe обязан отказать");
+        assert!(app.config.rules.is_empty(), "доменное правило не пишется");
+        assert!(app.config.file_rules.is_empty(), "правило папки не пишется");
     }
 
     #[test]

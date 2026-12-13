@@ -68,7 +68,13 @@ pub(crate) fn inset_divider(ui: &egui::Ui, p: &Palette, x0: f32, x1: f32, y: f32
 }
 
 /// Разбить ссылку на хост и остаток пути (порт остаётся в хвосте, как раньше).
+/// Локальный файл — наоборот: имя файла в слот хоста, родительская папка
+/// моноширинным хвостом (режется по ширине раньше имени, полная — подсказка
+/// строки заголовка); `file://`-адрес в слот хоста целиком не попадает.
 pub(crate) fn split_host_path(url: &str) -> (String, String) {
+    if let Some(file) = crate::file_link::parse_file_input(url, None) {
+        return (file.file_name, file.folder);
+    }
     let host = crate::rules::host_of(url);
     if host.is_empty() {
         return (url.to_string(), String::new());
@@ -739,10 +745,43 @@ fn bookmark_glyph(ui: &egui::Ui, centre: egui::Pos2, size: f32, color: egui::Col
         .add(egui::Shape::closed_line(pts, Stroke::new(2.0, color)));
 }
 
+/// Середину строки заменить многоточием под бюджет ширины (замер — вызывающим
+/// по конкретному шрифту): сначала пробуется строка целиком, затем пары
+/// символов с краёв снимаются до влезания или минимального вида с трёх
+/// символов каждого края.
+pub(crate) fn elide_middle_to_budget(
+    text: &str,
+    budget: f32,
+    measure: impl Fn(&str) -> f32,
+) -> String {
+    if measure(text) <= budget {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let candidate_for = |keep: usize| {
+        let head: String = chars[..keep / 2].iter().collect();
+        let tail: String = chars[chars.len() - (keep - keep / 2)..].iter().collect();
+        format!("{head}…{tail}")
+    };
+    let mut keep = chars.len();
+    while keep > 6 {
+        keep -= 2;
+        let candidate = candidate_for(keep);
+        if measure(&candidate) <= budget {
+            return candidate;
+        }
+    }
+    // Бюджет меньше минимального читаемого вида: три символа с каждого края
+    // всё равно короче исходной строки и показывают оба края.
+    candidate_for(6)
+}
+
 /// Карточка запоминания (плитка + заголовок + подпись + превью + тумблер).
 /// Клик по всей карточке переключает; возвращает `true`, если переключила.
 /// `warning` — строка под превью, когда реально побеждающее существующее
 /// правило не даст запомненному примениться (предупреждение рядом с причиной).
+/// `folder_mode` — локальный файл: заголовок и подпись про папку файла
+/// (правило действует на папку и подпапки), превью показывает папку.
 pub(crate) fn remember_card(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -750,6 +789,7 @@ pub(crate) fn remember_card(
     remember: &mut bool,
     preview: Option<(&str, &str)>,
     warning: Option<&str>,
+    folder_mode: bool,
 ) -> bool {
     let frame_resp = egui::Frame::new()
         .fill(p.card)
@@ -773,15 +813,29 @@ pub(crate) fn remember_card(
                     ui.set_width(text_budget);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(
-                        RichText::new(text(lang, "Запоминать для этого сайта"))
-                            .font(anvil_ui::semibold(15.0))
-                            .color(p.text),
+                        RichText::new(text(
+                            lang,
+                            if folder_mode {
+                                "Запоминать для этой папки"
+                            } else {
+                                "Запоминать для этого сайта"
+                            },
+                        ))
+                        .font(anvil_ui::semibold(15.0))
+                        .color(p.text),
                     );
                     ui.add_space(2.0);
                     ui.label(
-                        RichText::new(text(lang, "Ваш выбор будет запомнен для следующих визитов"))
-                            .font(FontId::proportional(12.0))
-                            .color(p.weak),
+                        RichText::new(text(
+                            lang,
+                            if folder_mode {
+                                "Ваш выбор будет запомнен для файлов из этой папки и подпапок"
+                            } else {
+                                "Ваш выбор будет запомнен для следующих визитов"
+                            },
+                        ))
+                        .font(FontId::proportional(12.0))
+                        .color(p.weak),
                     );
                     if let Some((host, browser_name)) = preview {
                         ui.add_space(4.0);
@@ -793,10 +847,27 @@ pub(crate) fn remember_card(
                             Vec2::new(ui.available_width(), 16.0),
                             Sense::hover(),
                         );
+                        // Субъект превью подгоняется под ширину карточки: длинный
+                        // хост/папка режется серединой, а не уезжает за кромку
+                        // (сегменты рисуются без переноса и без обрезки по rect).
+                        let painter = ui.painter().clone();
+                        let measure = |s: &str, font: &FontId, color: egui::Color32| {
+                            painter
+                                .layout_no_wrap(s.to_string(), font.clone(), color)
+                                .size()
+                                .x
+                        };
+                        let suffix_w = measure(&prefix, &FontId::proportional(12.5), p.weak)
+                            + measure(&mid, &FontId::proportional(12.5), p.weak)
+                            + measure(browser_name, &anvil_ui::semibold(12.5), p.accent_text);
+                        let budget = (rect.width() - suffix_w - 4.0).max(24.0);
+                        let subject = elide_middle_to_budget(host, budget, |s| {
+                            measure(s, &FontId::monospace(12.5), p.accent_text)
+                        });
                         let mut x = rect.min.x;
                         let segs = [
                             (prefix.as_str(), FontId::proportional(12.5), p.weak),
-                            (host, FontId::monospace(12.5), p.accent_text),
+                            (subject.as_str(), FontId::monospace(12.5), p.accent_text),
                             (mid.as_str(), FontId::proportional(12.5), p.weak),
                             (browser_name, anvil_ui::semibold(12.5), p.accent_text),
                         ];

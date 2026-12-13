@@ -10,6 +10,7 @@
 use crate::browsers::{
     Browser, exe_stem, expanded_command_exe, normalize_exe, normalized_command_exe,
 };
+use crate::file_link::FileRule;
 use crate::rules::Rule;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -274,10 +275,27 @@ pub struct Settings {
     /// пишется (прежний формат у нетронутых настроек не меняется).
     #[serde(default, skip_serializing_if = "journal_is_off")]
     pub journal_enabled: bool,
+    /// Распознавать локальные файлы `.html`/`.htm` и адреса `file://` как
+    /// отдельный вход окна выбора (см. `file_link.rs`): по умолчанию
+    /// выключено, старый файл без поля читается выключенным и в файл
+    /// значение не пишется. Регистрацию обработчиком файлов программа не
+    /// делает ни при каком значении — вызов только аргументом команды
+    /// (или пересылкой уже работающему экземпляру по IPC).
+    #[serde(default, skip_serializing_if = "flag_is_false")]
+    pub local_files: bool,
+    /// Правила «папка → браузер» для локальных файлов (папка действует и на
+    /// подпапки, см. `file_link::file_rule_match`); отсутствуют в старом
+    /// файле — пустой список, в файл пустой список не пишется.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_rules: Vec<FileRule>,
 }
 
 fn journal_is_off(enabled: &bool) -> bool {
     !*enabled
+}
+
+fn flag_is_false(flag: &bool) -> bool {
+    !*flag
 }
 fn default_ask_on_rule_tie() -> bool {
     true
@@ -323,6 +341,8 @@ impl Default for Settings {
             clipboard_hotkey: None,
             ask_on_rule_tie: true,
             journal_enabled: false,
+            local_files: false,
+            file_rules: Vec::new(),
         }
     }
 }
@@ -647,6 +667,40 @@ pub fn upsert_rule(
             app_window: false,
             rewrite: None,
             protocol: None,
+        },
+    );
+}
+
+/// Запомнить выбор для папки локального файла: правило с той же
+/// нормализованной папкой и тем же профилем заменяется (цель и включённость)
+/// и двигается в начало списка — зеркало [`upsert_rule`] для доменов.
+/// Ненормализуемая папка (сетевая, относительная, с масками) — тихий отказ:
+/// запоминание вызывается только для уже признанного файла, так что отказ
+/// здесь означал бы битую папку в самом вызове, а не ввод пользователя.
+pub fn upsert_file_rule(
+    settings: &mut Settings,
+    folder: &str,
+    target_exe: &str,
+    profile: Option<crate::rules::ProfileRef>,
+) {
+    let Some(folder) = crate::file_link::normalize_folder(folder) else {
+        return;
+    };
+    let target = normalize_exe(target_exe);
+    settings.file_rules.retain(|r| {
+        // Идентичность папки на Windows не различает регистр и вид слэшей —
+        // та же нормализация, что у совпадения правил.
+        !(crate::file_link::normalize_folder(&r.folder)
+            .is_some_and(|existing| existing.eq_ignore_ascii_case(&folder))
+            && r.profile == profile)
+    });
+    settings.file_rules.insert(
+        0,
+        FileRule {
+            folder,
+            target,
+            enabled: true,
+            profile,
         },
     );
 }
@@ -2173,5 +2227,69 @@ mod tests {
         record_picker_last_position_to(&path, [300, -40]).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_files_default_off_omitted_and_roundtrip() {
+        // Старый settings.json без новых полей: файлы выключены, правил нет.
+        let loaded: Settings =
+            serde_json::from_str(r#"{"theme":"system","language":"ru"}"#).expect("old json");
+        assert!(!loaded.local_files);
+        assert!(loaded.file_rules.is_empty());
+        // Значения по умолчанию в файл не пишутся (прежние файлы не меняются).
+        let text = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(!text.contains("local_files"), "{text}");
+        assert!(!text.contains("file_rules"), "{text}");
+        // Включённое распознавание и правило папки переживают сохранение.
+        let dir = data_test_dir("local-files");
+        let path = dir.join("settings.json");
+        let settings = Settings {
+            local_files: true,
+            file_rules: vec![crate::file_link::FileRule {
+                folder: r"C:\docs".to_string(),
+                target: normalize_exe(r"C:\X\chrome.exe"),
+                enabled: false,
+                profile: Some(crate::rules::ProfileRef {
+                    profile: "Profile 1".to_string(),
+                    container: None,
+                }),
+            }],
+            ..Settings::default()
+        };
+        settings.save_to(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"local_files\": true"), "{text}");
+        assert!(text.contains("\"file_rules\""), "{text}");
+        assert_eq!(Settings::load_from(&path), settings);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upsert_file_rule_replaces_same_folder_and_profile() {
+        let mut settings = Settings::default();
+        upsert_file_rule(&mut settings, r"C:\docs", r"C:\X\a.exe", None);
+        assert_eq!(settings.file_rules.len(), 1);
+        assert_eq!(settings.file_rules[0].folder, r"C:\docs");
+        assert_eq!(settings.file_rules[0].target, normalize_exe(r"C:\X\a.exe"));
+        // Та же папка и профиль — замена цели, а не вторая запись; новую
+        // запись upsert ставит первой (как доменные правила).
+        upsert_file_rule(&mut settings, "C:/DOCS/", r"C:\X\b.exe", None);
+        assert_eq!(settings.file_rules.len(), 1);
+        assert_eq!(settings.file_rules[0].target, normalize_exe(r"C:\X\b.exe"));
+        // Другой профиль — другая идентичность, обе записи живут.
+        upsert_file_rule(
+            &mut settings,
+            r"C:\docs",
+            r"C:\X\c.exe",
+            Some(crate::rules::ProfileRef {
+                profile: "Profile 2".to_string(),
+                container: None,
+            }),
+        );
+        assert_eq!(settings.file_rules.len(), 2);
+        assert!(settings.file_rules[0].enabled);
+        // Сетевая папка запоминанием не пишется вовсе.
+        upsert_file_rule(&mut settings, r"\\server\share", r"C:\X\d.exe", None);
+        assert_eq!(settings.file_rules.len(), 2);
     }
 }

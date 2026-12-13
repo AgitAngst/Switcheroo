@@ -103,7 +103,8 @@ pub fn encode_frame(url: &str) -> Option<Vec<u8>> {
 }
 
 /// Упаковать сообщение в кадр v2 (JSON внутри); `None`, если длиннее лимита
-/// или адрес не http/https с хостом. Источник нормализуется при упаковке.
+/// или адрес не http/https с хостом и не абсолютный локальный файл
+/// (см. [`valid_url`]). Источник нормализуется при упаковке.
 #[cfg(any(windows, test))]
 pub fn encode_message(message: &Incoming) -> Option<Vec<u8>> {
     if !valid_url(&message.url) {
@@ -187,9 +188,16 @@ pub fn decode_message(bytes: &[u8]) -> Result<Incoming, FrameError> {
     Ok(Incoming::new(payload.to_string()))
 }
 
+/// Годность адреса кадра: строгий http/https вход программы либо
+/// синтаксически годный абсолютный локальный файл (`file://…` или голый
+/// путь диска `.html`/`.htm`, см. `file_link`). Относительный голый путь
+/// кадр не везёт (у получателя чужой текущий каталог): отправитель
+/// разрешает его от своего каталога до маршрута. Кадр сам настройку
+/// «локальные файлы» не решает — получатель гейтит принятое сообщение по
+/// своим настройкам перед заменой показа.
 #[cfg(any(windows, test))]
 pub fn valid_url(url: &str) -> bool {
-    crate::rules::valid_http_url(url)
+    crate::rules::valid_http_url(url) || crate::file_link::parse_file_input(url, None).is_some()
 }
 
 static CHANNEL: OnceLock<(
@@ -539,6 +547,31 @@ mod tests {
         plain.push(0);
         plain.extend_from_slice(url.as_bytes());
         assert_eq!(decode_message(&plain).unwrap(), Incoming::new(url));
+    }
+
+    #[test]
+    fn file_frame_roundtrip_and_network_or_relative_rejected() {
+        // Абсолютный файл едет кадром v2 как http-адрес; маршрутное решение
+        // (настройка) — за получателем, кадр лишь не теряет форму.
+        let message = Incoming {
+            url: "file:///C:/docs/a.html".to_string(),
+            source_exe: None,
+            force_picker: true,
+        };
+        let frame = encode_message(&message).unwrap();
+        assert_eq!(decode_message(&frame).unwrap(), message);
+        let bare = encode_frame(r"C:\docs\a.html").unwrap();
+        assert_eq!(decode_frame(&bare).unwrap(), r"C:\docs\a.html");
+        // Сетевой путь в кадре негоден в обе стороны.
+        assert!(encode_message(&Incoming::new("file://server/share/a.html")).is_none());
+        assert!(encode_message(&Incoming::new(r"\\server\share\a.html")).is_none());
+        let net = framed(br#"{"v":2,"url":"file://server/share/a.html"}"#).unwrap();
+        assert_eq!(decode_message(&net), Err(FrameError::InvalidUrl));
+        // Относительный голый путь кадр не везёт.
+        assert!(encode_message(&Incoming::new("page.html")).is_none());
+        assert!(encode_message(&Incoming::new(r"docs\a.html")).is_none());
+        assert!(valid_url("file:///C:/docs/a.htm"));
+        assert!(!valid_url("file:///C:/docs/a.txt"));
     }
 
     #[test]
