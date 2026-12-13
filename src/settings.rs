@@ -936,18 +936,26 @@ pub struct SettingsApp {
     journal_bytes: u64,
     /// Итог последней очистки журнала строкой в группе «Журнал открытий».
     journal_result: Option<Result<String, String>>,
+    /// Окно нативного запуска (только Windows/d3d): прямые вызовы
+    /// `set_inner_size`/`set_limits` вместо команд viewport, которые на
+    /// d3d-пути бэкенд игнорирует.
+    #[cfg(windows)]
+    window: Option<crate::d3d::Window>,
+    /// Сохранение на выходе уже выполнено: eframe `on_exit` или `Drop`
+    /// на Windows-пути — ровно один раз, какое бы из них ни сработало.
+    exited: bool,
 }
 
 impl SettingsApp {
     fn new(
-        cc: &eframe::CreationContext<'_>,
+        ctx: &egui::Context,
         config: Settings,
         outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::Incoming>>>,
     ) -> SettingsApp {
         let lang = config.language.to_kit();
         let last_height = config.settings_window_height();
-        crate::accent::install_with_appearance(&cc.egui_ctx, config.theme, config.font_scale_pct());
-        anvil_ui::lang::set_language(&cc.egui_ctx, lang);
+        crate::accent::install_with_appearance(ctx, config.theme, config.font_scale_pct());
+        anvil_ui::lang::set_language(ctx, lang);
         let rows = Self::build_rows(crate::registry::discover(), &config);
         let discovered: std::collections::HashMap<String, crate::profiles::Discovered> = rows
             .iter()
@@ -1003,10 +1011,7 @@ impl SettingsApp {
             program_icon: None,
             discovered,
             expanded_browsers: std::collections::HashSet::new(),
-            updater: anvil_update::Updater::new(
-                crate::updates::updater_config(),
-                cc.egui_ctx.clone(),
-            ),
+            updater: anvil_update::Updater::new(crate::updates::updater_config(), ctx.clone()),
             check_started,
             check_logged: false,
             pending_zoom_height: None,
@@ -1022,15 +1027,18 @@ impl SettingsApp {
             journal_loaded: false,
             journal_bytes: 0,
             journal_result: None,
+            #[cfg(windows)]
+            window: None,
+            exited: false,
         }
     }
 
     /// Окно для снимков: выдуманные браузеры и правила, тема/язык — из очереди.
     /// Масштаб — `--scale` запуска (размер окна уже умножен в `from_args`).
-    fn shots(cc: &eframe::CreationContext<'_>, shots: Shots) -> SettingsApp {
-        crate::accent::install(&cc.egui_ctx, ThemeChoice::Dark);
-        cc.egui_ctx.set_zoom_factor(shots.scale);
-        anvil_ui::motion::set_reduced(&cc.egui_ctx, true);
+    fn shots(ctx: &egui::Context, shots: Shots) -> SettingsApp {
+        crate::accent::install(ctx, ThemeChoice::Dark);
+        ctx.set_zoom_factor(shots.scale);
+        anvil_ui::motion::set_reduced(ctx, true);
         let mut config = demo_config();
         config.language = LangCfg::Ru;
         // Демо группы «Журнал открытий»: переключатель включён, записи —
@@ -1120,6 +1128,9 @@ impl SettingsApp {
             journal_loaded: true,
             journal_bytes: if journal_empty_shot { 0 } else { 1280 },
             journal_result: None,
+            #[cfg(windows)]
+            window: None,
+            exited: false,
         }
     }
 
@@ -7045,8 +7056,10 @@ impl SettingsApp {
     }
 }
 
-impl eframe::App for SettingsApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl SettingsApp {
+    /// Общая логика кадра для обоих запусков: eframe зовёт её из
+    /// `App::logic`, d3d-окно — в начале `Content::ui` того же кадра.
+    fn logic(&mut self, ctx: &egui::Context) {
         if self.shots.is_some() {
             let _ = self.run_shot_step(ctx);
         } else {
@@ -7059,17 +7072,33 @@ impl eframe::App for SettingsApp {
             if let Some(height) = self.pending_zoom_height {
                 let target = crate::accent::zoom_factor(self.config.font_scale_pct());
                 if (ctx.zoom_factor() - target).abs() < 0.001 {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(
-                        WIDTH,
-                        crate::config::WINDOW_MIN_HEIGHT,
-                    )));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(Vec2::new(
-                        WIDTH,
-                        crate::config::WINDOW_MAX_HEIGHT,
-                    )));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
-                        WIDTH, height,
-                    )));
+                    // Windows/d3d: команды viewport там игнорируются, окно
+                    // ставится прямыми вызовами сохранённого `Window`;
+                    // non-Windows — прежние команды eframe.
+                    #[cfg(windows)]
+                    if let Some(window) = &self.window {
+                        let ppp = ctx.pixels_per_point();
+                        window.set_limits(
+                            Vec2::new(WIDTH, crate::config::WINDOW_MIN_HEIGHT),
+                            Vec2::new(WIDTH, crate::config::WINDOW_MAX_HEIGHT),
+                            ppp,
+                        );
+                        window.set_inner_size(Vec2::new(WIDTH, height), ppp);
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(
+                            WIDTH,
+                            crate::config::WINDOW_MIN_HEIGHT,
+                        )));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(Vec2::new(
+                            WIDTH,
+                            crate::config::WINDOW_MAX_HEIGHT,
+                        )));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+                            WIDTH, height,
+                        )));
+                    }
                     self.pending_zoom_height = None;
                     self.awaiting_zoom_height = Some(height);
                 }
@@ -7106,7 +7135,8 @@ impl eframe::App for SettingsApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Общий кадр окна для обоих запусков (тело прежнего `App::ui`).
+    fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if let Some(rect) = ctx.input(|i| i.viewport().inner_rect)
             && rect.height() > 0.0
@@ -7206,15 +7236,68 @@ impl eframe::App for SettingsApp {
         }
     }
 
-    fn on_exit(&mut self) {
+    /// Сохранение на выходе: высота окна в настройки и запись файла.
+    /// На non-Windows зовётся из eframe `on_exit`, на Windows — из `Drop`
+    /// (у d3d-содержимого отдельного хука выхода нет); флаг `exited`
+    /// держит работу ровно один раз при любом пути.
+    fn exit(&mut self) {
+        if self.exited {
+            return;
+        }
+        self.exited = true;
         if self.persist {
             self.config.set_window_height(self.last_height);
             SettingsApp::save(self);
         }
     }
+}
+
+impl eframe::App for SettingsApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.logic(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.ui(ui);
+    }
+
+    fn on_exit(&mut self) {
+        self.exit();
+    }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         anvil_ui::chrome::clear_color(visuals, crate::accent::MAGENTA)
+    }
+}
+
+/// Windows-запуск на Direct3D (`anvil_d3d` через `crate::d3d`): логика идёт
+/// перед кадром, как `App::logic` у eframe; закрытие/снимок — по-прежнему
+/// командами egui (`Close`/`Screenshot`), остальное — прямой `Window`.
+#[cfg(windows)]
+impl anvil_d3d::Content for SettingsApp {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.logic(&ctx);
+        self.ui(ui);
+    }
+
+    fn clear(&self, ctx: &egui::Context) -> egui::Color32 {
+        let c = anvil_ui::chrome::clear_color(&ctx.global_style().visuals, crate::accent::MAGENTA);
+        egui::Color32::from_rgba_unmultiplied(
+            (c[0] * 255.0).round() as u8,
+            (c[1] * 255.0).round() as u8,
+            (c[2] * 255.0).round() as u8,
+            (c[3] * 255.0).round() as u8,
+        )
+    }
+}
+
+/// Windows-путь сохранения на выходе: d3d-цикл уничтожает содержимое при
+/// закрытии окна, `Drop` зовёт общий `exit` ровно один раз (флаг внутри).
+#[cfg(windows)]
+impl Drop for SettingsApp {
+    fn drop(&mut self) {
+        self.exit();
     }
 }
 
@@ -7235,71 +7318,146 @@ pub fn run_settings(config: Settings) -> Result<Option<crate::ipc::Incoming>, Ex
     // `accent::builder_size`); высота хранится в настройках в базовых
     // точках и после зума занимает те же точки (дефект D-A аудита).
     let zoom = crate::accent::zoom_factor(config.font_scale_pct());
-    let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Switcheroo")
-            .with_inner_size(crate::accent::builder_size([WIDTH, initial_h], zoom))
-            .with_min_inner_size(crate::accent::builder_size(
-                [WIDTH, crate::config::WINDOW_MIN_HEIGHT],
-                zoom,
-            ))
-            .with_max_inner_size(crate::accent::builder_size(
-                [WIDTH, crate::config::WINDOW_MAX_HEIGHT],
-                zoom,
-            ))
-            .with_resizable(true),
-        centered: true,
-        persist_window: false,
-        ..Default::default()
-    };
-    if let Some(icon) = crate::picker::window_icon_data() {
-        options.viewport = options.viewport.with_icon(icon);
-    }
-    match eframe::run_native(
-        "Switcheroo",
-        options,
-        Box::new(move |cc| Ok(Box::new(SettingsApp::new(cc, config, outcome_for_app)))),
-    ) {
-        Ok(()) => Ok(outcome.lock().unwrap().take()),
-        Err(err) => {
-            eprintln!("switcheroo: {err}");
-            Err(ExitCode::from(1))
+    // Windows: Direct3D-окно; размеры и границы — те же значения, что шли
+    // в исходный `ViewportBuilder` (базовые точки × зум на старте).
+    #[cfg(windows)]
+    let result = {
+        let size = crate::accent::builder_size([WIDTH, initial_h], zoom);
+        let min = crate::accent::builder_size([WIDTH, crate::config::WINDOW_MIN_HEIGHT], zoom);
+        let max = crate::accent::builder_size([WIDTH, crate::config::WINDOW_MAX_HEIGHT], zoom);
+        let options = crate::d3d::Options {
+            title: "Switcheroo".to_string(),
+            size: Vec2::new(size[0], size[1]),
+            min: Some(Vec2::new(min[0], min[1])),
+            max: Some(Vec2::new(max[0], max[1])),
+            position: None,
+            centered: true,
+            resizable: true,
+            screenshot: false,
+            icon: crate::picker::window_icon_data(),
+        };
+        match crate::d3d::run(options, move |ctx, window| {
+            let mut app = SettingsApp::new(ctx, config, outcome_for_app);
+            app.window = Some(window);
+            Box::new(app) as Box<dyn anvil_d3d::Content>
+        }) {
+            Ok(()) => Ok(outcome.lock().unwrap().take()),
+            Err(err) => {
+                eprintln!("switcheroo: {err}");
+                Err(ExitCode::from(1))
+            }
         }
-    }
+    };
+    #[cfg(not(windows))]
+    let result = {
+        let mut options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title("Switcheroo")
+                .with_inner_size(crate::accent::builder_size([WIDTH, initial_h], zoom))
+                .with_min_inner_size(crate::accent::builder_size(
+                    [WIDTH, crate::config::WINDOW_MIN_HEIGHT],
+                    zoom,
+                ))
+                .with_max_inner_size(crate::accent::builder_size(
+                    [WIDTH, crate::config::WINDOW_MAX_HEIGHT],
+                    zoom,
+                ))
+                .with_resizable(true),
+            centered: true,
+            persist_window: false,
+            ..Default::default()
+        };
+        if let Some(icon) = crate::picker::window_icon_data() {
+            options.viewport = options.viewport.with_icon(icon);
+        }
+        match eframe::run_native(
+            "Switcheroo",
+            options,
+            Box::new(move |cc| {
+                Ok(Box::new(SettingsApp::new(
+                    &cc.egui_ctx,
+                    config,
+                    outcome_for_app,
+                )))
+            }),
+        ) {
+            Ok(()) => Ok(outcome.lock().unwrap().take()),
+            Err(err) => {
+                eprintln!("switcheroo: {err}");
+                Err(ExitCode::from(1))
+            }
+        }
+    };
+    result
 }
 
 /// Запуск окна настроек для снимков `--screenshot --scene settings`.
 pub fn run_screenshots(shots: Shots) -> ExitCode {
-    let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Switcheroo screenshots")
-            .with_inner_size(shots.size)
-            .with_position([-4000.0, -4000.0])
-            .with_taskbar(false)
-            .with_resizable(false),
-        persist_window: false,
-        persistence_path: Some(shots.persist_path.clone()),
-        ..Default::default()
-    };
-    if let Some(icon) = crate::picker::window_icon_data() {
-        options.viewport = options.viewport.with_icon(icon);
-    }
     let failed = shots.failed.clone();
-    match eframe::run_native(
-        "Switcheroo screenshots",
-        options,
-        Box::new(move |cc| Ok(Box::new(SettingsApp::shots(cc, shots)))),
-    ) {
-        Ok(()) if failed.load(std::sync::atomic::Ordering::Relaxed) => {
-            eprintln!("switcheroo: a screenshot could not be written");
-            ExitCode::from(1)
+    // Windows: то же снимковое окно на Direct3D за экраном (`screenshot:
+    // true` — снимок кадра по команде egui, позиция логическая).
+    #[cfg(windows)]
+    let result = {
+        let options = crate::d3d::Options {
+            title: "Switcheroo screenshots".to_string(),
+            size: Vec2::new(shots.size[0], shots.size[1]),
+            min: None,
+            max: None,
+            position: Some(egui::Pos2::new(-4000.0, -4000.0)),
+            centered: false,
+            resizable: false,
+            screenshot: true,
+            icon: crate::picker::window_icon_data(),
+        };
+        match crate::d3d::run(options, move |ctx, window| {
+            let mut app = SettingsApp::shots(ctx, shots);
+            app.window = Some(window);
+            Box::new(app) as Box<dyn anvil_d3d::Content>
+        }) {
+            Ok(()) if failed.load(std::sync::atomic::Ordering::Relaxed) => {
+                eprintln!("switcheroo: a screenshot could not be written");
+                ExitCode::from(1)
+            }
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("switcheroo: {err}");
+                ExitCode::from(1)
+            }
         }
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("switcheroo: {err}");
-            ExitCode::from(1)
+    };
+    #[cfg(not(windows))]
+    let result = {
+        let mut options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title("Switcheroo screenshots")
+                .with_inner_size(shots.size)
+                .with_position([-4000.0, -4000.0])
+                .with_taskbar(false)
+                .with_resizable(false),
+            persist_window: false,
+            persistence_path: Some(shots.persist_path.clone()),
+            ..Default::default()
+        };
+        if let Some(icon) = crate::picker::window_icon_data() {
+            options.viewport = options.viewport.with_icon(icon);
         }
-    }
+        match eframe::run_native(
+            "Switcheroo screenshots",
+            options,
+            Box::new(move |cc| Ok(Box::new(SettingsApp::shots(&cc.egui_ctx, shots)))),
+        ) {
+            Ok(()) if failed.load(std::sync::atomic::Ordering::Relaxed) => {
+                eprintln!("switcheroo: a screenshot could not be written");
+                ExitCode::from(1)
+            }
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("switcheroo: {err}");
+                ExitCode::from(1)
+            }
+        }
+    };
+    result
 }
 
 #[cfg(test)]
