@@ -367,6 +367,106 @@ fn open_picker_step(
     picker_step(code, retry)
 }
 
+/// Вид отказа локального файла для сообщения пользователю: распознавание
+/// выключено, вход — существующая папка (не файл `.html`) либо файл
+/// отсутствует/не поддерживается (несуществующий, сетевой путь, битый адрес).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileRejectKind {
+    Disabled,
+    Folder,
+    Missing,
+}
+
+/// Понятный текст отказа локального файла на языке настроек (RU/EN): релизная
+/// сборка консоли не имеет, поэтому строка журнала пользователю не видна —
+/// этот же текст уходит в диалог (см. `notify_file_rejected`).
+fn file_reject_text(kind: FileRejectKind, lang: config::LangCfg, path: &str) -> String {
+    let shown = elide_path_for_message(path);
+    match (kind, lang) {
+        (
+            FileRejectKind::Disabled,
+            config::LangCfg::Ru,
+        ) => "Локальные файлы отключены.\n\nВключите настройку «Локальные файлы (.html/.htm и file://)» в окне настроек, чтобы открывать локальные файлы .html/.htm и адреса file:// в окне выбора."
+            .to_string(),
+        (FileRejectKind::Disabled, config::LangCfg::En) => {
+            "Local files are disabled.\n\nTurn on the “Local files (.html/.htm and file://)” setting in Settings to open local .html/.htm files and file:// addresses in the picker."
+                .to_string()
+        }
+        (FileRejectKind::Folder, config::LangCfg::Ru) => format!(
+            "Это папка, а не файл .html.\n\nНужен существующий локальный файл с расширением .html или .htm:\n{shown}"
+        ),
+        (FileRejectKind::Folder, config::LangCfg::En) => format!(
+            "This is a folder, not an .html file.\n\nAn existing local file with the .html or .htm extension is required:\n{shown}"
+        ),
+        (FileRejectKind::Missing, config::LangCfg::Ru) => format!(
+            "Файл не найден или не поддерживается.\n\nНужен существующий локальный файл .html или .htm (сетевые UNC-пути не принимаются):\n{shown}"
+        ),
+        (FileRejectKind::Missing, config::LangCfg::En) => format!(
+            "The file was not found or is not supported.\n\nAn existing local .html or .htm file is required (network UNC paths are rejected):\n{shown}"
+        ),
+    }
+}
+
+/// Длинный путь в тексте отказа режется серединой (края и так видны в
+/// журнале целиком): диалог не распухает от одного аргумента входа.
+fn elide_path_for_message(path: &str) -> String {
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= 160 {
+        path.to_string()
+    } else {
+        format!(
+            "{}…{}",
+            chars[..78].iter().collect::<String>(),
+            chars[chars.len() - 78..].iter().collect::<String>()
+        )
+    }
+}
+
+/// Отказ локального файла: строка в журнал (по-английски, как вся консоль)
+/// и диалог с тем же смыслом на языке настроек — в релизной сборке без
+/// консоли молчанием это не является. Живые окна выбора сюда не доходят:
+/// принятое по IPC сообщение отклоняется только журналом (см. picker).
+fn notify_file_rejected(kind: FileRejectKind, lang: config::LangCfg, path: &str) {
+    match kind {
+        FileRejectKind::Disabled => {
+            eprintln!("switcheroo: local-file links are disabled in settings")
+        }
+        FileRejectKind::Folder => {
+            eprintln!("switcheroo: a folder is not a local .html file: {path}")
+        }
+        FileRejectKind::Missing => {
+            eprintln!("switcheroo: local file is missing or not allowed: {path}")
+        }
+    }
+    show_message_box(&file_reject_text(kind, lang, path));
+}
+
+/// Нативный диалог отклонения (Windows): текст уже локализован вызывающим.
+/// Вне Windows/dialog недоступен — та же строка уходит в журнал.
+fn show_message_box(text: &str) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+        };
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        let body = wide(text);
+        let title = wide("Switcheroo");
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                body.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("switcheroo: {text}");
+    }
+}
+
 /// Ссылка целиком: singleton захватывается один раз на входе (второй
 /// GUI-запуск уходит в IPC уже существующему экземпляру, как раньше), дальше
 /// — цикл `drive_routes`: один проход маршрута (`route_once`), а из пустого
@@ -383,14 +483,16 @@ fn run_url(mut message: ipc::Incoming) -> ExitCode {
     let cwd = std::env::current_dir().ok();
     match crate::file_link::gate(&message.url, gate_config.local_files, cwd.as_deref()) {
         crate::file_link::FileGate::Disabled => {
-            eprintln!("switcheroo: local-file links are disabled in settings");
+            notify_file_rejected(FileRejectKind::Disabled, gate_config.language, &message.url);
             return ExitCode::from(1);
         }
         crate::file_link::FileGate::Rejected => {
-            eprintln!(
-                "switcheroo: local file is missing or not allowed: {}",
-                message.url
-            );
+            let kind = if crate::file_link::existing_directory_input(&message.url, cwd.as_deref()) {
+                FileRejectKind::Folder
+            } else {
+                FileRejectKind::Missing
+            };
+            notify_file_rejected(kind, gate_config.language, &message.url);
             return ExitCode::from(1);
         }
         crate::file_link::FileGate::NotFile => {}
@@ -463,11 +565,16 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
     let cwd = std::env::current_dir().ok();
     match crate::file_link::gate(&url, config.local_files, cwd.as_deref()) {
         crate::file_link::FileGate::Disabled => {
-            eprintln!("switcheroo: local-file links are disabled in settings");
+            notify_file_rejected(FileRejectKind::Disabled, config.language, &url);
             return RouteStep::Done(ExitCode::from(1));
         }
         crate::file_link::FileGate::Rejected => {
-            eprintln!("switcheroo: local file is missing or not allowed: {url}");
+            let kind = if crate::file_link::existing_directory_input(&url, cwd.as_deref()) {
+                FileRejectKind::Folder
+            } else {
+                FileRejectKind::Missing
+            };
+            notify_file_rejected(kind, config.language, &url);
             return RouteStep::Done(ExitCode::from(1));
         }
         crate::file_link::FileGate::NotFile | crate::file_link::FileGate::Ready(_) => {}
@@ -1177,6 +1284,37 @@ mod tests {
         assert_eq!(code, ExitCode::SUCCESS);
         assert_eq!(routes.get(), 51);
         assert_eq!(settings_calls.get(), 50);
+    }
+
+    #[test]
+    fn file_reject_texts_are_localized_and_say_what_to_do() {
+        use super::{FileRejectKind, elide_path_for_message, file_reject_text};
+        use crate::config::LangCfg;
+        // Выключенная настройка: оба языка называют настройку по имени.
+        let ru = file_reject_text(FileRejectKind::Disabled, LangCfg::Ru, "file:///C:/a.html");
+        assert!(ru.contains("Локальные файлы отключены"), "{ru}");
+        assert!(ru.contains("«Локальные файлы"), "{ru}");
+        let en = file_reject_text(FileRejectKind::Disabled, LangCfg::En, "file:///C:/a.html");
+        assert!(en.contains("Local files are disabled"), "{en}");
+        assert!(en.contains("Local files (.html/.htm and file://)"), "{en}");
+        // Папка без .html: прямо сказано «папка» и какой путь нужен.
+        let ru = file_reject_text(FileRejectKind::Folder, LangCfg::Ru, r"C:\docs");
+        assert!(ru.contains("Это папка, а не файл .html"), "{ru}");
+        assert!(ru.contains(r"C:\docs"), "{ru}");
+        let en = file_reject_text(FileRejectKind::Folder, LangCfg::En, r"C:\docs");
+        assert!(en.contains("This is a folder, not an .html file"), "{en}");
+        // Несуществующий/сетевой путь: назван UNC-контекст, не молчание.
+        let ru = file_reject_text(FileRejectKind::Missing, LangCfg::Ru, "file://srv/a.html");
+        assert!(ru.contains("Файл не найден"), "{ru}");
+        assert!(ru.contains("UNC"), "{ru}");
+        let en = file_reject_text(FileRejectKind::Missing, LangCfg::En, "file://srv/a.html");
+        assert!(en.contains("not found"), "{en}");
+        assert!(en.contains("UNC"), "{en}");
+        // Длинный путь в диалоге не распухает: середина заменена многоточием.
+        let long = format!("C:\\{}\\a.html", "segment".repeat(40));
+        let shown = elide_path_for_message(&long);
+        assert!(shown.chars().count() < long.chars().count(), "{shown}");
+        assert!(shown.contains('…'), "{shown}");
     }
 
     #[test]

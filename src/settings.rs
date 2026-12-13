@@ -5924,6 +5924,26 @@ fn demo_config() -> Settings {
                 app_window: false,
             },
         ],
+        // Демо локальных файлов: переключатель включён, два выдуманных правила папок
+        // (включённое с профилем и выключенное) — группа видна на снимках вкладки правил.
+        local_files: true,
+        file_rules: vec![
+            crate::file_link::FileRule {
+                folder: r"C:\Example\Docs".to_string(),
+                target: norm(0),
+                enabled: true,
+                profile: Some(crate::rules::ProfileRef {
+                    profile: "Default".to_string(),
+                    container: None,
+                }),
+            },
+            crate::file_link::FileRule {
+                folder: r"C:\Example\Archive\2026".to_string(),
+                target: norm(2),
+                enabled: false,
+                profile: None,
+            },
+        ],
         profiles: vec![crate::config::BrowserProfiles {
             browser: norm(0),
             default: Some("Default".to_string()),

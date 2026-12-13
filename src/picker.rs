@@ -354,6 +354,21 @@ pub(crate) fn remember_visible(url: &str, rows: usize) -> bool {
         >= 2
 }
 
+/// Папка в превью правила не шире карточки: длинные пути режутся серединой
+/// (полная папка — в шапке и в правиле как сохранено). Потолок — по символам.
+fn elide_preview_folder(folder: &str) -> String {
+    let chars: Vec<char> = folder.chars().collect();
+    if chars.len() <= 30 {
+        folder.to_string()
+    } else {
+        format!(
+            "{}…{}",
+            chars[..15].iter().collect::<String>(),
+            chars[chars.len() - 14..].iter().collect::<String>()
+        )
+    }
+}
+
 /// Текст строки индикатора очистки: в очищенном виде — что удалено, в
 /// исходном — что показана исходная ссылка.
 fn cleaned_indicator_text(lang: Lang, removed: &[String], use_original: bool) -> String {
@@ -1082,6 +1097,9 @@ pub(crate) enum Scene {
     /// Ничья правил разных целей: список отфильтрован до соперничающих
     /// вариантов, строка объяснения с действием «Показать все».
     Tie,
+    /// Локальный файл: имя файла и папка в шапке, карточка запоминания
+    /// папки, без карандаша правки и индикаторов очистки/обёртки.
+    LocalFile,
 }
 
 impl Scene {
@@ -1103,6 +1121,7 @@ impl Scene {
             "cleaned" => Scene::Cleaned,
             "wrapped" => Scene::Wrapped,
             "tie" => Scene::Tie,
+            "local-file" => Scene::LocalFile,
             _ => Scene::List,
         }
     }
@@ -1126,6 +1145,7 @@ impl Scene {
             Scene::Cleaned => "cleaned",
             Scene::Wrapped => "wrapped",
             Scene::Tie => "tie",
+            Scene::LocalFile => "local-file",
         }
     }
 }
@@ -1212,7 +1232,7 @@ impl Shots {
 
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
-    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie] [--tab browsers|rules|program] [--scroll-bottom] [--scroll-frac 0..1] [--min-height]
+    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie|local-file] [--tab browsers|rules|program] [--scroll-bottom] [--scroll-frac 0..1] [--min-height]
     /// [--dialog editor|rule|about] [--remember] [--favicon] [--test-details] [--scale 1.0|1.25|1.5]
     /// [--density large|compact]`.
     /// [--density large|compact]`.
@@ -1322,7 +1342,7 @@ impl Shots {
                 choices_height(&[], true, remember_shot, true, density),
             ],
             // Демо-ссылка снимков — example.com: строка запоминания видима, Example развёрнут.
-            Scene::List | Scene::Help | Scene::Wrapped => [width, shots_list_h],
+            Scene::List | Scene::Help | Scene::Wrapped | Scene::LocalFile => [width, shots_list_h],
             Scene::HelpSmall => [width, 240.0],
             // Минимальная высота окна выбора (180, как в `run_picker`).
             Scene::HelpMin => [width, 180.0],
@@ -1369,9 +1389,9 @@ impl Shots {
             // секция «Данные» уезжает под сгиб прокрутки и в снимок не попадает.
             Scene::Settings => [
                 WIDTH,
-                if tab == 2 && args.iter().skip(1).any(|a| a == "--min-height") {
-                    // Снимок программной вкладки на минимальной высоте окна:
-                    // группа целиком видна только частями по прокрутке.
+                if (tab == 1 || tab == 2) && args.iter().skip(1).any(|a| a == "--min-height") {
+                    // Снимок вкладки на минимальной высоте окна: группа целиком
+                    // видна только частями по прокрутке (`--scroll-frac`).
                     crate::config::WINDOW_MIN_HEIGHT
                 } else if tab == 2 || test_details_shot {
                     // Программная вкладка и подробности проверки — высотой
@@ -2580,7 +2600,6 @@ impl PickerApp {
         let help_scroll_focus = matches!(shots.scene(), Scene::HelpSmall | Scene::HelpMin);
         let demo_url = "https://example.com/some/long/path?query=1";
         let demo_list = demo_browsers();
-        let remember_visible_flag = remember_visible(demo_url, demo_list.len());
         let discovered = demo_discovered();
         let mut config = demo_picker_config();
         config.picker_density = shots.density;
@@ -2617,21 +2636,35 @@ impl PickerApp {
         }
         // Сцена `cleaned`: выдуманный очищенный адрес с оригиналом и именами —
         // строка индикатора под шапкой как в живом окне после очистки.
-        let (shot_url, shot_original, shot_removed) = if shots.scene() == Scene::Cleaned {
+        let (shot_url, shot_original, shot_removed, shot_file) = if shots.scene() == Scene::Cleaned
+        {
             (
-                "https://example.com/some/long/path?id=42#section".to_string(),
-                Some(
-                    "https://example.com/some/long/path?utm_source=demo&fbclid=demo123&id=42#section"
-                        .to_string(),
-                ),
-                vec!["utm_source".to_string(), "fbclid".to_string()],
+                    "https://example.com/some/long/path?id=42#section".to_string(),
+                    Some(
+                        "https://example.com/some/long/path?utm_source=demo&fbclid=demo123&id=42#section"
+                            .to_string(),
+                    ),
+                    vec!["utm_source".to_string(), "fbclid".to_string()],
+                    None,
+                )
+        } else if shots.scene() == Scene::LocalFile {
+            // Демо локального файла: выдуманный путь, файл на диске снимку не нужен —
+            // разбор только синтаксический, показ тот же, что у признанного гейтом входа.
+            let link = crate::file_link::parse_file_input(
+                "file:///C:/Example%20Docs/reports/page.html",
+                None,
             )
+            .expect("demo local file parses");
+            let url = link.launch_url.clone();
+            config.local_files = true;
+            (url, None, Vec::new(), Some(link))
         } else {
-            (demo_url.to_string(), None, Vec::new())
+            (demo_url.to_string(), None, Vec::new(), None)
         };
+        let remember_visible_flag = remember_visible(&shot_url, demo_list.len());
         PickerApp {
             config,
-            file_link: None,
+            file_link: shot_file,
             remember: shots.remember,
             remember_visible_flag,
             expanded_browsers: demo_expanded_browsers(),
@@ -3075,6 +3108,7 @@ impl PickerApp {
                 | Scene::UrlEdit
                 | Scene::Wrapped
                 | Scene::Tie
+                | Scene::LocalFile
                 | Scene::Help
                 | Scene::HelpSmall
                 | Scene::HelpMin => {
@@ -3182,6 +3216,21 @@ impl PickerApp {
                 self.wrapper_url = None;
                 self.wrapped_outlook = false;
                 self.open_wrapper = false;
+            }
+            if item.scene == Scene::LocalFile {
+                // Демо локального файла: поля показа — напрямую (как Wrapped выше);
+                // файл на диске снимку не нужен, разбор только синтаксический.
+                self.config.local_files = true;
+                let link = crate::file_link::parse_file_input(
+                    "file:///C:/Example%20Docs/reports/page.html",
+                    None,
+                )
+                .expect("demo local file parses");
+                self.url = link.launch_url.clone();
+                self.file_link = Some(link);
+                self.original_url = None;
+                self.removed_params.clear();
+                self.url_edit_text = self.url.clone();
             }
             if item.scene == Scene::SaveError {
                 // Выдуманный показ: браузер открыт, запоминание отмечено,
@@ -5829,9 +5878,10 @@ impl eframe::App for PickerApp {
                         egui::Stroke::new(1.0, p.border),
                     );
                     ui.add_space(8.0);
-                    // Субъект превью: папка файла у локального файла, хост у ссылки.
+                    // Субъект превью: папка файла у локального файла (длинная — серединой,
+                    // карточка уже окна), хост у ссылки.
                     let preview_subject = match &self.file_link {
-                        Some(file) => file.folder.clone(),
+                        Some(file) => elide_preview_folder(&file.folder),
                         None => crate::rules::host_of(&self.url),
                     };
                     let preview = if self.remember {
@@ -9298,6 +9348,88 @@ mod tests {
         let (host, path) = crate::switcheroo_ui::split_host_path("file:///C:/docs/a.html");
         assert_eq!(host, "a.html");
         assert_eq!(path, r"C:\docs");
+    }
+
+    #[test]
+    fn preview_subject_elides_to_budget_by_measure() {
+        // Замер — условные 10px на символ: строка целиком шире бюджета —
+        // середина заменена многоточием под бюджет; влезающая не тронута.
+        let measure = |s: &str| s.chars().count() as f32 * 10.0;
+        assert_eq!(
+            crate::switcheroo_ui::elide_middle_to_budget("short", 100.0, measure),
+            "short"
+        );
+        let shown = crate::switcheroo_ui::elide_middle_to_budget(
+            "C:\\Example Docs\\reports",
+            150.0,
+            measure,
+        );
+        assert!(shown.contains('…'), "{shown}");
+        assert!(measure(&shown) <= 150.0, "{shown}");
+        assert!(shown.starts_with("C:"), "{shown}");
+        assert!(shown.ends_with("reports"), "{shown}");
+    }
+
+    #[test]
+    fn preview_folder_elides_middle_of_long_paths() {
+        assert_eq!(elide_preview_folder(r"C:\docs"), r"C:\docs");
+        let long = r"C:\Example Docs\reports\page.html";
+        let shown = elide_preview_folder(long);
+        assert!(shown.contains('…'), "{shown}");
+        assert!(shown.chars().count() <= 30, "{shown}");
+        assert!(shown.starts_with(r"C:\Example Docs"), "{shown}");
+        assert!(shown.ends_with("page.html"), "{shown}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_with_http_text_inside_prepares_as_file_not_link() {
+        // Судья W3-15 п.4: содержимое файла программой не читается — файл,
+        // внутри которого лежит http-адрес, готовится как файл (file://),
+        // а не как ссылка; обёртка и очистка к нему не применены.
+        let dir = std::env::temp_dir().join(format!(
+            "switcheroo-picker-filecontent-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("inside.html");
+        std::fs::write(&file, "https://example.com/not-a-link?utm_source=x").unwrap();
+        let mut config = demo_picker_config();
+        config.local_files = true;
+        config.unwrap_known_links = true;
+        config.clean_tracking = true;
+        let raw = file.to_string_lossy().replace('\\', "/");
+        let prepared = PreparedUrl::prepare(&raw, &config, None, false);
+        let link = prepared.file.expect("файл признан файлом, не ссылкой");
+        assert!(
+            link.launch_url.starts_with("file:///"),
+            "{}",
+            link.launch_url
+        );
+        assert_eq!(prepared.cleaned.url, link.launch_url);
+        assert!(prepared.wrapped.is_none(), "обёртки у файла нет");
+        assert!(
+            prepared.cleaned.removed.is_empty(),
+            "очистка к файлу не применялась"
+        );
+        assert!(!prepared.cleaned.url.contains("utm_source"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_incoming_replaces_file_display_wholly() {
+        // Судья W3-15 п.4: http-адрес (даже с `.html` в конце пути) — ссылка,
+        // а не файл: принятый по IPC он целиком заменяет файловый показ.
+        let ctx = egui::Context::default();
+        let mut app = test_picker_app();
+        app.file_link = crate::file_link::parse_file_input("file:///C:/docs/a.html", None);
+        app.url = "file:///C:/docs/a.html".to_string();
+        let _ = app.apply_incoming_message(
+            &ctx,
+            crate::ipc::Incoming::new("https://example.com/page.html"),
+        );
+        assert!(app.file_link.is_none(), "http-вход файловый показ снял");
+        assert_eq!(app.url, "https://example.com/page.html");
     }
 
     #[test]

@@ -108,6 +108,10 @@ pub fn gate(raw: &str, enabled: bool, cwd: Option<&Path>) -> FileGate {
                 FileGate::Disabled
             }
         }
+        // Существующая папка без `.html` — не вход вовсе, но и не обычный
+        // показ: маршрут отклоняет её с сообщением (см. `existing_directory_input`),
+        // а не запускает путь папки в браузере молча.
+        None if enabled && existing_directory_input(raw, cwd) => FileGate::Rejected,
         None => FileGate::NotFile,
     }
 }
@@ -170,6 +174,13 @@ pub fn parse_file_input(raw: &str, cwd: Option<&Path>) -> Option<FileLink> {
 /// Разобрать адрес `file://`: хост пуст/`localhost`, путь — только с
 /// процентированным кодированием без буквальных пробелов и обратных слэшей.
 fn parse_file_url(text: &str) -> Option<FileLink> {
+    let normalized = normalize_file_url_path(text)?;
+    finish_link(normalized, text.to_string())
+}
+
+/// Нормализованный путь адреса `file://` без требования расширения
+/// (общий корень разбора адреса и проверки «это папка»).
+fn normalize_file_url_path(text: &str) -> Option<String> {
     if text.chars().any(|c| c.is_whitespace() || c == '\\') {
         return None;
     }
@@ -199,14 +210,23 @@ fn parse_file_url(text: &str) -> Option<FileLink> {
         }
         _ => decoded.as_str(),
     };
-    let normalized = normalize_absolute(decoded)?;
-    finish_link(normalized, text.to_string())
+    normalize_absolute(decoded)
 }
 
 /// Разобрать голый путь: кавычки по краям снимаются, сетевые пути и
 /// устройства отклоняются, относительный путь разрешается от `cwd` только
 /// лексически (каталог обязан быть абсолютным путём диска, как пришедший).
 fn parse_bare_path(text: &str, cwd: Option<&Path>) -> Option<FileLink> {
+    let normalized = normalize_bare_input(text, cwd)?;
+    let launch_url = file_url_from_path(&normalized);
+    finish_link(normalized, launch_url)
+}
+
+/// Нормализованный абсолютный путь голого входа без требования расширения
+/// (общий корень разбора пути и проверки «это папка»): кавычки по краям
+/// снимаются, сетевые пути и устройства отклоняются, относительный путь
+/// разрешается от `cwd` только лексически.
+fn normalize_bare_input(text: &str, cwd: Option<&Path>) -> Option<String> {
     let inner = if text.len() >= 2 && text.starts_with('"') && text.ends_with('"') {
         &text[1..text.len() - 1]
     } else if text.contains('"') {
@@ -225,18 +245,45 @@ fn parse_bare_path(text: &str, cwd: Option<&Path>) -> Option<FileLink> {
     if unified.starts_with(r"\\.\") {
         return None;
     }
-    let normalized = if unified.starts_with(r"\\?\") || is_drive_absolute(&unified) {
-        normalize_absolute(&unified)?
+    if unified.starts_with(r"\\?\") || is_drive_absolute(&unified) {
+        normalize_absolute(&unified)
     } else if unified.starts_with(r"\\") {
-        return None;
+        None
     } else {
         let cwd = cwd?;
         let cwd_text = cwd.to_string_lossy();
         let joined = format!("{}\\{}", cwd_text.trim_end_matches(['\\', '/']), unified);
-        normalize_absolute(&joined)?
+        normalize_absolute(&joined)
+    }
+}
+
+/// Вход обозначает существующую папку (обе формы, относительная — от
+/// `cwd`), а не файл: маршрут отклоняет такую папку сообщением, а не
+/// обычным показом. HTTP-адреса сюда не попадают (сегмент с `:` негоден).
+pub fn existing_directory_input(raw: &str, cwd: Option<&Path>) -> bool {
+    if raw.chars().count() > MAX_FILE_INPUT_CHARS {
+        return false;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let normalized = if has_file_scheme(trimmed) {
+        normalize_file_url_path(trimmed)
+    } else {
+        normalize_bare_input(trimmed, cwd)
     };
-    let launch_url = file_url_from_path(&normalized);
-    finish_link(normalized, launch_url)
+    normalized.is_some_and(|path| path_is_dir(&path))
+}
+
+fn path_is_dir(path: &str) -> bool {
+    if PathBuf::from(path).is_dir() {
+        return true;
+    }
+    if path.chars().count() > LONG_PATH_PREFIX_AT && !path.starts_with(r"\\?\") {
+        return PathBuf::from(format!(r"\\?\{path}")).is_dir();
+    }
+    false
 }
 
 fn is_drive_absolute(path: &str) -> bool {
@@ -669,6 +716,48 @@ mod tests {
             gate(&dir_html.to_string_lossy(), true, None),
             FileGate::Rejected
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn gate_rejects_existing_folder_without_html() {
+        // Судья W3-15: папка без `.html` (и папка с именем `*.html`) при
+        // включённой настройке отклоняется сообщением маршрута, а не
+        // обычным показом с запуском пути папки в браузере.
+        let dir =
+            std::env::temp_dir().join(format!("switcheroo-filelink-dir-{}", std::process::id()));
+        let plain = dir.join("plainfolder");
+        let html_named = dir.join("folder.html");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::create_dir_all(&html_named).unwrap();
+        for candidate in [&plain, &html_named] {
+            let text = candidate.to_string_lossy().replace('/', "\\");
+            assert!(existing_directory_input(&text, None), "{text}");
+            assert_eq!(
+                gate(&text, true, None),
+                FileGate::Rejected,
+                "папка отклоняется при включённой настройке: {text}"
+            );
+        }
+        // При выключенной настройке прежний маршрут не тронут: папка без
+        // расширения файлом не считается (NotFile — прежний показ), а папка
+        // с именем `*.html` — файловая форма (Disabled, как любой файл).
+        let plain_text = plain.to_string_lossy().replace('/', "\\");
+        let html_text = html_named.to_string_lossy().replace('/', "\\");
+        assert_eq!(gate(&plain_text, false, None), FileGate::NotFile);
+        assert_eq!(gate(&html_text, false, None), FileGate::Disabled);
+        // Относительная папка от cwd и file://-форма папки — та же папка.
+        let cwd = dir.clone();
+        assert!(existing_directory_input("plainfolder", Some(&cwd)));
+        let url = format!("file:///{}", plain.to_string_lossy().replace('\\', "/"));
+        assert!(existing_directory_input(&url, None), "{url}");
+        // Несуществующий путь папкой не является; http-адрес — никогда.
+        assert!(!existing_directory_input(
+            r"C:\no-such-dir-xyz\plainfolder",
+            None
+        ));
+        assert!(!existing_directory_input("https://example.com/docs", None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

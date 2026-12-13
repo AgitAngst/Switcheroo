@@ -745,6 +745,37 @@ fn bookmark_glyph(ui: &egui::Ui, centre: egui::Pos2, size: f32, color: egui::Col
         .add(egui::Shape::closed_line(pts, Stroke::new(2.0, color)));
 }
 
+/// Середину строки заменить многоточием под бюджет ширины (замер — вызывающим
+/// по конкретному шрифту): сначала пробуется строка целиком, затем пары
+/// символов с краёв снимаются до влезания или минимального вида с трёх
+/// символов каждого края.
+pub(crate) fn elide_middle_to_budget(
+    text: &str,
+    budget: f32,
+    measure: impl Fn(&str) -> f32,
+) -> String {
+    if measure(text) <= budget {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let candidate_for = |keep: usize| {
+        let head: String = chars[..keep / 2].iter().collect();
+        let tail: String = chars[chars.len() - (keep - keep / 2)..].iter().collect();
+        format!("{head}…{tail}")
+    };
+    let mut keep = chars.len();
+    while keep > 6 {
+        keep -= 2;
+        let candidate = candidate_for(keep);
+        if measure(&candidate) <= budget {
+            return candidate;
+        }
+    }
+    // Бюджет меньше минимального читаемого вида: три символа с каждого края
+    // всё равно короче исходной строки и показывают оба края.
+    candidate_for(6)
+}
+
 /// Карточка запоминания (плитка + заголовок + подпись + превью + тумблер).
 /// Клик по всей карточке переключает; возвращает `true`, если переключила.
 /// `warning` — строка под превью, когда реально побеждающее существующее
@@ -816,10 +847,27 @@ pub(crate) fn remember_card(
                             Vec2::new(ui.available_width(), 16.0),
                             Sense::hover(),
                         );
+                        // Субъект превью подгоняется под ширину карточки: длинный
+                        // хост/папка режется серединой, а не уезжает за кромку
+                        // (сегменты рисуются без переноса и без обрезки по rect).
+                        let painter = ui.painter().clone();
+                        let measure = |s: &str, font: &FontId, color: egui::Color32| {
+                            painter
+                                .layout_no_wrap(s.to_string(), font.clone(), color)
+                                .size()
+                                .x
+                        };
+                        let suffix_w = measure(&prefix, &FontId::proportional(12.5), p.weak)
+                            + measure(&mid, &FontId::proportional(12.5), p.weak)
+                            + measure(browser_name, &anvil_ui::semibold(12.5), p.accent_text);
+                        let budget = (rect.width() - suffix_w - 4.0).max(24.0);
+                        let subject = elide_middle_to_budget(host, budget, |s| {
+                            measure(s, &FontId::monospace(12.5), p.accent_text)
+                        });
                         let mut x = rect.min.x;
                         let segs = [
                             (prefix.as_str(), FontId::proportional(12.5), p.weak),
-                            (host, FontId::monospace(12.5), p.accent_text),
+                            (subject.as_str(), FontId::monospace(12.5), p.accent_text),
                             (mid.as_str(), FontId::proportional(12.5), p.weak),
                             (browser_name, anvil_ui::semibold(12.5), p.accent_text),
                         ];
