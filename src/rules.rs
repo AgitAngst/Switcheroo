@@ -1349,4 +1349,49 @@ mod tests {
         let bare = classify("example.org").unwrap();
         assert_eq!(find_duplicate_rule(&rules, None, &bare, None), None);
     }
+
+    #[test]
+    fn old_saved_json_port_pattern_narrows_not_expands() {
+        // Совместимость 0.5.x → 0.6. На 608759b штатный редактор порт при
+        // сохранении отрезал (`normalize_pattern_text` в `settings.rs:2099`
+        // резала по первому `:`), поэтому в файле порт мог оказаться только
+        // из ручной правки/импорта; там он игнорировался (`classify` тоже
+        // нормализовал срезкой порта) — правило совпадало с любым портом.
+        // Теперь тот же сохранённый текст совпадает только со своим портом:
+        // сужение прежнего поведения, расширения нет.
+        let saved: Rule =
+            serde_json::from_str(r#"{"pattern":"youtube.com:8443","target":"t","enabled":true}"#)
+                .unwrap();
+        let rules = [saved];
+        assert_eq!(
+            best_url("https://youtube.com:8443/watch", &rules),
+            Some("youtube.com:8443")
+        );
+        assert_eq!(best_url("https://youtube.com:9999/watch", &rules), None);
+        // Без явного порта https — 443, не 8443: прежний «любой порт» сузился.
+        assert_eq!(best_url("https://youtube.com/watch", &rules), None);
+    }
+
+    #[test]
+    fn old_saved_json_path_pattern_matches_only_its_path() {
+        // На 608759b путь в шаблоне отклонялся (`classify`: `/` → Invalid),
+        // и сохранённое вручную правило с путём никогда не срабатывало.
+        // Теперь тот же текст жив: домен + только этот путь (хост-часть
+        // по-прежнему домен с поддоменами), прочие пути/хосты не трогает.
+        let saved: Rule =
+            serde_json::from_str(r#"{"pattern":"youtube.com/watch","target":"t","enabled":true}"#)
+                .unwrap();
+        let rules = [saved];
+        assert_eq!(
+            best_url("https://youtube.com/watch", &rules),
+            Some("youtube.com/watch")
+        );
+        assert_eq!(
+            best_url("https://m.youtube.com/watch?v=1", &rules),
+            Some("youtube.com/watch")
+        );
+        assert_eq!(best_url("https://youtube.com/other", &rules), None);
+        assert_eq!(best_url("https://example.com/watch", &rules), None);
+        assert_eq!(best_url("https://youtube.com/watch/extra", &rules), None);
+    }
 }
