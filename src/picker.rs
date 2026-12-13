@@ -1,4 +1,4 @@
-//! Окно выбора браузера (eframe + anvil-ui, акцент MAGENTA).
+//! Окно выбора браузера (Windows — anvil-d3d, иначе eframe; anvil-ui, акцент MAGENTA).
 //!
 //! Экран один: заголовок-ссылка, список браузеров, подсказка внизу. Главное
 //! действие — щелчок по строке или Enter; Esc и закрытие окна — отмена без
@@ -9,8 +9,7 @@ use crate::browsers::{Browser, current_env};
 use crate::config::PickerEmptyReason;
 use anvil_ui::{Icon, Lang, Palette, ThemeChoice, Tone, widgets};
 use eframe::egui::{
-    self, Align, Align2, CornerRadius, CursorIcon, FontId, Key, Layout, Margin, Rect, RichText,
-    Sense, Vec2,
+    self, Align, CornerRadius, CursorIcon, FontId, Key, Layout, Margin, Rect, RichText, Sense, Vec2,
 };
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -1009,13 +1008,13 @@ pub(crate) fn demo_picker_config() -> crate::config::Settings {
 
 /// Высота блока ошибки запуска по длине текста: моноширинная строка в окне
 /// 440 держит около 48 символов — длинный текст занимает несколько строк,
-/// и окно должно вырасти ровно под него, не фиксированно на 132.
+/// и окно должно вырасти ровно под него, не фиксированно на 132. Сама
+/// формула блока — `anvil_ui::hints_ext::message_block_height` (замер по
+/// снимку: заголовок + строки по 16 + кнопки ≈ 126px на 2 строки; прежняя
+/// формула (168+24*строки) оставляла ~50px мёртвого низа в блоке).
 fn error_block_height(name: &str, message: &str) -> f32 {
     let chars = name.chars().count() + 2 + message.chars().count();
-    let lines = (chars as f32 / 48.0).ceil().max(1.0);
-    // Замер по снимку: заголовок + строки по 16 + кнопки ≈ 126px на 2 строки;
-    // прежняя формула (168+24*строки) оставляла ~50px мёртвого низа в блоке.
-    (120.0 + lines * 16.0).max(152.0)
+    anvil_ui::hints_ext::message_block_height(chars, 48.0)
 }
 
 /// Высота блока ошибки сохранения запомненного правила: та же геометрия,
@@ -1210,7 +1209,12 @@ pub(crate) struct ShotItem {
 
 /// Очередь снимков `--screenshot`: сцена, язык, тёмная ли тема, куда сохранить.
 pub struct Shots {
+    /// Размер окна снимка в точках до native scale: база сцены × `--scale`
+    /// (`accent::builder_size`). Окно дополнительно режется полным размером
+    /// монитора, как прежний eframe (`cursor_placement::screenshot_size`).
     pub(crate) size: [f32; 2],
+    /// Читается eframe-путём снимков (не-Windows); на Windows поле не нужно.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) persist_path: PathBuf,
     pub(crate) queue: VecDeque<ShotItem>,
     pub(crate) frame: u32,
@@ -1759,6 +1763,12 @@ struct PickerApp {
     running: Vec<bool>,
     /// Закреплено поверх всех окон (F1); только сессия показа, старт — не закреплено.
     pinned: bool,
+    /// Окно D3D (только Windows): размер и закрепление идут прямыми вызовами
+    /// `crate::d3d::Window` вместо `ViewportCommand`, который оболочка
+    /// anvil-d3d игнорирует (кроме Close/Screenshot, те остаются через egui).
+    /// Ставится запуском после конструктора; в тестах — `None`.
+    #[cfg(windows)]
+    window: Option<crate::d3d::Window>,
     /// Текст поиска по видимым выборам; поле видно при `search_active` или непустом тексте.
     search_query: String,
     search_active: bool,
@@ -1790,8 +1800,9 @@ struct PickerApp {
     /// Порядок/предвыбор MRU активны на текущий адрес (нет предвыбора правила).
     mru_active: bool,
     /// Последняя виденная внешняя позиция окна в физических px (кадр за
-    /// кадром только в памяти; на диск — один раз в `on_exit` и только в
-    /// режиме «Последнее положение», снимки сюда не пишут).
+    /// кадром только в памяти; на диск — один раз при выходе (`run_exit`;
+    /// Windows — через `Drop`) и только в режиме «Последнее положение»,
+    /// снимки сюда не пишут).
     last_outer_physical: Option<[i32; 2]>,
     /// Причина пустого списка без доступных браузеров (нет установленных /
     /// все скрыты или удалены); тексты пустого состояния — по ней.
@@ -1910,7 +1921,7 @@ fn escape_action(editing_url: bool, help_open: bool, search_visible: bool) -> Es
 impl PickerApp {
     #[allow(clippy::too_many_arguments)]
     fn new(
-        cc: &eframe::CreationContext<'_>,
+        ctx: &egui::Context,
         prepared: PreparedUrl,
         browsers: Vec<Browser>,
         all_browsers: Vec<Browser>,
@@ -1925,8 +1936,8 @@ impl PickerApp {
         journal_origin: crate::journal::Source,
     ) -> PickerApp {
         let lang = config.language.to_kit();
-        crate::accent::install_with_appearance(&cc.egui_ctx, config.theme, config.font_scale_pct());
-        anvil_ui::lang::set_language(&cc.egui_ctx, lang);
+        crate::accent::install_with_appearance(ctx, config.theme, config.font_scale_pct());
+        anvil_ui::lang::set_language(ctx, lang);
         // Подготовка уже применена вызывающим единым путём (main или IPC-приём
         // ниже): распознавание обёртки, затем очистка внутреннего адреса; здесь
         // только раскладываем итог: внутренний адрес запуска, оригинал и имена.
@@ -2067,6 +2078,8 @@ impl PickerApp {
             expanded_profiles,
             running,
             pinned: false,
+            #[cfg(windows)]
+            window: None,
             editing_url: false,
             url_edit_error: None,
             url_edit_focus_pending: false,
@@ -2656,15 +2669,75 @@ impl PickerApp {
         // создания (440 компактно / 560 крупно); плотность в открытом picker
         // не меняется, но каждый apply_height (поиск, ошибка, раскрытие)
         // шлёт обе стороны заново.
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
-            picker_width(self.config.picker_density),
-            self.window_height(search_visible),
-        )));
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut height = self.window_height(search_visible);
+        // Живое окно: высота не выше потолка монитора (рабочая область с
+        // рамкой и зумом), а рост у нижнего края поднимает окно, чтобы низ не
+        // уходил за панель задач (приёмка 13.12.2026: 150%, зона ошибки,
+        // низ на 78 px за областью). Снимки `--screenshot` не трогаем: их
+        // высота задаётся сценой, а не рабочим столом.
+        #[cfg(windows)]
+        let move_to = if self.shots.is_none() {
+            let outer = ctx.input(|i| i.viewport().outer_rect).map(|rect| {
+                let ppp = ctx.pixels_per_point();
+                let to_px = |v: f32| (v * ppp).round() as i32;
+                [
+                    to_px(rect.min.x),
+                    to_px(rect.min.y),
+                    to_px(rect.max.x),
+                    to_px(rect.max.y),
+                ]
+            });
+            match outer.and_then(|o| {
+                crate::cursor_placement::fit_live_window(o, height, ctx.zoom_factor())
+            }) {
+                Some((cap, top_left)) => {
+                    height = height.min(cap);
+                    Some(top_left)
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        let size = Vec2::new(picker_width(self.config.picker_density), height);
+        // Windows (anvil-d3d): команда InnerSize оболочкой игнорируется —
+        // размер ставится прямым вызовом сохранённого окна. Границы окна
+        // (min/max) заданы один раз при создании через `crate::d3d::Options`,
+        // эта высота всегда внутри них. Окна нет (тесты) — прежняя команда.
+        // Позиция поправляется до ресайза: окно растёт уже от поднятого
+        // верха, промежуточный кадр за край не выходит.
+        #[cfg(windows)]
+        if let Some(window) = &self.window {
+            if let Some([x, y]) = move_to {
+                crate::d3d::move_window(x, y);
+            }
+            window.set_inner_size(size, ctx.pixels_per_point());
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+    }
+
+    /// Уровень окна по текущему `pinned` (F1): на Windows — прямой `set_topmost`
+    /// сохранённого окна (команду `WindowLevel` оболочка anvil-d3d
+    /// игнорирует), иначе прежняя команда viewport.
+    fn apply_window_level(&self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if let Some(window) = &self.window {
+            window.set_topmost(self.pinned);
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.pinned {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        }));
     }
 
     /// Запомнить фактическую внешнюю позицию окна (физические px) на этот
-    /// показ: только поле в памяти, без записи на диск — запись один раз в
-    /// `on_exit`. Снимки реальные настройки не трогают.
+    /// показ: только поле в памяти, без записи на диск — запись один раз
+    /// при выходе (`run_exit`; Windows — через `Drop`). Снимки реальные
+    /// настройки не трогают.
     fn capture_outer_position(&mut self, ctx: &egui::Context) {
         if self.shots.is_some() {
             return;
@@ -2684,10 +2757,10 @@ impl PickerApp {
     /// Масштаб — `--scale` запуска (размер снимкового окна в `from_args`
     /// уже умножен на него, окно создаётся при факторе 1.0); реальные
     /// поверхности снимков не касаются (голый `install`, не appearance).
-    fn shots(cc: &eframe::CreationContext<'_>, shots: Shots) -> PickerApp {
-        crate::accent::install(&cc.egui_ctx, ThemeChoice::Dark);
-        cc.egui_ctx.set_zoom_factor(shots.scale);
-        anvil_ui::motion::set_reduced(&cc.egui_ctx, true);
+    fn shots(ctx: &egui::Context, shots: Shots) -> PickerApp {
+        crate::accent::install(ctx, ThemeChoice::Dark);
+        ctx.set_zoom_factor(shots.scale);
+        anvil_ui::motion::set_reduced(ctx, true);
         let help_open = matches!(
             shots.scene(),
             Scene::Help | Scene::HelpSmall | Scene::HelpMin
@@ -2714,12 +2787,7 @@ impl PickerApp {
         let running = vec![false; demo_list.len()];
         // Демо-аватар у первого профиля Example: смешанный слот (фото/инициалы) на снимках.
         let mut avatars = crate::profile_icons::AvatarCache::default();
-        avatars.seed_synthetic(
-            &cc.egui_ctx,
-            &demo_list[0].exe,
-            "Default",
-            [64, 140, 220, 255],
-        );
+        avatars.seed_synthetic(ctx, &demo_list[0].exe, "Default", [64, 140, 220, 255]);
         if shots.favicon {
             // `--favicon`: выдуманная иконка сайта в кэш (без сети на снимках).
             let mut rgba = vec![0u8; 32 * 32 * 4];
@@ -2732,7 +2800,7 @@ impl PickerApp {
                 };
                 rgba[i * 4..i * 4 + 4].copy_from_slice(&c);
             }
-            crate::favicon::seed_shot_texture(&cc.egui_ctx, demo_url, rgba);
+            crate::favicon::seed_shot_texture(ctx, demo_url, rgba);
         }
         // Сцена `cleaned`: выдуманный очищенный адрес с оригиналом и именами —
         // строка индикатора под шапкой как в живом окне после очистки.
@@ -2807,6 +2875,8 @@ impl PickerApp {
             shots: Some(shots),
             running,
             pinned: false,
+            #[cfg(windows)]
+            window: None,
             search_query: String::new(),
             search_active: false,
             editing_url: false,
@@ -3741,11 +3811,7 @@ impl PickerApp {
         if f1 {
             // Закрепление только на сессию показа; старт окна — не закреплено.
             self.pinned = !self.pinned;
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.pinned {
-                egui::WindowLevel::AlwaysOnTop
-            } else {
-                egui::WindowLevel::Normal
-            }));
+            self.apply_window_level(ctx);
             return;
         }
         if copy {
@@ -3846,77 +3912,6 @@ impl PickerApp {
         .inner
     }
 
-    /// Поле поиска по образцу `search_field` набора: лупа, рамка `field`,
-    /// в фокусе — акцент; пустое поле показывает подсказку Ctrl+F, непустое —
-    /// кнопку очистки. Возвращает ответ поля и нажата ли очистка.
-    fn search_field(
-        ui: &mut egui::Ui,
-        p: &Palette,
-        lang: Lang,
-        value: &mut String,
-    ) -> (egui::Response, bool) {
-        let id = search_id();
-        let focused = ui.memory(|m| m.has_focus(id));
-        let border = if focused { p.accent } else { p.border };
-        let total_w = ui.available_width();
-        let mut cleared = false;
-        let response = egui::Frame::new()
-            .fill(p.field)
-            .stroke(egui::Stroke::new(1.0, border))
-            .corner_radius(anvil_ui::theme::radius::CONTROL)
-            .inner_margin(Margin {
-                left: 8,
-                right: 6,
-                top: 0,
-                bottom: 0,
-            })
-            .show(ui, |ui| {
-                ui.set_width((total_w - 16.0).max(40.0));
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    anvil_ui::icons::paint(ui.painter(), rect, Icon::Search, p.faint);
-                    let reserve = if value.is_empty() { 64.0 } else { 26.0 };
-                    let edit = egui::TextEdit::singleline(value)
-                        .id(id)
-                        .margin(Margin::ZERO)
-                        .font(egui::FontId::proportional(14.0))
-                        .hint_text(RichText::new(text(lang, "Поиск")).color(p.faint))
-                        .frame(egui::Frame::NONE)
-                        .desired_width((ui.available_width() - reserve).max(40.0));
-                    let r = ui.add(edit);
-                    if value.is_empty() {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
-                            for key in ["Ctrl", "F"] {
-                                let _ = widgets::kbd(ui, key);
-                            }
-                        });
-                    } else {
-                        // Маленькая кнопка очистки в той же строке поля (22 px,
-                        // высота поля от текста не растёт).
-                        let (rect, resp) =
-                            ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-                        let color = if resp.hovered() { p.text } else { p.weak };
-                        anvil_ui::icons::paint(
-                            ui.painter(),
-                            Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
-                            Icon::Close,
-                            color,
-                        );
-                        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                        if resp.clicked() {
-                            cleared = true;
-                        }
-                        resp.on_hover_text(text(lang, "Очистить"));
-                    }
-                    r
-                })
-                .inner
-            })
-            .inner;
-        (response, cleared)
-    }
-
     /// Полный список действий читается в панели «Все клавиши»; только реально
     /// поддержанные сочетания, без выдуманных.
     fn help_items() -> &'static [(&'static [&'static str], &'static str)] {
@@ -3938,284 +3933,73 @@ impl PickerApp {
         ]
     }
 
+    /// Пространство id панели справки: компонент набора
+    /// (`anvil_ui::hints_ext`) строит крестик, пункты, подложку и слой
+    /// из этой соли; фокус сюда ведёт тот же набор функций.
+    const HELP_SALT: &str = "switcheroo-help";
+
     fn help_close_id() -> egui::Id {
-        egui::Id::new("switcheroo-help-close")
+        anvil_ui::hints_ext::help_close_id(Self::HELP_SALT)
     }
 
     fn help_item_id(index: usize) -> egui::Id {
-        egui::Id::new(("switcheroo-help-item", index))
+        anvil_ui::hints_ext::help_item_id(Self::HELP_SALT, index)
     }
 
     fn help_focus_id(index: usize) -> egui::Id {
-        if index == 0 {
-            Self::help_close_id()
-        } else {
-            Self::help_item_id(index - 1)
-        }
+        anvil_ui::hints_ext::help_focus_id(Self::HELP_SALT, index)
     }
 
-    fn help_backdrop_id() -> egui::Id {
-        egui::Id::new("switcheroo-help-backdrop")
-    }
-
-    const HELP_PAD: f32 = 12.0;
-    const HELP_HEADER_H: f32 = 24.0;
-    const HELP_GAP: f32 = 8.0;
-    const HELP_ROW_H: f32 = 22.0;
-    const HELP_ROW_GAP: f32 = 2.0;
-    const HELP_NOTE_GAP: f32 = 4.0;
-    const HELP_NOTE_H: f32 = 16.0;
+    #[cfg(test)]
+    const HELP_ROW_H: f32 = anvil_ui::hints_ext::HELP_ROW_H;
+    #[cfg(test)]
+    const HELP_ROW_GAP: f32 = anvil_ui::hints_ext::HELP_ROW_GAP;
 
     /// Высота панели и оставшаяся высота прокручиваемого списка при окне
     /// `window_h`: панель не выше места над футером, шапка и примечание
-    /// фиксированы, прокручивается только список.
+    /// фиксированы, прокручивается только список (геометрия —
+    /// `anvil_ui::hints_ext::help_layout`, резерв снизу — футер окна).
+    #[cfg(test)]
     fn help_layout(window_h: f32, rows: usize) -> (f32, f32) {
-        let rows_h =
-            rows as f32 * Self::HELP_ROW_H + rows.saturating_sub(1) as f32 * Self::HELP_ROW_GAP;
-        let needed = Self::HELP_PAD * 2.0
-            + Self::HELP_HEADER_H
-            + Self::HELP_GAP
-            + rows_h
-            + Self::HELP_NOTE_GAP
-            + Self::HELP_NOTE_H;
-        // Пол 96: даже на минимальном окне 180 панель укладывается между верхом
-        // содержимого и футером, шапка остаётся видимой, список прокручивается.
-        let max_h = (window_h - HINT_ZONE_H - 12.0 - 8.0).max(96.0);
-        let panel_h = needed.min(max_h);
-        let list_h = (panel_h
-            - Self::HELP_PAD * 2.0
-            - Self::HELP_HEADER_H
-            - Self::HELP_GAP
-            - Self::HELP_NOTE_GAP
-            - Self::HELP_NOTE_H)
-            .max(0.0);
-        (panel_h, list_h)
+        anvil_ui::hints_ext::help_layout(window_h, rows, HINT_ZONE_H)
     }
 
     /// Панель «Все клавиши»: подложка блокирует список, панель — спокойная
     /// поверхность `popup` с тенью. Шапка с крестиком и примечание фиксированы,
     /// прокручивается только список; высота панели ограничена местом над
     /// футером. Esc/крестик/клик мимо закрывают. Возвращает `true`, если
-    /// панель закрыли в этом кадре.
+    /// панель закрыли в этом кадре. Рисует компонент набора
+    /// `anvil_ui::hints_ext::help_panel` (геометрия, прокрутка и фокус —
+    /// там же); здесь — только тексты программы и перевод пунктов.
     fn help_panel(
         ui: &mut egui::Ui,
-        p: &Palette,
+        _p: &Palette,
         lang: Lang,
         content: Rect,
         focus: usize,
         scroll_focus: bool,
     ) -> bool {
-        let items = Self::help_items();
-        let window_h = ui.ctx().input(|i| i.viewport_rect().height());
-        let (panel_h, list_h) = Self::help_layout(window_h, items.len());
-        let panel_w = 300.0_f32.min((content.width() - 28.0).max(220.0));
-        let dim = if p.dark {
-            egui::Color32::from_black_alpha(120)
-        } else {
-            egui::Color32::from_black_alpha(50)
-        };
-        ui.painter().rect_filled(content, CornerRadius::ZERO, dim);
-        let backdrop = ui.interact(content, Self::help_backdrop_id(), Sense::CLICK);
-        let mut closed = backdrop.clicked();
-        let mut close_clicked = false;
-        // Панель — отдельный слой у правого нижнего края над футером: обычный
-        // scope внутри футера начинался бы от курсора и уезжал за низ окна.
-        egui::Area::new(egui::Id::new("switcheroo-help-area"))
-            .order(egui::Order::Foreground)
-            .anchor(
-                egui::Align2::RIGHT_BOTTOM,
-                egui::vec2(-14.0, -(HINT_ZONE_H + 12.0)),
-            )
-            .show(ui.ctx(), |ui| {
-                // Хитбокс — фактическая панель (та же panel_h), а не запас
-                // выше/ниже: клик по фону не должен уходить в подложку.
-                let block = Rect::from_min_size(ui.cursor().min, Vec2::new(panel_w, panel_h));
-                let _ = ui.interact(block, egui::Id::new("switcheroo-help-block"), Sense::CLICK);
-                egui::Frame::new()
-                    .fill(p.popup)
-                    .stroke(egui::Stroke::new(1.0, p.border_strong))
-                    .corner_radius(anvil_ui::theme::radius::CARD)
-                    .shadow(p.popup_shadow())
-                    .inner_margin(Margin::same(Self::HELP_PAD as i8))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.set_width(panel_w - Self::HELP_PAD * 2.0);
-                        ui.set_height((panel_h - Self::HELP_PAD * 2.0).max(0.0));
-                        // Фиксированная шапка с закрытием.
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(text(lang, "Клавиши"))
-                                    .font(anvil_ui::semibold(14.0))
-                                    .color(p.text),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let (close_rect, _) =
-                                    ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
-                                let resp =
-                                    ui.interact(close_rect, Self::help_close_id(), Sense::click());
-                                let active = resp.hovered() || resp.has_focus();
-                                let color = if active { p.text } else { p.weak };
-                                if active {
-                                    ui.painter().rect_filled(
-                                        close_rect,
-                                        CornerRadius::same(anvil_ui::theme::radius::CONTROL),
-                                        p.hover,
-                                    );
-                                }
-                                anvil_ui::icons::paint(
-                                    ui.painter(),
-                                    Rect::from_center_size(close_rect.center(), Vec2::splat(14.0)),
-                                    Icon::Close,
-                                    color,
-                                );
-                                widgets::focus_ring(
-                                    ui,
-                                    close_rect,
-                                    &resp,
-                                    anvil_ui::theme::radius::CONTROL,
-                                );
-                                let resp = resp
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .on_hover_text(text(lang, "Закрыть помощь"));
-                                close_clicked = resp.clicked()
-                                    || crate::switcheroo_ui::keyboard_activated(ui, &resp);
-                                resp.widget_info(|| {
-                                    egui::WidgetInfo::labeled(
-                                        egui::WidgetType::Button,
-                                        true,
-                                        text(lang, "Закрыть помощь"),
-                                    )
-                                });
-                            });
-                        });
-                        ui.add_space(Self::HELP_GAP);
-                        // Общая колонка текста под самый широкий набор
-                        // (Ctrl+F Ctrl+K): описания начинаются на одном x.
-                        let keys_width = items
-                            .iter()
-                            .map(|(keys, _)| {
-                                let mut width = 0.0;
-                                for (i, key) in keys.iter().enumerate() {
-                                    if i > 0 {
-                                        width += 4.0;
-                                    }
-                                    width += ui
-                                        .painter()
-                                        .layout_no_wrap(
-                                            (*key).to_string(),
-                                            FontId::monospace(11.5),
-                                            p.weak,
-                                        )
-                                        .size()
-                                        .x
-                                        + 10.0;
-                                }
-                                width
-                            })
-                            .fold(0.0, f32::max);
-                        let rows_h = items.len() as f32 * Self::HELP_ROW_H
-                            + items.len().saturating_sub(1) as f32 * Self::HELP_ROW_GAP;
-                        let focus_offset = if scroll_focus && focus > 0 && list_h > 0.0 {
-                            let top = (focus - 1) as f32 * (Self::HELP_ROW_H + Self::HELP_ROW_GAP);
-                            (top - (list_h - Self::HELP_ROW_H) / 2.0)
-                                .clamp(0.0, (rows_h - list_h).max(0.0))
-                        } else {
-                            0.0
-                        };
-                        let mut scroll = egui::ScrollArea::vertical()
-                            .id_salt("switcheroo-help-list")
-                            .max_height(list_h)
-                            .min_scrolled_height(0.0)
-                            .auto_shrink([false, false]);
-                        if scroll_focus && focus > 0 {
-                            scroll = scroll.vertical_scroll_offset(focus_offset);
-                        }
-                        scroll.show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.set_width(ui.available_width());
-                            for (i, (keys, label)) in items.iter().enumerate() {
-                                let (row_rect, _) = ui.allocate_exact_size(
-                                    Vec2::new(ui.available_width(), Self::HELP_ROW_H),
-                                    Sense::hover(),
-                                );
-                                let resp = ui.interact(
-                                    row_rect,
-                                    Self::help_item_id(i),
-                                    Sense::focusable_noninteractive(),
-                                );
-                                let row_focused = resp.has_focus() || focus == i + 1;
-                                if row_focused {
-                                    ui.painter().rect_filled(
-                                        row_rect,
-                                        CornerRadius::same(anvil_ui::theme::radius::CONTROL),
-                                        p.hover,
-                                    );
-                                    if resp.has_focus() {
-                                        resp.scroll_to_me(Some(Align::Center));
-                                    }
-                                }
-                                if row_focused {
-                                    widgets::focus_ring(
-                                        ui,
-                                        row_rect,
-                                        &resp,
-                                        anvil_ui::theme::radius::CONTROL,
-                                    );
-                                }
-                                let key_rect = Rect::from_min_size(
-                                    row_rect.min,
-                                    Vec2::new(keys_width, Self::HELP_ROW_H),
-                                );
-                                let mut key_ui = ui.new_child(
-                                    egui::UiBuilder::new()
-                                        .max_rect(key_rect)
-                                        .layout(Layout::left_to_right(Align::Center)),
-                                );
-                                key_ui.spacing_mut().item_spacing.x = 4.0;
-                                for key in *keys {
-                                    let _ = widgets::kbd(&mut key_ui, key);
-                                }
-                                let label_x = row_rect.left() + keys_width + 8.0;
-                                let label_max = (row_rect.right() - label_x - 4.0).max(20.0);
-                                let fitted = crate::settings::fit_to_width(
-                                    ui,
-                                    text(lang, label),
-                                    egui::FontId::proportional(13.0),
-                                    label_max,
-                                );
-                                ui.painter().text(
-                                    egui::pos2(label_x, row_rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    fitted,
-                                    egui::FontId::proportional(13.0),
-                                    p.weak,
-                                );
-                                let accessible =
-                                    format!("{}: {}", keys.join(" "), text(lang, label));
-                                resp.widget_info(|| {
-                                    egui::WidgetInfo::labeled(
-                                        egui::WidgetType::Label,
-                                        true,
-                                        accessible.clone(),
-                                    )
-                                });
-                                if i + 1 < items.len() {
-                                    ui.add_space(Self::HELP_ROW_GAP);
-                                }
-                            }
-                        });
-                        ui.add_space(Self::HELP_NOTE_GAP);
-                        ui.label(
-                            RichText::new(text(lang, "Esc — закрыть помощь"))
-                                .font(egui::FontId::proportional(11.5))
-                                .color(p.faint),
-                        );
-                    });
-            });
-        if close_clicked {
-            closed = true;
-        }
-        closed
+        let items: Vec<anvil_ui::hints_ext::KeyHint<'static>> = Self::help_items()
+            .iter()
+            .map(|&(keys, label)| anvil_ui::hints_ext::KeyHint {
+                keys,
+                label: text(lang, label),
+            })
+            .collect();
+        anvil_ui::hints_ext::help_panel(
+            ui,
+            &anvil_ui::hints_ext::HelpPanel {
+                title: text(lang, "Клавиши"),
+                close_label: text(lang, "Закрыть помощь"),
+                note: text(lang, "Esc — закрыть помощь"),
+                items: &items,
+                content,
+                focus,
+                scroll_focus,
+                reserved_bottom_h: HINT_ZONE_H,
+                id_salt: Self::HELP_SALT,
+            },
+        )
     }
 
     fn statuses(browser: &Browser, lang: Lang) -> Vec<(&str, Tone)> {
@@ -4496,13 +4280,17 @@ impl PickerApp {
         is_container: bool,
         density: RowDensity,
     ) {
-        let response = widgets::list_row(
+        let response = anvil_ui::rows_ext::list_row(
             ui,
-            ui.make_persistent_id(("switcheroo-profile-row", idx)),
-            selected,
-            density.subrow_h,
-            name,
-        );
+            p,
+            &anvil_ui::rows_ext::ListRowSpec::explicit(
+                ui.make_persistent_id(("switcheroo-profile-row", idx)),
+                density.subrow_h,
+                name,
+                selected,
+            ),
+        )
+        .response;
         if selected && scroll_into_view {
             response.scroll_to_me(Some(Align::Center));
         }
@@ -5279,8 +5067,12 @@ impl PickerApp {
     }
 }
 
-impl eframe::App for PickerApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl PickerApp {
+    /// Общий logic кадра для обеих платформ: снимки — шаг снимков, иначе
+    /// позиция окна, принятые по IPC адреса и клавиши. eframe зовёт его из
+    /// `App::logic`, оболочка anvil-d3d — из своего `Content::ui` до отрисовки
+    /// (у `Content` отдельного logic нет), порядок кадра тот же.
+    fn run_logic(&mut self, ctx: &egui::Context) {
         if self.shots.is_some() {
             let _ = self.shoot_step(ctx);
         } else {
@@ -5301,7 +5093,9 @@ impl eframe::App for PickerApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Общий ui кадра для обеих платформ (тело прежнего `App::ui` без
+    /// параметра frame, который тело не использовало).
+    fn run_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.capture_outer_position(&ctx);
         let p = Palette::of_ctx(&ctx);
@@ -5502,9 +5296,17 @@ impl eframe::App for PickerApp {
                 ui.add_space(4.0);
                 // Слот под титулом: подпись или активное поле поиска (не поверх неё).
                 if self.search_visible() {
-                    let (resp, cleared) = Self::search_field(ui, &p, lang, &mut self.search_query);
+                    let (resp, cleared) = anvil_ui::fields_ext::search_field_with_clear(
+                        ui,
+                        search_id(),
+                        &mut self.search_query,
+                        text(lang, "Поиск"),
+                        text(lang, "Очистить"),
+                        Some("Ctrl+F"),
+                    );
                     if cleared {
-                        self.search_query.clear();
+                        // Значение уже опустошил сам `fields_ext` (его контракт);
+                        // здесь только возвращаем фокус полю — без дубля очистки.
                         ctx.memory_mut(|m| m.request_focus(search_id()));
                     }
                     if resp.changed() || cleared {
@@ -6228,115 +6030,72 @@ impl eframe::App for PickerApp {
 
                 if let Some((name, message)) = &self.error.clone() {
                     ui.add_space(6.0);
-                    egui::Frame::new()
-                        .fill(p.soft(p.danger))
-                        .stroke(egui::Stroke::new(1.0, p.danger.gamma_multiply(0.35)))
-                        .corner_radius(anvil_ui::theme::radius::CARD)
-                        .inner_margin(Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let (icon_rect, _) =
-                                    ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                anvil_ui::icons::paint(
-                                    ui.painter(),
-                                    icon_rect,
-                                    Icon::Warning,
-                                    p.danger,
-                                );
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new(text(lang, "Не удалось открыть ссылку"))
-                                        .font(anvil_ui::semibold(14.0))
-                                        .color(p.text),
-                                );
-                            });
-                            ui.add_space(4.0);
-                            widgets::mono(ui, &format!("{name}: {message}"), None);
+                    // Блок ошибки — компонент набора (геометрия та же);
+                    // здесь только тексты и действия программы.
+                    anvil_ui::hints_ext::message_block(
+                        ui,
+                        Tone::Danger,
+                        text(lang, "Не удалось открыть ссылку"),
+                        &format!("{name}: {message}"),
+                        |ui| {
+                            if widgets::button(
+                                ui,
+                                widgets::Kind::Primary,
+                                None,
+                                text(lang, "Повторить"),
+                            )
+                            .clicked()
+                            {
+                                action = Some(UiAction::Retry);
+                            }
                             ui.add_space(8.0);
-                            // Кнопки по киту: главная справа, отмена левее.
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if widgets::button(
-                                    ui,
-                                    widgets::Kind::Primary,
-                                    None,
-                                    text(lang, "Повторить"),
-                                )
-                                .clicked()
-                                {
-                                    action = Some(UiAction::Retry);
-                                }
-                                ui.add_space(8.0);
-                                if widgets::button(
-                                    ui,
-                                    widgets::Kind::Secondary,
-                                    None,
-                                    text(lang, "Выбрать другой"),
-                                )
-                                .clicked()
-                                {
-                                    action = Some(UiAction::ChooseOther);
-                                }
-                            });
-                        });
+                            if widgets::button(
+                                ui,
+                                widgets::Kind::Secondary,
+                                None,
+                                text(lang, "Выбрать другой"),
+                            )
+                            .clicked()
+                            {
+                                action = Some(UiAction::ChooseOther);
+                            }
+                        },
+                    );
                 } else if let Some(message) = &self.save_error.clone() {
                     // Браузер уже открыт успешно, но запись запомненного
                     // правила отказала: запуск от сохранения отделён, окно
                     // не закрыто. Повтор — только запись на диск, закрытие —
                     // без неё; строку/Enter здесь больше не запускают.
                     ui.add_space(6.0);
-                    egui::Frame::new()
-                        .fill(p.soft(p.danger))
-                        .stroke(egui::Stroke::new(1.0, p.danger.gamma_multiply(0.35)))
-                        .corner_radius(anvil_ui::theme::radius::CARD)
-                        .inner_margin(Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let (icon_rect, _) =
-                                    ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                anvil_ui::icons::paint(
-                                    ui.painter(),
-                                    icon_rect,
-                                    Icon::Warning,
-                                    p.danger,
-                                );
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new(text(
-                                        lang,
-                                        "Браузер открыт, но правило не сохранено",
-                                    ))
-                                    .font(anvil_ui::semibold(14.0))
-                                    .color(p.text),
-                                );
-                            });
-                            ui.add_space(4.0);
-                            widgets::mono(ui, message, None);
+                    anvil_ui::hints_ext::message_block(
+                        ui,
+                        Tone::Danger,
+                        text(lang, "Браузер открыт, но правило не сохранено"),
+                        message,
+                        |ui| {
+                            if widgets::button(
+                                ui,
+                                widgets::Kind::Primary,
+                                None,
+                                text(lang, "Повторить сохранение"),
+                            )
+                            .clicked()
+                            {
+                                action = Some(UiAction::RetrySave);
+                            }
                             ui.add_space(8.0);
-                            // Кнопки по киту: главная справа, отмена левее.
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if widgets::button(
-                                    ui,
-                                    widgets::Kind::Primary,
-                                    None,
-                                    text(lang, "Повторить сохранение"),
-                                )
-                                .clicked()
-                                {
-                                    action = Some(UiAction::RetrySave);
-                                }
-                                ui.add_space(8.0);
-                                if widgets::button(
-                                    ui,
-                                    widgets::Kind::Secondary,
-                                    None,
-                                    text(lang, "Закрыть"),
-                                )
-                                .clicked()
-                                {
-                                    action = Some(UiAction::CloseLaunched);
-                                }
-                            });
-                        });
+                            if widgets::button(
+                                ui,
+                                widgets::Kind::Secondary,
+                                None,
+                                text(lang, "Закрыть"),
+                            )
+                            .clicked()
+                            {
+                                action = Some(UiAction::CloseLaunched);
+                            }
+                        },
+                    );
                 } else if !self.browsers.is_empty() {
                     // Одна строка футера; «Все клавиши» открывает панель
                     // действий, не выбирая и не запуская браузер.
@@ -6481,7 +6240,10 @@ impl eframe::App for PickerApp {
         }
     }
 
-    fn on_exit(&mut self) {
+    /// Общий выход для обеих платформ (тело прежнего `App::on_exit`):
+    /// eframe (не-Windows) зовёт его из `on_exit`, на Windows anvil-d3d
+    /// такого хука не даёт — тот же код один раз выполняет `Drop` ниже.
+    fn run_exit(&mut self) {
         // Режим «Последнее положение»: единственный момент записи — закрытие
         // окна (успешный запуск, Esc, крестик — все идут сюда; прямой запуск
         // по принятому адресу — тоже). Файл перечитывается внутри записи,
@@ -6497,9 +6259,58 @@ impl eframe::App for PickerApp {
             eprintln!("switcheroo: could not save picker position: {err}");
         }
     }
+}
+
+#[cfg(not(windows))]
+impl eframe::App for PickerApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.run_logic(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.run_ui(ui);
+    }
+
+    fn on_exit(&mut self) {
+        self.run_exit();
+    }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         anvil_ui::chrome::clear_color(visuals, crate::accent::MAGENTA)
+    }
+}
+
+/// Windows: тот же `PickerApp` как содержимое окна anvil-d3d. Отдельного
+/// logic у `Content` нет — общий `run_logic` идёт первым в кадре, как
+/// `App::logic` перед `App::ui` у eframe; выход — через `Drop` ниже.
+#[cfg(windows)]
+impl anvil_d3d::Content for PickerApp {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.run_logic(&ctx);
+        self.run_ui(ui);
+    }
+
+    fn clear(&self, ctx: &egui::Context) -> egui::Color32 {
+        // Тот же путь, что у настроек: clear_color_of учитывает подменённую
+        // палитру (в т.ч. высокой контрастности), см. accent.rs.
+        let c = anvil_ui::chrome::clear_color_of(ctx);
+        egui::Color32::from_rgba_unmultiplied(
+            (c[0] * 255.0).round() as u8,
+            (c[1] * 255.0).round() as u8,
+            (c[2] * 255.0).round() as u8,
+            (c[3] * 255.0).round() as u8,
+        )
+    }
+}
+
+/// Windows: сохранение позиции при выходе — ровно один раз, когда оболочка
+/// anvil-d3d дропает содержимое после цикла (записи в `run_exit` сами
+/// сторожит: снимки и режим не-«Последнее положение» не пишут).
+#[cfg(windows)]
+impl Drop for PickerApp {
+    fn drop(&mut self) {
+        self.run_exit();
     }
 }
 
@@ -6624,51 +6435,50 @@ pub fn run_picker_with_preselect(
     // ниже): окно создаётся при факторе 1.0 и вырастает на зум, а зум окно
     // не двигает — кламп по базе при 125/150% у края уводил окно за рабочую
     // область (J1). Недоступна — прежний центр экрана (`centered` ниже).
-    let position = match config.picker_position {
-        crate::config::PickerPosition::AtCursor => {
-            crate::cursor_placement::picker_position(width, initial_height, zoom)
+    // Высота старта тоже обрезается рабочей областью монитора (с рамкой и
+    // зумом): окно создаётся целиком видимым и на малом экране, и при 150%.
+    let place = match config.picker_position {
+        crate::config::PickerPosition::AtCursor => crate::cursor_placement::StartPlace::Cursor,
+        crate::config::PickerPosition::Centered => crate::cursor_placement::StartPlace::Centered,
+        crate::config::PickerPosition::Last => {
+            crate::cursor_placement::StartPlace::Last(config.picker_last_position)
         }
-        crate::config::PickerPosition::Centered => {
-            crate::cursor_placement::centered_picker_position(width, initial_height, zoom)
-        }
-        crate::config::PickerPosition::Last => crate::cursor_placement::last_picker_position(
-            config.picker_last_position,
-            width,
-            initial_height,
-            zoom,
-        ),
     };
+    let start =
+        crate::cursor_placement::picker_start(width, initial_height, zoom, MAX_WINDOW_H, place);
+    let initial_height = start.height;
+    let max_height = start.cap;
+    let position = start.position;
     // Стартовый размер и границы — базовые точки × зум из настроек: окно
     // создаётся при факторе 1.0, зум ставится в конструкторе приложения
     // (см. `accent::builder_size`); после зума в окне те же точки, что при
     // 100%, только пиксели крупнее (дефект D-A аудита HC/масштаба). База —
     // ширина по плотности (440/560) × высота плотности.
-    let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Switcheroo")
-            .with_inner_size(crate::accent::builder_size([width, initial_height], zoom))
-            .with_min_inner_size(crate::accent::builder_size([width, 180.0], zoom))
-            .with_max_inner_size(crate::accent::builder_size([width, 720.0], zoom))
-            .with_resizable(true),
-        centered: position.is_none(),
-        persist_window: false,
-        ..Default::default()
-    };
-    if let Some(position) = position {
-        options.viewport = options.viewport.with_position(position);
-    }
-    if let Some(icon) = window_icon_data() {
-        options.viewport = options.viewport.with_icon(icon);
-    }
     let outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::Incoming>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
     let outcome_for_app = outcome.clone();
-    match eframe::run_native(
-        "Switcheroo",
-        options,
-        Box::new(move |cc| {
-            Ok(Box::new(PickerApp::new(
-                cc,
+    #[cfg(windows)]
+    let result = {
+        // Те же значения, что у прежнего ViewportBuilder ниже: размер и
+        // границы — база × zoom (`accent::builder_size`), позиция логическая
+        // из `cursor_placement`, центр средствами бэкенда — только без неё.
+        let size = crate::accent::builder_size([width, initial_height], zoom);
+        let min_size = crate::accent::builder_size([width, 180.0f32.min(max_height)], zoom);
+        let max_size = crate::accent::builder_size([width, max_height], zoom);
+        let options = crate::d3d::Options {
+            title: "Switcheroo".to_string(),
+            size: egui::vec2(size[0], size[1]),
+            min: Some(egui::vec2(min_size[0], min_size[1])),
+            max: Some(egui::vec2(max_size[0], max_size[1])),
+            position: position.map(|[x, y]| egui::pos2(x, y)),
+            centered: position.is_none(),
+            resizable: true,
+            screenshot: false,
+            icon: window_icon_data(),
+        };
+        match crate::d3d::run(options, move |ctx, window| {
+            let mut app = PickerApp::new(
+                ctx,
                 prepared,
                 browsers,
                 all_browsers,
@@ -6681,15 +6491,68 @@ pub fn run_picker_with_preselect(
                 empty_reason,
                 outcome_for_app,
                 journal_origin,
-            )))
-        }),
-    ) {
-        Ok(()) => (ExitCode::SUCCESS, outcome.lock().unwrap().take()),
-        Err(err) => {
-            eprintln!("switcheroo: {err}");
-            (ExitCode::from(1), None)
+            );
+            app.window = Some(window);
+            Box::new(app) as Box<dyn anvil_d3d::Content>
+        }) {
+            Ok(()) => (ExitCode::SUCCESS, outcome.lock().unwrap().take()),
+            Err(err) => {
+                eprintln!("switcheroo: {err}");
+                (ExitCode::from(1), None)
+            }
         }
-    }
+    };
+    #[cfg(not(windows))]
+    let result = {
+        let mut options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title("Switcheroo")
+                .with_inner_size(crate::accent::builder_size([width, initial_height], zoom))
+                .with_min_inner_size(crate::accent::builder_size(
+                    [width, 180.0f32.min(max_height)],
+                    zoom,
+                ))
+                .with_max_inner_size(crate::accent::builder_size([width, max_height], zoom))
+                .with_resizable(true),
+            centered: position.is_none(),
+            persist_window: false,
+            ..Default::default()
+        };
+        if let Some(position) = position {
+            options.viewport = options.viewport.with_position(position);
+        }
+        if let Some(icon) = window_icon_data() {
+            options.viewport = options.viewport.with_icon(icon);
+        }
+        match eframe::run_native(
+            "Switcheroo",
+            options,
+            Box::new(move |cc| {
+                Ok(Box::new(PickerApp::new(
+                    &cc.egui_ctx,
+                    prepared,
+                    browsers,
+                    all_browsers,
+                    config,
+                    selected,
+                    discovered,
+                    preselect,
+                    app_preselect,
+                    mru_state,
+                    empty_reason,
+                    outcome_for_app,
+                    journal_origin,
+                )))
+            }),
+        ) {
+            Ok(()) => (ExitCode::SUCCESS, outcome.lock().unwrap().take()),
+            Err(err) => {
+                eprintln!("switcheroo: {err}");
+                (ExitCode::from(1), None)
+            }
+        }
+    };
+    result
 }
 
 /// Запуск окна для снимков `--screenshot` (выдуманные браузеры).
@@ -6698,36 +6561,78 @@ pub fn run_screenshots(shots: Shots) -> ExitCode {
     if shots.scene() == Scene::Settings {
         return crate::settings::run_screenshots(shots);
     }
-    let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Switcheroo screenshots")
-            .with_inner_size(shots.size)
-            .with_position([-4000.0, -4000.0])
-            .with_taskbar(false)
-            .with_resizable(false),
-        persist_window: false,
-        persistence_path: Some(shots.persist_path.clone()),
-        ..Default::default()
+    // Прежний контракт размеров PNG: eframe резал окно снимка по полному
+    // размеру самого большого монитора в точках (физический размер / native
+    // scale). Окно снимка режется до создания, готовый PNG не обрезается;
+    // живое окно выбора не затрагивается.
+    let size = crate::cursor_placement::screenshot_size(shots.size);
+    #[cfg(windows)]
+    let result = {
+        // Те же значения, что у прежнего ViewportBuilder ниже: окно за
+        // экраном ([-4000, -4000] логических), без панели задач и без
+        // изменения размера; `screenshot` — пометка оболочки D3D для снимков.
+        let failed = shots.failed.clone();
+        let options = crate::d3d::Options {
+            title: "Switcheroo screenshots".to_string(),
+            size: egui::vec2(size[0], size[1]),
+            min: None,
+            max: None,
+            position: Some(egui::pos2(-4000.0, -4000.0)),
+            centered: false,
+            resizable: false,
+            screenshot: true,
+            icon: window_icon_data(),
+        };
+        match crate::d3d::run(options, move |ctx, window| {
+            let mut app = PickerApp::shots(ctx, shots);
+            app.window = Some(window);
+            Box::new(app) as Box<dyn anvil_d3d::Content>
+        }) {
+            Ok(()) if failed.load(std::sync::atomic::Ordering::Relaxed) => {
+                eprintln!("switcheroo: a screenshot could not be written");
+                ExitCode::from(1)
+            }
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("switcheroo: {err}");
+                ExitCode::from(1)
+            }
+        }
     };
-    if let Some(icon) = window_icon_data() {
-        options.viewport = options.viewport.with_icon(icon);
-    }
-    let failed = shots.failed.clone();
-    match eframe::run_native(
-        "Switcheroo screenshots",
-        options,
-        Box::new(move |cc| Ok(Box::new(PickerApp::shots(cc, shots)))),
-    ) {
-        Ok(()) if failed.load(std::sync::atomic::Ordering::Relaxed) => {
-            eprintln!("switcheroo: a screenshot could not be written");
-            ExitCode::from(1)
+    #[cfg(not(windows))]
+    let result = {
+        let mut options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title("Switcheroo screenshots")
+                .with_inner_size(size)
+                .with_position([-4000.0, -4000.0])
+                .with_taskbar(false)
+                .with_resizable(false),
+            persist_window: false,
+            persistence_path: Some(shots.persist_path.clone()),
+            ..Default::default()
+        };
+        if let Some(icon) = window_icon_data() {
+            options.viewport = options.viewport.with_icon(icon);
         }
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("switcheroo: {err}");
-            ExitCode::from(1)
+        let failed = shots.failed.clone();
+        match eframe::run_native(
+            "Switcheroo screenshots",
+            options,
+            Box::new(move |cc| Ok(Box::new(PickerApp::shots(&cc.egui_ctx, shots)))),
+        ) {
+            Ok(()) if failed.load(std::sync::atomic::Ordering::Relaxed) => {
+                eprintln!("switcheroo: a screenshot could not be written");
+                ExitCode::from(1)
+            }
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("switcheroo: {err}");
+                ExitCode::from(1)
+            }
         }
-    }
+    };
+    result
 }
 
 #[cfg(test)]
@@ -6929,6 +6834,8 @@ mod tests {
             expanded_browsers,
             expanded_profiles,
             pinned: false,
+            #[cfg(windows)]
+            window: None,
             search_query: String::new(),
             search_active: false,
             editing_url: false,
@@ -8509,6 +8416,148 @@ mod tests {
     }
 
     #[test]
+    fn enter_space_on_focused_card_or_clear_never_launch() {
+        // Фокус на карточке запоминания или крестике очистки поиска (любой
+        // виджет кроме поля поиска): глобальные Enter/Space браузер не
+        // запускают и не выполняют другое действие; сама логика карточку
+        // не переключает и поиск не очищает — это работа виджета в кадре
+        // UI. Enter при этом не съедается: событие остаётся виджету.
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        app.search_active = true;
+        app.search_query = "exa".to_string();
+        assert!(!app.filtered().is_empty(), "предусловие: фильтр непуст");
+        let card_or_clear = egui::Id::new("test-card-or-clear");
+        for key in [Key::Enter, Key::Space] {
+            ctx.memory_mut(|m| m.request_focus(card_or_clear));
+            let out = run_keys(&ctx, &mut app, vec![key_event(key)]);
+            assert!(
+                !app.launched && app.error.is_none(),
+                "Enter/Space на сфокусированном виджете браузер не запускают"
+            );
+            assert!(!has_close(&out), "окно не закрывается");
+            assert_eq!(app.search_query, "exa", "логика поиск сама не очищает");
+            assert!(!app.remember, "логика карточку сама не переключает");
+        }
+        // Enter не съеден handle_keys: в том же кадре виджет его ещё видит
+        // (активация крестика/карточки из `fields_ext` сработает один раз).
+        ctx.memory_mut(|m| m.request_focus(card_or_clear));
+        let mut enter_left = false;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(440.0, 600.0),
+            )),
+            events: vec![key_event(Key::Enter)],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| {
+            app.handle_keys(ui.ctx());
+            enter_left = ui.input(|i| i.key_pressed(Key::Enter));
+        });
+        assert!(enter_left, "Enter остаётся сфокусированному виджету");
+        assert!(!app.launched && app.error.is_none());
+    }
+
+    #[test]
+    fn space_on_help_button_opens_help_not_launch() {
+        let ctx = egui::Context::default();
+        let mut app = test_picker_app();
+        let id = egui::Id::new("test-help-button-space");
+        app.help_button_id = Some(id);
+        ctx.memory_mut(|m| m.request_focus(id));
+        let out = run_keys(&ctx, &mut app, vec![key_event(Key::Space)]);
+        assert!(app.help_open, "Space на кнопке открывает помощь");
+        assert!(
+            !app.launched && app.error.is_none(),
+            "Space на кнопке браузер не запускает"
+        );
+        assert!(!has_close(&out));
+    }
+
+    #[test]
+    fn enter_in_search_launches_space_does_not() {
+        // Контраст к фокусу на виджете: в поле поиска Enter — запуск
+        // отфильтрованного выбора (задокументировано), Space уходит в
+        // текст поля и глобально ничего не запускает.
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        app.search_active = true;
+        app.search_query = "exa".to_string();
+        assert!(!app.filtered().is_empty(), "предусловие: фильтр непуст");
+        ctx.memory_mut(|m| m.request_focus(search_id()));
+        let out = run_keys(&ctx, &mut app, vec![key_event(Key::Space)]);
+        assert!(
+            !app.launched && app.error.is_none(),
+            "Space в поиске не запускает"
+        );
+        assert!(!has_close(&out));
+        assert_eq!(app.search_query, "exa", "логика запрос не меняет");
+        ctx.memory_mut(|m| m.request_focus(search_id()));
+        let _out = run_keys(&ctx, &mut app, vec![key_event(Key::Enter)]);
+        assert!(
+            app.launched || app.error.is_some(),
+            "Enter в поиске запускает отфильтрованный выбор"
+        );
+    }
+
+    #[test]
+    fn remember_card_keyboard_toggles_exactly_once() {
+        // Карточка запоминания (`fields_ext::switch_card` через обёртку):
+        // Enter при фокусе переключает ровно один раз, Space — ровно один
+        // раз обратно; двойного переключения (виджет + вызывающий) нет.
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut remember = false;
+        let mut card_id: Option<egui::Id> = None;
+        let frame =
+            |remember: &mut bool, card_id: &mut Option<egui::Id>, events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(440.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut toggled = false;
+                let mut out = ctx.run_ui(input, |ui| {
+                    if card_id.is_none() {
+                        *card_id = Some(ui.make_persistent_id("picker-remember-card"));
+                    }
+                    let p = Palette::of_ctx(ui.ctx());
+                    toggled = crate::switcheroo_ui::remember_card(
+                        ui,
+                        &p,
+                        Lang::Ru,
+                        remember,
+                        None,
+                        None,
+                        false,
+                    );
+                });
+                out.textures_delta.clear();
+                toggled
+            };
+        let _ = frame(&mut remember, &mut card_id, vec![]);
+        let id = card_id.expect("кадр узнал id карточки");
+        ctx.memory_mut(|m| m.request_focus(id));
+        assert!(
+            frame(&mut remember, &mut card_id, vec![key_event(Key::Enter)]),
+            "Enter карточку переключает"
+        );
+        assert!(remember, "ровно одно переключение: false → true");
+        ctx.memory_mut(|m| m.request_focus(id));
+        assert!(
+            frame(&mut remember, &mut card_id, vec![key_event(Key::Space)]),
+            "Space карточку переключает"
+        );
+        assert!(!remember, "ровно одно переключение обратно: true → false");
+    }
+
+    #[test]
     fn escape_closes_help_before_search_and_window() {
         assert_eq!(escape_action(false, true, true), EscapeAction::CloseHelp);
         assert_eq!(escape_action(false, true, false), EscapeAction::CloseHelp);
@@ -8603,6 +8652,43 @@ mod tests {
         assert_eq!(app.window_height(false), base + 16.0);
         app.empty_needed_h = base - 16.0;
         assert_eq!(app.window_height(false), base);
+    }
+
+    #[test]
+    fn error_height_capped_by_small_screen_monitor() {
+        // Самый высокий живой кадр (зона ошибки) при 150% на экране 1366×768:
+        // окно выбора в базе 720, но монитор с рамкой даёт потолок ~464 —
+        // `apply_height` берёт минимум, и низ окна не уходит за работу.
+        let mut app = test_picker_app();
+        app.error = Some((
+            "Example Browser".to_string(),
+            "The system cannot find the file specified".to_string(),
+        ));
+        let tallest = app.window_height(false);
+        assert_eq!(tallest, 720.0, "обычный кадр ошибки упирается в предел 720");
+        let small = crate::cursor_placement::WorkArea {
+            x: 0.0,
+            y: 0.0,
+            w: 1366.0,
+            h: 728.0,
+        };
+        let cap = crate::cursor_placement::height_cap(small, (16.0, 31.0), 1.5).unwrap();
+        let live = tallest.min(cap);
+        assert!(
+            live < 500.0,
+            "на малом экране при 150% окно ниже 500 точек: {live}"
+        );
+        assert!(live * 1.5 + 31.0 <= 728.0 + 0.01, "выросшее окно в работе");
+        // Большой монитор на зуме 125%: потолок выше 720 — обычная раскладка
+        // не меняется.
+        let big = crate::cursor_placement::WorkArea {
+            x: 0.0,
+            y: 0.0,
+            w: 2400.0,
+            h: 1170.0,
+        };
+        let big_cap = crate::cursor_placement::height_cap(big, (16.0, 31.0), 1.25).unwrap();
+        assert_eq!(tallest.min(big_cap), 720.0);
     }
 
     #[test]
@@ -9819,26 +9905,6 @@ mod tests {
         let (host, path) = crate::switcheroo_ui::split_host_path("file:///C:/docs/a.html");
         assert_eq!(host, "a.html");
         assert_eq!(path, r"C:\docs");
-    }
-
-    #[test]
-    fn preview_subject_elides_to_budget_by_measure() {
-        // Замер — условные 10px на символ: строка целиком шире бюджета —
-        // середина заменена многоточием под бюджет; влезающая не тронута.
-        let measure = |s: &str| s.chars().count() as f32 * 10.0;
-        assert_eq!(
-            crate::switcheroo_ui::elide_middle_to_budget("short", 100.0, measure),
-            "short"
-        );
-        let shown = crate::switcheroo_ui::elide_middle_to_budget(
-            "C:\\Example Docs\\reports",
-            150.0,
-            measure,
-        );
-        assert!(shown.contains('…'), "{shown}");
-        assert!(measure(&shown) <= 150.0, "{shown}");
-        assert!(shown.starts_with("C:"), "{shown}");
-        assert!(shown.ends_with("reports"), "{shown}");
     }
 
     #[test]

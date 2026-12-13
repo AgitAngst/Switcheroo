@@ -53,6 +53,35 @@ fn clamp_axis(pos: f32, work_min: f32, work_size: f32, window_size: f32) -> f32 
     pos.clamp(work_min, work_min + work_size - window_size)
 }
 
+/// Прижать внешнее окно в рабочую область по обеим осям: размер не
+/// меняется, левый верхний угол сдвигается только на вылезающую часть —
+/// рост у нижнего/правого края поднимает окно вверх/влево, а не выносит его
+/// за край. Окно больше области — её начало (как `clamp_axis`).
+pub fn fit_outer(work: WorkArea, outer_top: (f32, f32), outer: (f32, f32)) -> (f32, f32) {
+    (
+        clamp_axis(outer_top.0, work.x, work.w, outer.0),
+        clamp_axis(outer_top.1, work.y, work.h, outer.1),
+    )
+}
+
+/// Наименьшая полезная высота контента (базовые точки): ниже не режем даже на
+/// крошечной работе — список прокручивается, а футер с действиями остаётся.
+pub const MIN_FIT_INNER_H: f32 = 180.0;
+
+/// Потолок высоты контента (базовые точки) на мониторе: выросшее на зум окно
+/// (`height × zoom`) плюс полная нативная рамка `frame` (точки создания окна)
+/// целиком помещается в рабочую область `work` (те же точки). Работа
+/// неизвестна или пуста — `None`: потолка нет, действует прежний предел окна
+/// выбора (`MAX_WINDOW_H` в picker).
+pub fn height_cap(work: WorkArea, frame: (f32, f32), zoom: f32) -> Option<f32> {
+    if !work.h.is_finite() || work.h <= 0.0 {
+        return None;
+    }
+    let frame = sanitized_frame(frame);
+    let zoom = sanitized_zoom(zoom);
+    Some(((work.h - frame.1) / zoom).max(MIN_FIT_INNER_H))
+}
+
 fn place_axis(cursor: f32, work_min: f32, work_size: f32, window_size: f32, offset: f32) -> f32 {
     let mut pos = cursor + offset;
     if window_size < work_size && pos + window_size > work_min + work_size {
@@ -166,6 +195,17 @@ impl PhysicalWorkArea {
             && saved[1] < self.bottom
     }
 
+    /// Рабочая область в точках создания окна этого монитора.
+    fn workarea(&self) -> WorkArea {
+        let scale = self.sanitized_scale();
+        WorkArea {
+            x: self.left as f32 / scale,
+            y: self.top as f32 / scale,
+            w: (self.right - self.left) as f32 / scale,
+            h: (self.bottom - self.top) as f32 / scale,
+        }
+    }
+
     /// Пересекается ли вытянутый в физические px прямоугольник окна с областью.
     fn intersects(&self, saved: [i32; 2], grown_physical: (f32, f32)) -> bool {
         let x1 = saved[0] as f32;
@@ -175,6 +215,27 @@ impl PhysicalWorkArea {
             && y1 < self.bottom as f32
             && y1 + grown_physical.1 > self.top as f32
     }
+}
+
+/// Монитор сохранённой позиции: точка окна внутри области, иначе пересечение
+/// его внешнего прямоугольника (монитор отключён — `None`).
+fn pick_monitor(
+    saved: [i32; 2],
+    monitors: &[PhysicalWorkArea],
+    window: (f32, f32),
+    zoom: f32,
+) -> Option<&PhysicalWorkArea> {
+    let zoom = sanitized_zoom(zoom);
+    monitors
+        .iter()
+        .find(|m| m.contains_point(saved))
+        .or_else(|| {
+            monitors.iter().find(|m| {
+                let s = m.sanitized_scale();
+                let outer = outer_size(window, zoom, m.frame);
+                m.intersects(saved, (outer.0 * s, outer.1 * s))
+            })
+        })
 }
 
 /// Восстановление последнего положения: `saved` — физические px, `monitors` —
@@ -195,23 +256,9 @@ pub fn restore_physical(
         return None;
     }
     let zoom = sanitized_zoom(zoom);
-    let monitor = monitors
-        .iter()
-        .find(|m| m.contains_point(saved))
-        .or_else(|| {
-            monitors.iter().find(|m| {
-                let s = m.sanitized_scale();
-                let outer = outer_size(window, zoom, m.frame);
-                m.intersects(saved, (outer.0 * s, outer.1 * s))
-            })
-        })?;
+    let monitor = pick_monitor(saved, monitors, window, zoom)?;
     let scale = monitor.sanitized_scale();
-    let work = WorkArea {
-        x: monitor.left as f32 / scale,
-        y: monitor.top as f32 / scale,
-        w: (monitor.right - monitor.left) as f32 / scale,
-        h: (monitor.bottom - monitor.top) as f32 / scale,
-    };
+    let work = monitor.workarea();
     let outer = outer_size(window, zoom, monitor.frame);
     let saved_logical = (saved[0] as f32 / scale, saved[1] as f32 / scale);
     Some((
@@ -352,47 +399,154 @@ fn cursor_and_workarea() -> Option<CursorWork> {
     None
 }
 
-/// Место окна выбора размером `window` (базовые точки) × `zoom` у текущего
-/// курсора, логические px точек создания окна (см. модуль).
-/// `None` — курсор недоступен: окно по центру (прежнее поведение).
-pub fn picker_position(window_w: f32, window_h: f32, zoom: f32) -> Option<[f32; 2]> {
-    let (cursor, work, _frame) = cursor_and_workarea()?;
-    let (x, y) = place_near_cursor(cursor, work, (window_w, window_h), CURSOR_OFFSET, zoom);
-    Some([x, y])
+/// Режим стартового места окна выбора (`PickerPosition` в config, но без
+/// зависимости модуля от config-типа): у курсора, по центру, последнее.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StartPlace {
+    Cursor,
+    Centered,
+    Last(Option<[i32; 2]>),
 }
 
-/// Центр внешнего окна в рабочей области монитора у курсора в точках
-/// создания окна (внутренний размер — база по плотности × `zoom`, рамка —
-/// нативная рамка этого монитора, как везде в этом модуле).
-/// `None` — курсор недоступен: окно по центру средствами бэкенда.
-pub fn centered_picker_position(window_w: f32, window_h: f32, zoom: f32) -> Option<[f32; 2]> {
-    let (_, work, frame) = cursor_and_workarea()?;
-    let (x, y) = place_centered(work, (window_w, window_h), zoom, frame);
-    Some([x, y])
+/// Итог расчёта старта: высота контента (базовые точки, уже обрезана
+/// потолком монитора), сам потолок (для `max` размера окна) и место в точках
+/// создания окна (`None` — монитор/курсор недоступны: центр бэкенда).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PickerStart {
+    pub height: f32,
+    pub cap: f32,
+    pub position: Option<[f32; 2]>,
 }
 
-/// Восстановленное последнее положение; сохранения нет или его монитор
-/// отключён — центр рабочей области монитора курсора. `None` — и центр
-/// недоступен: окно по центру средствами бэкенда.
-pub fn last_picker_position(
-    saved: Option<[i32; 2]>,
+/// Стартовые высота и место окна выбора: сначала потолок высоты по рабочей
+/// области и рамке монитора, где окно появится (для «последнего положения» —
+/// монитор сохранённой точки, иначе монитор курсора), затем место по режиму
+/// с уже обрезанной высотой. `ceiling` — прежний предел высоты контента
+/// (`MAX_WINDOW_H` picker) на случай, когда потолка монитора нет.
+pub fn picker_start(
     window_w: f32,
     window_h: f32,
     zoom: f32,
-) -> Option<[f32; 2]> {
+    ceiling: f32,
+    place: StartPlace,
+) -> PickerStart {
+    let zoom = sanitized_zoom(zoom);
     let monitors = physical_workareas();
     let cursor = cursor_and_workarea();
-    let cursor_work = cursor.as_ref().map(|(_, work, _)| *work);
-    let cursor_frame = cursor.map(|(_, _, frame)| frame).unwrap_or((0.0, 0.0));
-    resolve_saved_or_center(
-        saved,
-        &monitors,
-        cursor_work,
-        cursor_frame,
-        (window_w, window_h),
-        zoom,
-    )
-    .map(|(x, y)| [x, y])
+    let saved = match place {
+        StartPlace::Last(saved) => saved,
+        _ => None,
+    };
+    // Потолок — по монитору, на котором окно окажется: сохранённая точка
+    // может лежать на втором мониторе с меньшей рабочей областью.
+    let target = saved
+        .and_then(|s| pick_monitor(s, &monitors, (window_w, window_h), zoom))
+        .map(|m| (m.workarea(), m.frame))
+        .or_else(|| cursor.map(|(_, work, frame)| (work, frame)));
+    let (height, cap) = match target {
+        Some((work, frame)) => match height_cap(work, frame, zoom) {
+            Some(cap) => (window_h.min(cap), cap.min(ceiling)),
+            None => (window_h, ceiling),
+        },
+        None => (window_h, ceiling),
+    };
+    let position = match place {
+        StartPlace::Last(saved) => resolve_saved_or_center(
+            saved,
+            &monitors,
+            cursor.map(|(_, work, _)| work),
+            cursor.map(|(_, _, frame)| frame).unwrap_or((0.0, 0.0)),
+            (window_w, height),
+            zoom,
+        ),
+        StartPlace::Cursor => cursor.map(|(pos, work, frame)| {
+            let (x, y) = place_near_cursor(pos, work, (window_w, height), CURSOR_OFFSET, zoom);
+            // Рамка входит во внешний прямоугольник: прижатие с ней, иначе у
+            // нижнего/правого края внешний низ/правый край уходил за работу
+            // на высоту рамки (приёмка 13.12.2026).
+            fit_outer(work, (x, y), outer_size((window_w, height), zoom, frame))
+        }),
+        StartPlace::Centered => {
+            cursor.map(|(_, work, frame)| place_centered(work, (window_w, height), zoom, frame))
+        }
+    };
+    let position = position.map(|(x, y)| [x, y]);
+    PickerStart {
+        height,
+        cap,
+        position,
+    }
+}
+
+/// Живое окно при смене высоты: текущий внешний прямоугольник
+/// `outer` = [левый, верх, правый, низ] физических px и желаемая высота
+/// контента `inner_h` (базовые точки). Возвращает потолок высоты для
+/// монитора окна и внешний левый верх (физических px), при котором окно
+/// целиком в рабочей области: рост у нижнего края поднимает окно, а не
+/// выносит низ за панель задач. `None` — монитор/DPI недоступны (окно не
+/// трогаем, действует прежний предел).
+#[cfg(windows)]
+pub fn fit_live_window(outer: [i32; 4], inner_h: f32, zoom: f32) -> Option<(f32, [i32; 2])> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    };
+    use windows_sys::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+        SetThreadDpiAwarenessContext,
+    };
+    unsafe {
+        // Как в `cursor_and_workarea`: PMv2 на время запросов, контекст назад.
+        let prev = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let result = (|| {
+            let point = POINT {
+                x: (outer[0] / 2).saturating_add(outer[2] / 2),
+                y: (outer[1] / 2).saturating_add(outer[3] / 2),
+            };
+            let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return None;
+            }
+            let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+            let scale = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0
+                && dpi_x > 0
+            {
+                dpi_x as f32 / 96.0
+            } else {
+                1.0
+            };
+            let work_px = info.rcWork;
+            let frame = frame_logical_for_dpi(if dpi_x > 0 { dpi_x } else { 96 }, scale);
+            let work = WorkArea {
+                x: work_px.left as f32 / scale,
+                y: work_px.top as f32 / scale,
+                w: (work_px.right - work_px.left) as f32 / scale,
+                h: (work_px.bottom - work_px.top) as f32 / scale,
+            };
+            let cap = height_cap(work, frame, zoom)?;
+            let inner = inner_h.min(cap);
+            // Внешний размер в физических px: выросший внутренний + рамка.
+            let outer_h = (inner * sanitized_zoom(zoom) + sanitized_frame(frame).1) * scale;
+            let outer_w = (outer[2] - outer[0]) as f32;
+            let (x, y) = fit_outer(
+                WorkArea {
+                    x: work_px.left as f32,
+                    y: work_px.top as f32,
+                    w: (work_px.right - work_px.left) as f32,
+                    h: (work_px.bottom - work_px.top) as f32,
+                },
+                (outer[0] as f32, outer[1] as f32),
+                (outer_w, outer_h),
+            );
+            Some((cap, [x.round() as i32, y.round() as i32]))
+        })();
+        SetThreadDpiAwarenessContext(prev);
+        result
+    }
 }
 
 /// Все мониторы: рабочие области в физических px и native scale каждого.
@@ -460,6 +614,114 @@ fn physical_workareas() -> Vec<PhysicalWorkArea> {
 /// Вне Windows перечисления мониторов нет: всегда пустой список.
 #[cfg(not(windows))]
 fn physical_workareas() -> Vec<PhysicalWorkArea> {
+    Vec::new()
+}
+
+/// Монитор для окна снимка: полный физический размер (не рабочая область)
+/// и native scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhysicalMonitor {
+    pub w: u32,
+    pub h: u32,
+    pub scale: f32,
+}
+
+/// Потолок окна снимка в точках создания окна — как у прежнего eframe
+/// (`clamp_size_to_monitor_size`, по умолчанию включён): полный размер
+/// самого большого монитора в точках, физический размер / native scale.
+/// `size` — точки до умножения на native scale; масштаб `--scale` в них уже
+/// входит (`accent::builder_size`), поэтому второй раз его применять нельзя:
+/// потолок вышел бы меньше прежнего eframe в `--scale` раз. Без мониторов
+/// размер не меняется.
+pub fn shot_size_cap(size: (f32, f32), monitors: &[PhysicalMonitor]) -> (f32, f32) {
+    if monitors.is_empty() || !size.0.is_finite() || !size.1.is_finite() {
+        return size;
+    }
+    let mut cap = (0.0f32, 0.0f32);
+    for monitor in monitors {
+        let scale = if monitor.scale.is_finite() && monitor.scale > 0.0 {
+            monitor.scale
+        } else {
+            1.0
+        };
+        cap.0 = cap.0.max(monitor.w as f32 / scale);
+        cap.1 = cap.1.max(monitor.h as f32 / scale);
+    }
+    if cap.0 <= 0.0 || cap.1 <= 0.0 {
+        return size;
+    }
+    (size.0.min(cap.0), size.1.min(cap.1))
+}
+
+/// Размер окна снимка с прежним потолком eframe: полный размер самого
+/// большого монитора в точках, готовый PNG не обрезается. На non-Windows
+/// окно снимка режет сам eframe — размер возвращается как есть.
+pub fn screenshot_size(size: [f32; 2]) -> [f32; 2] {
+    let monitors = physical_monitors();
+    let (w, h) = shot_size_cap((size[0], size[1]), &monitors);
+    [w, h]
+}
+
+/// Все мониторы: полный физический размер и native scale каждого (не
+/// рабочая область: eframe режет окно снимка по полному размеру).
+#[cfg(windows)]
+fn physical_monitors() -> Vec<PhysicalMonitor> {
+    use windows_sys::Win32::Foundation::{LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    };
+    use windows_sys::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+        SetThreadDpiAwarenessContext,
+    };
+    unsafe extern "system" fn collect(
+        monitor: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        data: LPARAM,
+    ) -> i32 {
+        unsafe {
+            let monitors = &mut *(data as *mut Vec<PhysicalMonitor>);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return 1;
+            }
+            let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+            let scale = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0
+                && dpi_x > 0
+            {
+                dpi_x as f32 / 96.0
+            } else {
+                1.0
+            };
+            let full = info.rcMonitor;
+            monitors.push(PhysicalMonitor {
+                w: (full.right - full.left).max(0) as u32,
+                h: (full.bottom - full.top).max(0) as u32,
+                scale,
+            });
+            1
+        }
+    }
+    let mut monitors: Vec<PhysicalMonitor> = Vec::new();
+    unsafe {
+        let prev = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(collect),
+            &mut monitors as *mut Vec<PhysicalMonitor> as LPARAM,
+        );
+        SetThreadDpiAwarenessContext(prev);
+    }
+    monitors
+}
+
+#[cfg(not(windows))]
+fn physical_monitors() -> Vec<PhysicalMonitor> {
     Vec::new()
 }
 
@@ -835,5 +1097,215 @@ mod tests {
         assert_eq!(outer_to_physical((f32::NAN, 0.0), 1.0), None);
         assert_eq!(outer_to_physical((0.0, 0.0), 0.0), None);
         assert_eq!(outer_to_physical((0.0, 0.0), -1.5), None);
+    }
+
+    // Живое окно при 150% уходило низом за рабочую область. Потолок высоты
+    // обязан считаться по рабочей области, рамке и зуму; рост у нижнего края —
+    // поднимать окно, а не выносить низ.
+
+    #[test]
+    fn height_cap_small_screen_at_150_percent() {
+        // 1366×768 при 100% DPI, панель задач 40 px: работа 728 px, рамка
+        // окна 16×31 (точки создания = px при DPI 100%). При зуме 150% окно
+        // растёт до 1.5 × высоты контента: потолок 464 точки (не 720!).
+        let work = WorkArea {
+            x: 0.0,
+            y: 0.0,
+            w: 1366.0,
+            h: 728.0,
+        };
+        let cap = height_cap(work, (16.0, 31.0), 1.5).unwrap();
+        assert!(
+            (cap - (728.0 - 31.0) / 1.5).abs() < 0.01,
+            "потолок по работе с рамкой: {cap}"
+        );
+        assert!(
+            cap < 720.0,
+            "на 768-экранном ноутбуке при 150% потолок ниже 720"
+        );
+        // Окно с потолком целиком в работе: 464.67 × 1.5 + 31 = 728.
+        let outer_h = cap * 1.5 + 31.0;
+        assert!(
+            (outer_h - 728.0).abs() < 0.02,
+            "выросшее окно ровно в работе"
+        );
+        // Работа неизвестна — потолка нет (остаётся предел окна выбора).
+        assert_eq!(
+            height_cap(
+                WorkArea {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 0.0,
+                    h: 0.0
+                },
+                (0.0, 0.0),
+                1.0
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn height_cap_secondary_monitor_at_200_percent() {
+        // Второй монитор слева: 1920×1080 при 200% DPI, работа 1920×1000 px,
+        // точки создания — 960×500 (делим на 2), рамка — 16×31 точек.
+        let work = WorkArea {
+            x: -960.0,
+            y: 0.0,
+            w: 960.0,
+            h: 500.0,
+        };
+        let cap = height_cap(work, (16.0, 31.0), 1.5).unwrap();
+        assert!((cap - (500.0 - 31.0) / 1.5).abs() < 0.01);
+        // Место по центру этого монитора — внутри его области, с рамкой.
+        let (x, y) = place_centered(work, (440.0, cap), 1.5, (16.0, 31.0));
+        let outer = (440.0 * 1.5 + 16.0, cap * 1.5 + 31.0);
+        assert!(
+            x >= work.x && x + outer.0 <= work.x + work.w + 0.01,
+            "x={x}"
+        );
+        assert!(
+            y >= work.y && y + outer.1 <= work.y + work.h + 0.01,
+            "y={y}"
+        );
+    }
+
+    #[test]
+    fn grown_window_near_bottom_edge_moves_up_inside_work_area() {
+        // Окно высотой 720 при 125%: внешний 550×931; верх 500 — низ 1431
+        // ниже работы 1040: кламп поднимает окно ровно на вылезающую часть.
+        let outer = (440.0 * 1.25, 720.0 * 1.25);
+        assert_eq!(
+            fit_outer(WORK, (733.0, 500.0), outer),
+            (733.0, 1040.0 - 900.0)
+        );
+        // Уже помещается — позиция не меняется.
+        assert_eq!(fit_outer(WORK, (733.0, 100.0), outer), (733.0, 100.0));
+        // За левым/верхним краем — прижимается к началу области.
+        assert_eq!(fit_outer(WORK, (-50.0, -20.0), outer), (0.0, 0.0));
+        // Второй монитор с отрицательной координатой: та же арифметика.
+        let left = WorkArea {
+            x: -1920.0,
+            y: -200.0,
+            w: 1920.0,
+            h: 1040.0,
+        };
+        assert_eq!(fit_outer(left, (-1500.0, 900.0), outer), (-1500.0, -60.0));
+    }
+
+    #[test]
+    fn start_composition_caps_height_and_places_inside_small_work_area() {
+        // Старт «у курсора» на малом экране (728 px работы) при 150%: высота
+        // обрезается потолком до места, а не уходит за низ уже при создании.
+        let work = WorkArea {
+            x: 0.0,
+            y: 0.0,
+            w: 1366.0,
+            h: 728.0,
+        };
+        let frame = (16.0, 31.0);
+        let cap = height_cap(work, frame, 1.5).unwrap();
+        let height = 720.0f32.min(cap);
+        assert_eq!(height, cap);
+        for cursor in [(100.0, 100.0), (1300.0, 700.0), (0.0, 727.0)] {
+            let (x, y) = place_near_cursor(cursor, work, (440.0, height), CURSOR_OFFSET, 1.5);
+            let outer = (440.0 * 1.5 + frame.0, height * 1.5 + frame.1);
+            // Как `picker_start`: после отражения/клампа внешний прямоугольник
+            // с рамкой прижимается в работу целиком.
+            let (x, y) = fit_outer(work, (x, y), outer);
+            assert!(
+                x >= work.x && x + outer.0 <= work.x + work.w + 0.01,
+                "x={x}"
+            );
+            assert!(
+                y >= work.y && y + outer.1 <= work.y + work.h + 0.01,
+                "y={y}"
+            );
+        }
+    }
+
+    // Потолок окна снимка — прежний eframe: полный размер монитора в точках
+    // (физический / native scale), без повторного применения `--scale`.
+    // Окно error выше монитора в точках при `--scale 1.5` получает высоту
+    // потолка: без него PNG вышел бы за физический экран. Профиль ниже —
+    // вымышленный, для расчёта.
+
+    const SHOT_MONITOR: PhysicalMonitor = PhysicalMonitor {
+        w: 3000,
+        h: 1500,
+        scale: 1.25,
+    };
+
+    #[test]
+    fn shot_size_cap_does_not_apply_shot_scale_twice() {
+        // Окно error при 1.5: 660×1228.8 точки; прежний eframe резал по
+        // 1200 pt (1500 / 1.25). Деление ещё и на 1.5 дало бы 800 pt (1000 px).
+        let (w, h) = shot_size_cap((660.0, 1228.8), &[SHOT_MONITOR]);
+        assert_eq!((w, h), (660.0, 1200.0));
+        assert!((h * 1.25 - 1500.0).abs() < 0.01, "физическая высота 1500");
+        assert_ne!(h, 800.0, "масштаб снимка не применяется второй раз");
+        assert!((w * 1.25 - 825.0).abs() < 0.01, "ширина не менялась");
+    }
+
+    #[test]
+    fn shot_size_cap_keeps_scenes_that_fit() {
+        // Обычные сцены при 1.5 (list 660×1030.4, error без потолка не
+        // влезает, help-min 660×...): то, что ниже 1200 pt, не меняется.
+        assert_eq!(
+            shot_size_cap((660.0, 1030.4), &[SHOT_MONITOR]),
+            (660.0, 1030.4)
+        );
+        assert_eq!(
+            shot_size_cap((440.0, 720.0), &[SHOT_MONITOR]),
+            (440.0, 720.0)
+        );
+        // 100% DPI и масштаб 1.0: потолок 3000×1500 точек, всё прежнее.
+        let monitor = PhysicalMonitor {
+            w: 3000,
+            h: 1500,
+            scale: 1.0,
+        };
+        assert_eq!(shot_size_cap((660.0, 1228.8), &[monitor]), (660.0, 1228.8));
+    }
+
+    #[test]
+    fn shot_size_cap_takes_largest_monitor_in_points() {
+        // Три монитора: 1920×1080@100% (1920×1080), средний
+        // 3000×1500@125% (2400×1200), 3840×2160@200% (1920×1080). Потолок —
+        // максимум по осям (как `largest_monitor_point_size` eframe).
+        let monitors = [
+            PhysicalMonitor {
+                w: 1920,
+                h: 1080,
+                scale: 1.0,
+            },
+            SHOT_MONITOR,
+            PhysicalMonitor {
+                w: 3840,
+                h: 2160,
+                scale: 2.0,
+            },
+        ];
+        assert_eq!(shot_size_cap((3000.0, 1500.0), &monitors), (2400.0, 1200.0));
+        // Вторичный монитор крупнее по точкам — его потолок и побеждает.
+        let second = [
+            SHOT_MONITOR,
+            PhysicalMonitor {
+                w: 3840,
+                h: 2160,
+                scale: 1.0,
+            },
+        ];
+        assert_eq!(shot_size_cap((5000.0, 3000.0), &second), (3840.0, 2160.0));
+    }
+
+    #[test]
+    fn shot_size_cap_without_monitors_keeps_size() {
+        assert_eq!(shot_size_cap((660.0, 1228.8), &[]), (660.0, 1228.8));
+        let (w, h) = shot_size_cap((f32::NAN, 1228.8), &[SHOT_MONITOR]);
+        assert!(
+            w.is_nan() && h == 1228.8,
+            "NaN-размер возвращается как есть"
+        );
     }
 }

@@ -29,6 +29,8 @@ mod browsers;
 mod clipboard;
 mod config;
 mod cursor_placement;
+#[cfg(windows)]
+mod d3d;
 mod doctor;
 mod exe_icons;
 mod favicon;

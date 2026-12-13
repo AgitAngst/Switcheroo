@@ -12,10 +12,9 @@
 //! обработчика клавиш здесь нет by design.
 
 use anvil_ui::theme::radius;
-use anvil_ui::{Icon, Lang, Palette, Tone, widgets};
+use anvil_ui::{Icon, Lang, Palette, Tone, hints_ext::KeyHint, widgets};
 use eframe::egui::{
-    self, Align, Align2, CornerRadius, CursorIcon, FontId, Layout, Margin, Rect, RichText, Sense,
-    Stroke, StrokeKind, Vec2,
+    self, Align2, CornerRadius, CursorIcon, FontId, Margin, Rect, RichText, Sense, Stroke, Vec2,
 };
 
 use crate::picker::text;
@@ -37,7 +36,7 @@ pub(crate) enum UiAction {
 /// тот же тон, что у групп эталона настроек (#343439 в тёмной теме) — и потому
 /// спокойнее отдельной рамки карточки, но заметнее простого разделителя.
 pub(crate) fn surface_border(p: &Palette) -> egui::Color32 {
-    p.border.lerp_to_gamma(p.border_strong, 0.5)
+    anvil_ui::surfaces_ext::surface_border(p)
 }
 
 /// Плитка значка (слот браузера): тон группы без своей рамки. В HC палитре
@@ -52,19 +51,12 @@ pub(crate) fn tile_fill(p: &Palette) -> egui::Color32 {
 
 /// Заливка и кромка групповой поверхности списка (эталон настроек: radius 10).
 pub(crate) fn group_surface(ui: &egui::Ui, p: &Palette, rect: Rect) {
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(radius::CARD),
-        p.card,
-        Stroke::new(1.0, surface_border(p)),
-        StrokeKind::Inside,
-    );
+    anvil_ui::surfaces_ext::group_surface(ui, p, rect);
 }
 
 /// Разделитель внутри группы: на всю ширину минус 14 с каждого края, 1 px.
 pub(crate) fn inset_divider(ui: &egui::Ui, p: &Palette, x0: f32, x1: f32, y: f32) {
-    ui.painter()
-        .hline(x0..=x1, y, Stroke::new(1.0, surface_border(p)));
+    anvil_ui::surfaces_ext::inset_divider(ui, p, x0, x1, y);
 }
 
 /// Разбить ссылку на хост и остаток пути (порт остаётся в хвосте, как раньше).
@@ -126,36 +118,21 @@ fn header_icon_button(
     enabled: bool,
     id: &str,
 ) -> bool {
-    let resp = ui.interact(rect, ui.make_persistent_id(id), Sense::click());
-    let active = resp.hovered() || resp.has_focus();
-    if active && enabled {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(radius::CONTROL), p.hover);
-    }
-    let glyph = if !enabled {
-        p.faint
-    } else if active {
-        p.text
-    } else {
-        p.weak
-    };
-    anvil_ui::icons::paint(
-        ui.painter(),
-        Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
-        icon,
-        glyph,
-    );
-    widgets::focus_ring(ui, rect, &resp, radius::CONTROL);
-    let resp = resp
-        .on_hover_cursor(if enabled {
-            CursorIcon::PointingHand
-        } else {
-            CursorIcon::Default
-        })
-        .on_hover_text(tip.to_string());
-    let clicked = enabled && (resp.clicked() || keyboard_activated(ui, &resp));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
-    clicked
+    anvil_ui::rows_ext::icon_button_rect(
+        ui,
+        p,
+        &anvil_ui::rows_ext::IconButtonSpec {
+            rect,
+            id: ui.make_persistent_id(id),
+            label,
+            tip,
+            enabled,
+            dimmed: false,
+            selected: None,
+            glyph_size: 16.0,
+            glyph: anvil_ui::rows_ext::Glyph::Icon(icon),
+        },
+    )
 }
 
 /// Шапка: слот favicon 16 (зарезервирован всегда — хост не прыгает при поздней
@@ -327,56 +304,7 @@ pub(crate) fn count_label(lang: Lang, kind: CountKind, n: usize) -> String {
 
 /// Активация кастомной кнопки с клавиатуры: Enter/Space при фокусе.
 pub(crate) fn keyboard_activated(ui: &egui::Ui, resp: &egui::Response) -> bool {
-    resp.has_focus()
-        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space))
-}
-
-/// Силуэт карнавальной маски: цельный, 19×19, с двумя вырезами глаз.
-/// Вырезы рисуются цветом строки — маска лежит на непрозрачной поверхности.
-fn paint_carnival_mask(
-    ui: &egui::Ui,
-    centre: egui::Pos2,
-    size: f32,
-    color: egui::Color32,
-    bg: egui::Color32,
-) {
-    let (cx, cy) = (centre.x, centre.y);
-    let w = size;
-    let h = size * 0.58;
-    // Боковые острия.
-    for side in [-1.0f32, 1.0] {
-        let tip = cx + side * w * 0.50;
-        let base = cx + side * w * 0.38;
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![
-                egui::pos2(base, cy - h * 0.18),
-                egui::pos2(tip, cy - h * 0.05),
-                egui::pos2(base, cy + h * 0.30),
-            ],
-            color,
-            egui::Stroke::NONE,
-        ));
-    }
-    // Полотно маски.
-    ui.painter().add(egui::Shape::ellipse_filled(
-        centre,
-        Vec2::new(w * 0.44, h * 0.5),
-        color,
-    ));
-    // Выемка сверху по центру.
-    ui.painter().add(egui::Shape::ellipse_filled(
-        egui::pos2(cx, cy - h * 0.48),
-        Vec2::new(w * 0.10, h * 0.12),
-        bg,
-    ));
-    // Два выреза глаз.
-    for side in [-1.0f32, 1.0] {
-        ui.painter().add(egui::Shape::ellipse_filled(
-            egui::pos2(cx + side * w * 0.18, cy),
-            Vec2::new(w * 0.10, h * 0.16),
-            bg,
-        ));
-    }
+    anvil_ui::rows_ext::keyboard_activated(ui, resp)
 }
 
 /// Маска строки: нет, рабочая кнопка приватного запуска или приглушённая
@@ -414,71 +342,31 @@ pub(crate) fn row_rail(
     row_idx: usize,
 ) -> RowRail {
     use crate::picker::{CHEV_ZONE_W, DIGIT_ZONE_W, MASK_ZONE_W, RAIL_GAP, SCROLLBAR_RESERVE};
-    let right = row_rect.right() - SCROLLBAR_RESERVE;
-    let chev = Rect::from_min_size(
-        egui::pos2(right - CHEV_ZONE_W, row_rect.top()),
-        Vec2::new(CHEV_ZONE_W, row_rect.height()),
-    );
-    let mask_slot = Rect::from_min_size(
-        egui::pos2(chev.left() - RAIL_GAP - MASK_ZONE_W, row_rect.top()),
-        Vec2::new(MASK_ZONE_W, row_rect.height()),
-    );
-    let digit_rect = Rect::from_min_size(
-        egui::pos2(mask_slot.left() - RAIL_GAP - DIGIT_ZONE_W, row_rect.top()),
-        Vec2::new(DIGIT_ZONE_W, row_rect.height()),
-    );
+    use anvil_ui::rows_ext::{DigitMark, ExpandMark, Glyph, RailAction, RailGeometry, RailIds};
     // Только цифра; доступная подпись — «Клавиша N — имя».
-    if let Some(n) = digit {
-        ui.painter().text(
-            digit_rect.center(),
-            Align2::CENTER_CENTER,
-            n.to_string(),
-            FontId::monospace(13.0),
-            p.weak,
-        );
-        let label = text(lang, "Клавиша {} — {}")
+    let digit_mark = digit.map(|n| DigitMark {
+        value: n,
+        label: text(lang, "Клавиша {} — {}")
             .replacen("{}", &n.to_string(), 1)
-            .replacen("{}", name, 1);
-        ui.interact(
-            digit_rect,
-            ui.make_persistent_id(("switcheroo-digit", row_idx)),
-            Sense::hover(),
-        )
-        .on_hover_text(&label)
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label.clone()));
-    }
+            .replacen("{}", name, 1),
+    });
     // Маска: хит-зона 32, значок 19; клик — приватный запуск без выбора режима.
     // Приглушённая маска комбинации не обещает: подсказка и доступное имя —
     // само ограничение, курсор обычный.
-    let mask_btn = Rect::from_center_size(mask_slot.center(), Vec2::splat(MASK_ZONE_W));
-    let mut private_clicked = false;
-    if mask_kind != MaskKind::Hidden {
-        let blocked = mask_kind == MaskKind::Blocked;
-        let resp = ui.interact(
-            mask_btn,
-            ui.make_persistent_id(("switcheroo-mask", row_idx)),
-            Sense::click(),
-        );
-        let active = resp.hovered() || resp.has_focus();
-        if active {
-            ui.painter()
-                .rect_filled(mask_btn, CornerRadius::same(radius::CONTROL), p.hover);
-        }
-        let glyph = if blocked {
-            if active { p.weak } else { p.faint }
-        } else if active {
-            p.text
-        } else {
-            p.weak
+    let paint_mask_glyph =
+        |painter: &egui::Painter, glyph_rect: Rect, color: egui::Color32, active: bool| {
+            anvil_ui::rows_ext::paint_mask(
+                painter,
+                glyph_rect.center(),
+                glyph_rect.width().min(glyph_rect.height()),
+                color,
+                if active { p.hover } else { mask_bg },
+            );
         };
-        paint_carnival_mask(
-            ui,
-            mask_btn.center(),
-            19.0,
-            glyph,
-            if active { p.hover } else { mask_bg },
-        );
-        widgets::focus_ring(ui, mask_btn, &resp, radius::CONTROL);
+    let action = if mask_kind == MaskKind::Hidden {
+        None
+    } else {
+        let blocked = mask_kind == MaskKind::Blocked;
         let (base, tip) = if blocked {
             (mask_tip.to_string(), mask_tip.to_string())
         } else {
@@ -489,56 +377,47 @@ pub(crate) fn row_rail(
             };
             (base, tip)
         };
-        let resp = if blocked {
-            resp.on_hover_text(tip)
-        } else {
-            resp.on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(tip)
-        };
-        private_clicked = resp.clicked() || keyboard_activated(ui, &resp);
-        resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, base.clone())
-        });
-    }
-    // Шеврон: кнопка 28 в своём слоте; без раскрываемой группы слот пуст.
-    let chev_btn = Rect::from_center_size(chev.center(), Vec2::splat(CHEV_ZONE_W));
-    let chevron_clicked = if let Some(is_expanded) = chevron {
-        let resp = ui.interact(
-            chev_btn,
-            ui.make_persistent_id(("switcheroo-chevron", row_idx)),
-            Sense::click(),
-        );
-        let active = resp.hovered() || resp.has_focus();
-        if active {
-            ui.painter()
-                .rect_filled(chev_btn, CornerRadius::same(radius::CONTROL), p.hover);
-        }
-        let icon = if is_expanded {
-            Icon::ChevronUp
-        } else {
-            Icon::ArrowDown
-        };
-        anvil_ui::icons::paint(
-            ui.painter(),
-            Rect::from_center_size(chev_btn.center(), Vec2::splat(16.0)),
-            icon,
-            if active { p.text } else { p.weak },
-        );
-        widgets::focus_ring(ui, chev_btn, &resp, radius::CONTROL);
-        let resp = resp
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(chevron_label);
-        resp.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Button, true, is_expanded, chevron_label)
-        });
-        resp.clicked() || keyboard_activated(ui, &resp)
-    } else {
-        false
+        Some(RailAction {
+            enabled: true,
+            dimmed: blocked,
+            label: base,
+            tip,
+            glyph_size: 19.0,
+            glyph: Glyph::Paint(&paint_mask_glyph),
+        })
     };
+    // Шеврон: кнопка 28 в своём слоте; без раскрываемой группы слот пуст.
+    let expand_mark = chevron.map(|expanded| ExpandMark {
+        expanded,
+        label: chevron_label.to_string(),
+    });
+    let geometry = RailGeometry {
+        right_reserve: SCROLLBAR_RESERVE,
+        expand_w: CHEV_ZONE_W,
+        action_w: MASK_ZONE_W,
+        digit_w: DIGIT_ZONE_W,
+        gap: RAIL_GAP,
+        text_gap: 8.0,
+    };
+    let ids = RailIds {
+        digit: ui.make_persistent_id(("switcheroo-digit", row_idx)),
+        action: ui.make_persistent_id(("switcheroo-mask", row_idx)),
+        expand: ui.make_persistent_id(("switcheroo-chevron", row_idx)),
+    };
+    let outcome = anvil_ui::rows_ext::rail(
+        ui,
+        p,
+        &geometry,
+        row_rect,
+        &ids,
+        digit_mark.as_ref(),
+        action.as_ref(),
+        expand_mark.as_ref(),
+    );
     RowRail {
-        text_right: digit_rect.left() - 8.0,
-        chevron_clicked,
-        private_clicked,
+        text_right: outcome.text_right,
+        chevron_clicked: outcome.expand_clicked,
+        private_clicked: outcome.action_clicked,
     }
 }
 
@@ -546,7 +425,7 @@ pub(crate) fn row_rail(
 /// без второй строки имя центрируется по высоте. Возвращает rect имени.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn two_line_text(
-    ui: &egui::Ui,
+    ui: &mut egui::Ui,
     p: &Palette,
     area: Rect,
     name: &str,
@@ -555,60 +434,7 @@ pub(crate) fn two_line_text(
     items: &[(String, egui::Color32)],
     mono: Option<&str>,
 ) -> Rect {
-    let name_w = area.width().max(20.0);
-    let fitted = crate::settings::fit_to_width(ui, name, name_font.clone(), name_w);
-    let name_galley = ui.painter().layout_no_wrap(fitted, name_font, name_color);
-    let second_h = 16.0;
-    let has_second = !items.is_empty() || mono.is_some_and(|m| !m.is_empty());
-    let total = name_galley.size().y + if has_second { 2.0 + second_h } else { 0.0 };
-    let top = area.center().y - total / 2.0;
-    let name_pos = egui::pos2(area.left(), top);
-    ui.painter()
-        .galley(name_pos, name_galley.clone(), name_color);
-    let name_rect = Rect::from_min_size(name_pos, name_galley.size());
-    if !has_second {
-        return name_rect;
-    }
-    let y = top + name_galley.size().y + 2.0;
-    let mut x = area.left();
-    let mut mono_left = area.right();
-    if let Some(mono) = mono.filter(|m| !m.is_empty()) {
-        let mono_font = FontId::monospace(12.5);
-        let max_w = 150.0_f32.min((area.right() - x - 12.0).max(0.0));
-        if max_w >= 20.0 {
-            let fitted = crate::settings::fit_to_width(ui, mono, mono_font.clone(), max_w);
-            let galley = ui.painter().layout_no_wrap(fitted, mono_font, p.weak);
-            let left = area.right() - galley.size().x;
-            ui.painter().galley(
-                egui::pos2(left, y + (16.0 - galley.size().y) / 2.0),
-                galley.clone(),
-                p.weak,
-            );
-            mono_left = left - 12.0;
-        }
-    }
-    for (label, color) in items {
-        let font = FontId::proportional(12.5);
-        let text_w = ui
-            .painter()
-            .layout_no_wrap(label.clone(), font.clone(), *color)
-            .size()
-            .x;
-        let item_w = 11.0 + text_w;
-        if x + item_w > mono_left.min(area.right()) {
-            break;
-        }
-        ui.painter()
-            .circle_filled(egui::pos2(x + 2.5, y + 8.0), 2.5, *color);
-        let galley = ui.painter().layout_no_wrap(label.clone(), font, *color);
-        ui.painter().galley(
-            egui::pos2(x + 11.0, y + (16.0 - galley.size().y) / 2.0),
-            galley,
-            *color,
-        );
-        x += item_w + 10.0;
-    }
-    name_rect
+    anvil_ui::rows_ext::two_line_text(ui, p, area, name, name_font, name_color, items, mono)
 }
 
 /// Данные карточки браузера (picker собирает из живого состояния).
@@ -645,48 +471,26 @@ pub(crate) fn browser_card(
     let density = data.density;
     // Строка не берёт фокус клавиатуры: Tab ведёт к кнопкам маски/шеврона и
     // помощи, стрелки — по списку.
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), density.browser_h),
-        Sense::CLICK,
-    );
-    let base = if data.selected {
-        p.raised
-    } else if response.hovered() {
-        p.hover
-    } else {
-        p.card
-    };
-    let highlight = rect.shrink2(Vec2::new(1.0, 1.0));
+    let mut row_spec =
+        anvil_ui::rows_ext::ListRowSpec::allocated(density.browser_h, data.name, data.selected);
     if data.grouped {
-        if data.selected || response.hovered() {
-            ui.painter()
-                .rect_filled(highlight, CornerRadius::same(radius::CONTROL), base);
-        }
+        row_spec.inset = 1.0;
+        row_spec.stripe_center_offset = 4.0;
     } else {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(radius::CARD), base);
-        ui.painter().rect_stroke(
-            rect.shrink(0.5),
-            CornerRadius::same(radius::CARD),
-            Stroke::new(
-                1.0,
-                if data.selected {
-                    p.border_strong
-                } else {
-                    surface_border(p)
-                },
-            ),
-            StrokeKind::Inside,
-        );
+        row_spec.corner = radius::CARD;
+        row_spec.always_fill = true;
+        row_spec.stroke = Some(if data.selected {
+            p.border_strong
+        } else {
+            surface_border(p)
+        });
+        row_spec.stripe_center_offset = 4.0;
     }
-    if data.selected {
-        let stripe = Rect::from_center_size(
-            egui::pos2(highlight.left() + 3.0, rect.center().y),
-            Vec2::new(3.0, 28.0),
-        );
-        ui.painter()
-            .rect_filled(stripe, CornerRadius::same(2), p.accent);
-    }
+    let anvil_ui::rows_ext::ListRowOutcome {
+        response,
+        background: base,
+    } = anvil_ui::rows_ext::list_row(ui, p, &row_spec);
+    let rect = response.rect;
     let cy = rect.center().y;
     let slot = Rect::from_center_size(
         egui::pos2(rect.left() + 12.0 + density.icon_slot / 2.0, cy),
@@ -759,14 +563,6 @@ pub(crate) fn browser_card(
         Sense::hover(),
     )
     .on_hover_text(data.name.to_string());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            true,
-            data.selected,
-            data.name,
-        )
-    });
     let card_clicked = response.clicked();
     response.on_hover_cursor(CursorIcon::PointingHand);
     if folder_clicked {
@@ -797,54 +593,6 @@ pub(crate) fn expanded_panel<R>(
         .show(ui, f)
 }
 
-/// Закладка-плитка карточки запоминания: контур ленты своим painter-кодом.
-fn bookmark_glyph(ui: &egui::Ui, centre: egui::Pos2, size: f32, color: egui::Color32) {
-    let w = size * 0.62;
-    let h = size;
-    let x0 = centre.x - w / 2.0;
-    let y0 = centre.y - h / 2.0;
-    let pts = vec![
-        egui::pos2(x0, y0),
-        egui::pos2(x0 + w, y0),
-        egui::pos2(x0 + w, y0 + h),
-        egui::pos2(centre.x, y0 + h * 0.72),
-        egui::pos2(x0, y0 + h),
-    ];
-    ui.painter()
-        .add(egui::Shape::closed_line(pts, Stroke::new(2.0, color)));
-}
-
-/// Середину строки заменить многоточием под бюджет ширины (замер — вызывающим
-/// по конкретному шрифту): сначала пробуется строка целиком, затем пары
-/// символов с краёв снимаются до влезания или минимального вида с трёх
-/// символов каждого края.
-pub(crate) fn elide_middle_to_budget(
-    text: &str,
-    budget: f32,
-    measure: impl Fn(&str) -> f32,
-) -> String {
-    if measure(text) <= budget {
-        return text.to_string();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let candidate_for = |keep: usize| {
-        let head: String = chars[..keep / 2].iter().collect();
-        let tail: String = chars[chars.len() - (keep - keep / 2)..].iter().collect();
-        format!("{head}…{tail}")
-    };
-    let mut keep = chars.len();
-    while keep > 6 {
-        keep -= 2;
-        let candidate = candidate_for(keep);
-        if measure(&candidate) <= budget {
-            return candidate;
-        }
-    }
-    // Бюджет меньше минимального читаемого вида: три символа с каждого края
-    // всё равно короче исходной строки и показывают оба края.
-    candidate_for(6)
-}
-
 /// Карточка запоминания (плитка + заголовок + подпись + превью + тумблер).
 /// Клик по всей карточке переключает; возвращает `true`, если переключила.
 /// `warning` — строка под превью, когда реально побеждающее существующее
@@ -860,167 +608,116 @@ pub(crate) fn remember_card(
     warning: Option<&str>,
     folder_mode: bool,
 ) -> bool {
-    let frame_resp = egui::Frame::new()
-        .fill(p.card)
-        .stroke(Stroke::new(1.0, surface_border(p)))
-        .corner_radius(CornerRadius::same(radius::CARD))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                // Плитка закладки 44px: мягкий акцентный фон, контур ленты
-                // акцентом — тот же тон, что у акцентных пилюль настроек.
-                let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(tile, CornerRadius::same(radius::CARD), p.soft(p.accent));
-                bookmark_glyph(ui, tile.center(), 22.0, p.accent_text);
-                ui.add_space(10.0);
-                ui.vertical(|ui| {
-                    // Текстовый столбец ограничен: подпись переносится, а не
-                    // уезжает под тумблер (иначе длинная RU-подпись режется краем).
-                    let text_budget = (ui.available_width() - 58.0).max(80.0);
-                    ui.set_width(text_budget);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(
-                        RichText::new(text(
-                            lang,
-                            if folder_mode {
-                                "Запоминать для этой папки"
-                            } else {
-                                "Запоминать для этого сайта"
-                            },
-                        ))
-                        .font(anvil_ui::semibold(15.0))
-                        .color(p.text),
-                    );
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(text(
-                            lang,
-                            if folder_mode {
-                                "Ваш выбор будет запомнен для файлов из этой папки и подпапок"
-                            } else {
-                                "Ваш выбор будет запомнен для следующих визитов"
-                            },
-                        ))
-                        .font(FontId::proportional(12.0))
-                        .color(p.weak),
-                    );
-                    if let Some((host, browser_name)) = preview {
-                        ui.add_space(4.0);
-                        let tmpl = text(lang, "Создастся правило: {} → {}");
-                        let mut parts = tmpl.split("{}");
-                        let prefix = parts.next().unwrap_or("").to_string();
-                        let mid = parts.next().unwrap_or(" → ").to_string();
-                        let (rect, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 16.0),
-                            Sense::hover(),
-                        );
-                        // Субъект превью подгоняется под ширину карточки: длинный
-                        // хост/папка режется серединой, а не уезжает за кромку
-                        // (сегменты рисуются без переноса и без обрезки по rect).
-                        let painter = ui.painter().clone();
-                        let measure = |s: &str, font: &FontId, color: egui::Color32| {
-                            painter
-                                .layout_no_wrap(s.to_string(), font.clone(), color)
-                                .size()
-                                .x
-                        };
-                        let suffix_w = measure(&prefix, &FontId::proportional(12.5), p.weak)
-                            + measure(&mid, &FontId::proportional(12.5), p.weak)
-                            + measure(browser_name, &anvil_ui::semibold(12.5), p.accent_text);
-                        let budget = (rect.width() - suffix_w - 4.0).max(24.0);
-                        let subject = elide_middle_to_budget(host, budget, |s| {
-                            measure(s, &FontId::monospace(12.5), p.accent_text)
-                        });
-                        let mut x = rect.min.x;
-                        let segs = [
-                            (prefix.as_str(), FontId::proportional(12.5), p.weak),
-                            (subject.as_str(), FontId::monospace(12.5), p.accent_text),
-                            (mid.as_str(), FontId::proportional(12.5), p.weak),
-                            (browser_name, anvil_ui::semibold(12.5), p.accent_text),
-                        ];
-                        for (txt, font, color) in segs {
-                            let galley = ui.painter().layout_no_wrap(txt.to_string(), font, color);
-                            ui.painter().galley(
-                                egui::pos2(x, rect.min.y + (16.0 - galley.size().y) / 2.0),
-                                galley.clone(),
-                                color,
-                            );
-                            x += galley.size().x;
-                        }
-                    }
-                    if let Some(warning) = warning {
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            let (icon_rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                            anvil_ui::icons::paint(
-                                ui.painter(),
-                                icon_rect,
-                                anvil_ui::Icon::Warning,
-                                p.danger,
-                            );
-                            ui.add_space(5.0);
-                            // В горизонтальной строке метка иначе не
-                            // переносится и уезжает за край карточки.
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(warning)
-                                        .font(FontId::proportional(12.5))
-                                        .color(p.danger),
-                                )
-                                .wrap_mode(egui::TextWrapMode::Wrap),
-                            );
-                        });
-                    }
-                });
-                // Тумблер у верха строки: предупреждение под превью растит
-                // текстовый столбец, и центрированный тумблер уезжал на него.
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    // Тумблер 38×20 как в эталоне настроек; клик несёт карточка
-                    // целиком, но сам тумблер тоже даёт свою хит-зону.
-                    let (track, _) = ui.allocate_exact_size(Vec2::new(38.0, 20.0), Sense::hover());
-                    let on = *remember;
-                    ui.painter().rect_filled(
-                        track,
-                        CornerRadius::same(10),
-                        if on { p.accent } else { p.border_strong },
-                    );
-                    let knob_x = if on {
-                        track.right() - 7.0
-                    } else {
-                        track.left() + 7.0
-                    };
-                    // В HC палитре трек и ручка совпадают (border_strong == text) —
-                    // ручка берёт фон, иначе выключенный тумблер читается сплошной пилюлей.
-                    let knob_off = if p.border_strong == p.text {
-                        p.bg
-                    } else {
-                        p.card
-                    };
-                    ui.painter().circle_filled(
-                        egui::pos2(knob_x, track.center().y),
-                        7.0,
-                        if on { p.on_accent } else { knob_off },
-                    );
-                });
-            });
-        });
-    let resp = ui.interact(
-        frame_resp.response.rect,
-        ui.make_persistent_id("picker-remember-card"),
-        Sense::click(),
+    // Карточка, пилюля с HC-ручкой и закладка-пиктограмма — из набора
+    // (`fields_ext`): здесь только содержимое (плитка, тексты, превью,
+    // предупреждение); рамка, тумблер и клик по всей поверхности — там.
+    let title = text(
+        lang,
+        if folder_mode {
+            "Запоминать для этой папки"
+        } else {
+            "Запоминать для этого сайта"
+        },
     );
-    let clicked = resp.clicked();
-    resp.on_hover_cursor(CursorIcon::PointingHand);
-    if clicked {
-        *remember = !*remember;
-        true
-    } else {
-        false
-    }
+    let card_id = ui.make_persistent_id("picker-remember-card");
+    anvil_ui::fields_ext::switch_card(ui, card_id, remember, title, |ui| {
+        anvil_ui::fields_ext::bookmark_tile(ui, 44.0);
+        ui.add_space(10.0);
+        ui.vertical(|ui| {
+            // Текстовый столбец ограничен: подпись переносится, а не
+            // уезжает под тумблер (иначе длинная RU-подпись режется краем).
+            let text_budget = (ui.available_width() - 58.0).max(80.0);
+            ui.set_width(text_budget);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(
+                RichText::new(title)
+                    .font(anvil_ui::semibold(15.0))
+                    .color(p.text),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(text(
+                    lang,
+                    if folder_mode {
+                        "Ваш выбор будет запомнен для файлов из этой папки и подпапок"
+                    } else {
+                        "Ваш выбор будет запомнен для следующих визитов"
+                    },
+                ))
+                .font(FontId::proportional(12.0))
+                .color(p.weak),
+            );
+            if let Some((host, browser_name)) = preview {
+                ui.add_space(4.0);
+                let tmpl = text(lang, "Создастся правило: {} → {}");
+                let mut parts = tmpl.split("{}");
+                let prefix = parts.next().unwrap_or("").to_string();
+                let mid = parts.next().unwrap_or(" → ").to_string();
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 16.0), Sense::hover());
+                // Субъект превью подгоняется под ширину карточки: длинный
+                // хост/папка режется серединой, а не уезжает за кромку
+                // (сегменты рисуются без переноса и без обрезки по rect).
+                let painter = ui.painter().clone();
+                let measure = |s: &str, font: &FontId, color: egui::Color32| {
+                    painter
+                        .layout_no_wrap(s.to_string(), font.clone(), color)
+                        .size()
+                        .x
+                };
+                let suffix_w = measure(&prefix, &FontId::proportional(12.5), p.weak)
+                    + measure(&mid, &FontId::proportional(12.5), p.weak)
+                    + measure(browser_name, &anvil_ui::semibold(12.5), p.accent_text);
+                let budget = (rect.width() - suffix_w - 4.0).max(24.0);
+                let subject = anvil_ui::rows_ext::fit_to_width_middle(
+                    ui,
+                    host,
+                    FontId::monospace(12.5),
+                    budget,
+                );
+                let mut x = rect.min.x;
+                let segs = [
+                    (prefix.as_str(), FontId::proportional(12.5), p.weak),
+                    (subject.as_str(), FontId::monospace(12.5), p.accent_text),
+                    (mid.as_str(), FontId::proportional(12.5), p.weak),
+                    (browser_name, anvil_ui::semibold(12.5), p.accent_text),
+                ];
+                for (txt, font, color) in segs {
+                    let galley = ui.painter().layout_no_wrap(txt.to_string(), font, color);
+                    ui.painter().galley(
+                        egui::pos2(x, rect.min.y + (16.0 - galley.size().y) / 2.0),
+                        galley.clone(),
+                        color,
+                    );
+                    x += galley.size().x;
+                }
+            }
+            if let Some(warning) = warning {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    anvil_ui::icons::paint(
+                        ui.painter(),
+                        icon_rect,
+                        anvil_ui::Icon::Warning,
+                        p.danger,
+                    );
+                    ui.add_space(5.0);
+                    // В горизонтальной строке метка иначе не
+                    // переносится и уезжает за край карточки.
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(warning)
+                                .font(FontId::proportional(12.5))
+                                .color(p.danger),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Wrap),
+                    );
+                });
+            }
+        });
+    })
 }
 
 /// Нижняя строка окна: слева «↑ ↓ Выбор · Enter Открыть», справа кнопка
@@ -1028,72 +725,47 @@ pub(crate) fn remember_card(
 /// активации (клик или Enter/Space при фокусе). В правке адреса
 /// (`editing=true`) подсказки те же клавиши, но с правдивыми действиями —
 /// «Enter Подтвердить · Esc Отмена»: стрелки поле не двигают, Enter браузер
-/// не открывает, противоречащих подписей в правке нет.
+/// не открывает, противоречащих подписей в правке нет. Геометрия строки —
+/// `anvil_ui::hints_ext::key_hints_row` (тот же набор, без своей копии).
 pub(crate) fn footer_row(
     ui: &mut egui::Ui,
-    p: &Palette,
+    _p: &Palette,
     lang: Lang,
     editing: bool,
 ) -> (egui::Response, bool) {
-    ui.add_space(8.0);
+    let hints: [KeyHint<'static>; 2] = if editing {
+        [
+            KeyHint {
+                keys: &["Enter"],
+                label: text(lang, "Подтвердить"),
+            },
+            KeyHint {
+                keys: &["Esc"],
+                label: text(lang, "Отмена"),
+            },
+        ]
+    } else {
+        [
+            KeyHint {
+                keys: &["↑", "↓"],
+                label: text(lang, "Выбор"),
+            },
+            KeyHint {
+                keys: &["Enter"],
+                label: text(lang, "Открыть"),
+            },
+        ]
+    };
     let mut activated = false;
-    let response = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            if editing {
-                let _ = widgets::kbd(ui, "Enter");
-                ui.add_space(5.0);
-                ui.label(
-                    RichText::new(text(lang, "Подтвердить"))
-                        .font(FontId::proportional(12.5))
-                        .color(p.weak),
-                );
-                ui.add_space(8.0);
-                ui.label(RichText::new("·").size(12.5).color(p.faint));
-                ui.add_space(8.0);
-                let _ = widgets::kbd(ui, "Esc");
-                ui.add_space(5.0);
-                ui.label(
-                    RichText::new(text(lang, "Отмена"))
-                        .font(FontId::proportional(12.5))
-                        .color(p.weak),
-                );
-            } else {
-                for (i, key) in ["↑", "↓"].iter().enumerate() {
-                    if i > 0 {
-                        ui.add_space(2.0);
-                    }
-                    let _ = widgets::kbd(ui, key);
-                }
-                ui.add_space(5.0);
-                ui.label(
-                    RichText::new(text(lang, "Выбор"))
-                        .font(FontId::proportional(12.5))
-                        .color(p.weak),
-                );
-                ui.add_space(8.0);
-                ui.label(RichText::new("·").size(12.5).color(p.faint));
-                ui.add_space(8.0);
-                let _ = widgets::kbd(ui, "Enter");
-                ui.add_space(5.0);
-                ui.label(
-                    RichText::new(text(lang, "Открыть"))
-                        .font(FontId::proportional(12.5))
-                        .color(p.weak),
-                );
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let resp = widgets::button(
-                    ui,
-                    widgets::Kind::Secondary,
-                    None,
-                    text(lang, "Все клавиши"),
-                );
-                activated = resp.clicked() || keyboard_activated(ui, &resp);
-                resp
-            })
-            .inner
-        })
-        .inner;
+    let (_row, response) = anvil_ui::hints_ext::key_hints_row(ui, &hints, |ui| {
+        let resp = widgets::button(
+            ui,
+            widgets::Kind::Secondary,
+            None,
+            text(lang, "Все клавиши"),
+        );
+        activated = resp.clicked() || keyboard_activated(ui, &resp);
+        resp
+    });
     (response, activated)
 }
