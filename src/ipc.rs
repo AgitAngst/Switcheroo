@@ -76,6 +76,9 @@ impl Incoming {
 }
 
 /// Формат v2 на проводе (JSON); прежний формат — голый URL.
+/// Только Windows/тесты упаковывают и разбирают кадр — на прочих целях
+/// структура не строится, и Linux-clippy её честно помечает мёртвой.
+#[cfg(any(windows, test))]
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct WireMessage {
     v: u32,
@@ -86,6 +89,7 @@ struct WireMessage {
     force_picker: bool,
 }
 
+#[cfg(any(windows, test))]
 fn is_false(value: &bool) -> bool {
     !*value
 }

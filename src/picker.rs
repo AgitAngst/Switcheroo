@@ -205,6 +205,14 @@ const STRINGS: &[(&str, &str)] = &[
     ("Показать исходную ссылку", "Show the original link"),
     ("Показать очищенную ссылку", "Show the cleaned link"),
     ("Исходная ссылка: {}", "Original link: {}"),
+    ("Оригинал: {}", "Original: {}"),
+    ("Откроется через Safe Links", "Opens via Safe Links"),
+    ("Откроется напрямую", "Opens directly"),
+    ("Откроется через оригинал", "Opens via the original link"),
+    ("Открыть напрямую", "Open directly"),
+    ("Открыть через Safe Links", "Open via Safe Links"),
+    ("Открыть оригинал", "Open the original link"),
+    ("Оригинал / напрямую", "Original / directly"),
 ];
 
 /// Id поля поиска picker — по нему Ctrl+F/Ctrl+K передают фокус полю.
@@ -733,6 +741,15 @@ pub(crate) fn demo_expanded_profiles() -> std::collections::HashSet<String> {
     .collect()
 }
 
+/// Выдуманная корпоративная ссылка сцены `wrapped`: настоящий адрес внутри
+/// — тот же демо-`example.com`, что у остальных сцен снимков.
+#[allow(dead_code)] // демо-фикстура тестов обёрток; сцена wrapped использует DEMO_WRAPPED_LONG_URL
+pub(crate) const DEMO_WRAPPED_URL: &str = "https://nam04.safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.com%2Fsome%2Flong%2Fpath%3Fquery%3D1&data=demo";
+
+/// Сцена `wrapped` одновременно: источник входа, длинный внутренний адрес,
+/// обёртка Safe Links и трекинг-метка внутри (очистка включена сценой).
+pub(crate) const DEMO_WRAPPED_LONG_URL: &str = "https://nam04.safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.com%2Fsome%2Flong%2Fpath%2Fwith%2Fmore%2Fsegments%3Fquery%3D1%26utm_source%3Ddemo%26id%3D42&data=demo";
+
 pub(crate) fn demo_picker_config() -> crate::config::Settings {
     crate::config::Settings {
         language: crate::config::LangCfg::Ru,
@@ -831,6 +848,9 @@ pub(crate) enum Scene {
     /// Очистка трекинг-параметров применилась: строка индикатора под шапкой
     /// с удалёнными именами и доступом к исходной ссылке (только снимок).
     Cleaned,
+    /// Корпоративная ссылка Safe Links: шапка показывает настоящий адрес,
+    /// рядом с подписью — режим запуска «Откроется через Safe Links».
+    Wrapped,
 }
 
 impl Scene {
@@ -850,6 +870,7 @@ impl Scene {
             "remember-warning" => Scene::RememberWarning,
             "url-edit" => Scene::UrlEdit,
             "cleaned" => Scene::Cleaned,
+            "wrapped" => Scene::Wrapped,
             _ => Scene::List,
         }
     }
@@ -871,6 +892,7 @@ impl Scene {
             Scene::RememberWarning => "remember-warning",
             Scene::UrlEdit => "url-edit",
             Scene::Cleaned => "cleaned",
+            Scene::Wrapped => "wrapped",
         }
     }
 }
@@ -952,7 +974,7 @@ impl Shots {
 
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
-    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit] [--tab browsers|rules|program] [--scroll-bottom]
+    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped] [--tab browsers|rules|program] [--scroll-bottom]
     /// [--dialog editor|rule|about] [--remember] [--favicon] [--scale 1.0|1.25|1.5]
     /// [--density large|compact]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
@@ -1050,7 +1072,7 @@ impl Shots {
                 choices_height(&[], true, remember_shot, true, density),
             ],
             // Демо-ссылка снимков — example.com: строка запоминания видима, Example развёрнут.
-            Scene::List | Scene::Help => [width, shots_list_h],
+            Scene::List | Scene::Help | Scene::Wrapped => [width, shots_list_h],
             Scene::HelpSmall => [width, 240.0],
             // Минимальная высота окна выбора (180, как в `run_picker`).
             Scene::HelpMin => [width, 180.0],
@@ -1141,30 +1163,57 @@ fn parse_shot_scale(value: Option<&str>) -> f32 {
 }
 
 /// Подготовленный адрес показа: единый путь подготовки URL для всех входов
-/// (CLI-маршрут main, принятое по IPC сообщение, повтор после настроек).
-/// `cleaned` — пара очищенный/исходный адрес (#3, оригинал для переключения
-/// «Оригинал»); `source_exe`/`force_picker` — контекст входа (#1/#2/#5:
-/// источник-исполняемое переднего окна и Shift у отправителя). Очистка
-/// применяется ровно один раз на входе: main чистит до маршрутизации и
-/// передаёт готовую пару, IPC-приём в открытом picker чистит принятое
-/// (`from_message`) тем же модулем до резолвера.
+/// (CLI-маршрут main, принятое по IPC сообщение, тестер настроек, повтор
+/// после настроек). Порядок один: известная обёртка сначала распутывается
+/// локально (`link_unwrap`: Safe Links/Facebook, вложенность — в пределах
+/// модуля), трекинг-параметры чистятся уже из настоящего внутреннего адреса
+/// (`url_clean`), резолвер решает по очищенному внутреннему адресу с
+/// источником входа. По умолчанию запускается исходная обёртка побайтно
+/// (корпоративная цепочка с Safe Links — всегда, даже при вложении и
+/// включённой очистке; прямо на настоящий адрес — только явной настройкой
+/// или явным переключением в picker, Ctrl+O). `cleaned` — пара
+/// очищенного/до-очистного внутреннего адреса (переключатель «Оригинал»
+/// #3); `wrapper_raw` — входной адрес целиком побайтно; `open_wrapper` —
+/// политика запуска по умолчанию из настроек распаковки.
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedUrl {
+    /// Пара внутреннего адреса: `url` — очищенный, `original` — до очистки.
     pub cleaned: crate::url_clean::CleanedUrl,
+    /// Распознанная цепочка обёрток от внешнего слоя к внутреннему.
+    pub wrapped: Option<crate::link_unwrap::Unwrapped>,
+    /// Входной адрес целиком побайтно (исходная обёртка, когда распознана).
+    pub wrapper_raw: String,
+    /// По умолчанию открывать исходную обёртку, а не настоящий адрес:
+    /// корпоративная цепочка с Outlook Safe Links при выключенном прямом
+    /// переходе; Facebook-only — сразу настоящий.
+    pub open_wrapper: bool,
     pub source_exe: Option<String>,
     pub force_picker: bool,
 }
 
 impl PreparedUrl {
-    /// Готовая очищенная пара с контекстом (путь main после очистки).
-    /// Источник нормализуется тем же `source_app`, что относит его резолвер.
-    pub fn new(
-        cleaned: crate::url_clean::CleanedUrl,
+    /// Единая подготовка сырого адреса входа с настройками показа:
+    /// распаковка обёртки ПЕРЕД очисткой, очистка — только внутреннего
+    /// адреса. Источник нормализуется тем же `source_app`, что относит
+    /// его резолвер.
+    pub fn prepare(
+        raw: &str,
+        config: &crate::config::Settings,
         source_exe: Option<String>,
         force_picker: bool,
     ) -> Self {
+        let resolved = crate::link_unwrap::ResolvedLink::resolve(
+            raw,
+            config.unwrap_known_links,
+            config.open_safelinks_directly,
+        );
+        let cleaned =
+            crate::url_clean::clean_if_enabled(&resolved.effective, config.clean_tracking);
         PreparedUrl {
             cleaned,
+            wrapped: resolved.wrapped,
+            wrapper_raw: raw.to_string(),
+            open_wrapper: resolved.open_original,
             source_exe: source_exe
                 .as_deref()
                 .and_then(crate::source_app::clean_source_exe),
@@ -1172,34 +1221,58 @@ impl PreparedUrl {
         }
     }
 
-    /// Сообщение входа до очистки (IPC-канал): чистится здесь, точка стыковки
-    /// с распаковкой обёрток (#4) — распаковка перед этой очисткой.
-    pub fn from_message(message: &crate::ipc::Incoming, clean_enabled: bool) -> Self {
-        let cleaned = crate::url_clean::clean_if_enabled(&message.url, clean_enabled);
-        PreparedUrl {
-            cleaned,
-            source_exe: message
-                .source_exe
-                .clone()
-                .as_deref()
-                .and_then(crate::source_app::clean_source_exe),
-            force_picker: message.force_picker,
+    /// Сообщение входа до подготовки (IPC-канал или исход тестера):
+    /// тот же `prepare` с контекстом сообщения.
+    pub fn from_message(message: &crate::ipc::Incoming, config: &crate::config::Settings) -> Self {
+        Self::prepare(
+            &message.url,
+            config,
+            message.source_exe.clone(),
+            message.force_picker,
+        )
+    }
+
+    /// Адрес запуска по политике по умолчанию (без пользовательских
+    /// переключений показа): исходная обёртка побайтно, когда открыта
+    /// обёртка, иначе очищенный настоящий адрес.
+    pub fn launch_url(&self) -> &str {
+        if self.open_wrapper && self.wrapped.is_some() {
+            &self.wrapper_raw
+        } else {
+            &self.cleaned.url
         }
+    }
+
+    /// Есть ли в цепочке слой Outlook Safe Links.
+    pub fn wrapped_outlook(&self) -> bool {
+        self.wrapped.as_ref().is_some_and(|w| w.contains_outlook())
     }
 }
 
 struct PickerApp {
-    /// Адрес запуска по умолчанию: очищенный, если настройка очистки включена
-    /// и модуль что-то удалил; иначе исходный. Оригинал — `original_url`.
+    /// Внутренний адрес запуска по умолчанию: очищенный настоящий адрес
+    /// распутанной цепочки (или сам вход без обёртки). Оригинал до очистки
+    /// внутреннего — `original_url`; исходная обёртка побайтно — `wrapper_url`.
     url: String,
-    /// Исходный адрес до очистки; `Some`, только когда очистка что-то удалила
-    /// (индикатор под шапкой и переключение на него — по этому признаку).
+    /// Внутренний адрес до очистки; `Some`, только когда очистка что-то
+    /// удалила (индикатор «Оригинал» #3 — по этому признаку).
     original_url: Option<String>,
     /// Имена удалённых трекинг-параметров в порядке следования в адресе.
     removed_params: Vec<String>,
-    /// Пользователь переключился на исходную ссылку: запускается и копируется
-    /// она, шапка показывает её путь; строка индикатора остаётся на месте.
+    /// Пользователь переключился на до-очистный внутренний адрес: он
+    /// запускается и копируется, шапка показывает его путь; строка
+    /// индикатора остаётся на месте.
     use_original: bool,
+    /// Исходная обёртка целиком побайтно, когда вход распознан
+    /// (`link_unwrap`); доступна переключением запуска и подсказкой у шапки.
+    wrapper_url: Option<String>,
+    /// В цепочке есть слой Outlook Safe Links (подпись режима запуска).
+    wrapped_outlook: bool,
+    /// Открывать исходную обёртку, а не настоящий адрес: по умолчанию —
+    /// политика настроек для корпоративных ссылок; переключение здесь
+    /// (подпись у шапки или Ctrl+O) — только текущий показ. Прямо на
+    /// настоящий адрес уходят только явной настройкой/переключением.
+    open_wrapper: bool,
     /// Исходное приложение этого показа (нормализованный exe переднего окна
     /// при входе; оценка, заголовки не хранятся); `None` — неизвестно.
     /// Подпись слота называет его именем файла, резолвер — тем же единым
@@ -1398,16 +1471,22 @@ impl PickerApp {
         let lang = config.language.to_kit();
         crate::accent::install_with_appearance(&cc.egui_ctx, config.theme, config.font_scale_pct());
         anvil_ui::lang::set_language(&cc.egui_ctx, lang);
-        // Очистка уже применена вызывающим до маршрутизации (main или IPC-приём
-        // ниже); здесь только раскладываем итог: адрес запуска, оригинал и имена.
+        // Подготовка уже применена вызывающим единым путём (main или IPC-приём
+        // ниже): распознавание обёртки, затем очистка внутреннего адреса; здесь
+        // только раскладываем итог: внутренний адрес запуска, оригинал и имена.
         let PreparedUrl {
             cleaned,
+            wrapped,
+            wrapper_raw,
+            open_wrapper,
             source_exe,
             force_picker,
         } = prepared;
         let url = cleaned.url.clone();
         let original_url = cleaned.changed().then(|| cleaned.original.clone());
         let removed_params = cleaned.removed.clone();
+        let wrapped_outlook = wrapped.as_ref().is_some_and(|w| w.contains_outlook());
+        let wrapper_url = wrapped.is_some().then_some(wrapper_raw);
         let remember_visible_flag = remember_visible(&url, browsers.len());
         // MRU по хосту ссылки: предвыбор правила («Показать выбор») сильнее и
         // порядок не трогает; без него недавний выбор разворачивает свою
@@ -1472,6 +1551,9 @@ impl PickerApp {
             original_url,
             removed_params,
             use_original: false,
+            wrapper_url,
+            wrapped_outlook,
+            open_wrapper,
             source_exe,
             force_picker,
             browsers,
@@ -1513,6 +1595,77 @@ impl PickerApp {
             save_error: None,
             warning_on: false,
             persist_path: None,
+        }
+    }
+
+    /// Применить входящий адрес единым путём подготовки: известная обёртка
+    /// распутывается, внутренний адрес чистится, источник и Shift текущего
+    /// показа сохраняются; режимы переключателей сбрасываются политикой
+    /// настроек для этого показа.
+    #[allow(dead_code)] // входная точка тестов единого пути; живой вход идёт через PreparedUrl в new/apply_incoming_message
+    fn apply_link(&mut self, original: &str) {
+        let prepared = PreparedUrl::prepare(
+            original,
+            &self.config,
+            self.source_exe.clone(),
+            self.force_picker,
+        );
+        self.url = prepared.cleaned.url.clone();
+        self.original_url = prepared
+            .cleaned
+            .changed()
+            .then(|| prepared.cleaned.original.clone());
+        self.removed_params = prepared.cleaned.removed.clone();
+        self.use_original = false;
+        self.wrapper_url = prepared
+            .wrapped
+            .is_some()
+            .then_some(prepared.wrapper_raw.clone());
+        self.wrapped_outlook = prepared.wrapped_outlook();
+        self.open_wrapper = prepared.open_wrapper;
+    }
+
+    /// Адрес фактического запуска: исходная обёртка побайтно в режиме
+    /// «через обёртку», иначе эффективный внутренний (очищенный или
+    /// до-очистный по «Оригиналу»). Прямо на настоящий адрес уходят только
+    /// явной настройкой/переключением показа.
+    fn launch_url(&self) -> &str {
+        if self.open_wrapper {
+            self.wrapper_url
+                .as_deref()
+                .unwrap_or_else(|| self.effective_url())
+        } else {
+            self.effective_url()
+        }
+    }
+
+    /// Переключить адрес запуска между настоящим и исходной обёрткой
+    /// (только текущий показ; без обёртки — без действия).
+    fn toggle_open_wrapper(&mut self) {
+        if self.wrapper_url.is_some() {
+            self.open_wrapper = !self.open_wrapper;
+        }
+    }
+
+    /// Подпись текущего режима запуска у шапки.
+    fn open_mode_label(&self, lang: Lang) -> String {
+        if !self.open_wrapper {
+            text(lang, "Откроется напрямую").to_string()
+        } else if self.wrapped_outlook {
+            text(lang, "Откроется через Safe Links").to_string()
+        } else {
+            text(lang, "Откроется через оригинал").to_string()
+        }
+    }
+
+    /// Подпись противоположного действия (подсказка переключателя).
+    fn toggle_action_label(&self, lang: Lang) -> String {
+        if self.open_wrapper {
+            text(lang, "Открыть напрямую").to_string()
+        } else if self.wrapped_outlook {
+            text(lang, "Открыть через Safe Links").to_string()
+        } else {
+            text(lang, "Открыть оригинал").to_string()
         }
     }
 
@@ -1667,6 +1820,9 @@ impl PickerApp {
                 self.original_url = None;
                 self.removed_params.clear();
                 self.use_original = false;
+                self.wrapper_url = None;
+                self.wrapped_outlook = false;
+                self.open_wrapper = false;
                 self.editing_url = false;
                 self.url_edit_error = None;
                 self.url_edit_text = self.url.clone();
@@ -1685,9 +1841,10 @@ impl PickerApp {
         }
     }
 
-    /// Адрес запуска сейчас: исходный, если пользователь переключился на него
-    /// в строке индикатора, иначе очищенный (или исходный, когда удалять было
-    /// нечего). Шапка, запуск, контейнерная форма и Ctrl+C идут по нему.
+    /// Показанный внутренний адрес сейчас: до-очистный, если пользователь
+    /// переключился на него в строке индикатора, иначе очищенный (или
+    /// исходный, когда удалять было нечего). Шапка, Ctrl+C и черновик F2
+    /// идут по нему; запуск — по `launch_url` (может быть обёртка).
     fn effective_url(&self) -> &str {
         if self.use_original {
             self.original_url.as_deref().unwrap_or(&self.url)
@@ -1696,9 +1853,11 @@ impl PickerApp {
         }
     }
 
-    /// Строка индикатора очистки видна, только когда очистка что-то удалила.
+    /// Строка индикатора очистки видна, только когда очистка что-то удалила
+    /// И запускается внутренний адрес: в режиме исходной обёртки очистка
+    /// к фактически уходящему адресу не применяется и не обещается.
     fn cleaned_indicator_visible(&self) -> bool {
-        self.original_url.is_some()
+        self.original_url.is_some() && !self.open_wrapper
     }
 
     /// Строка поиска показывается, только когда есть браузеры и поиск активен
@@ -1942,6 +2101,9 @@ impl PickerApp {
             original_url: shot_original,
             removed_params: shot_removed,
             use_original: false,
+            wrapper_url: None,
+            wrapped_outlook: false,
+            open_wrapper: false,
             source_exe: None,
             force_picker: false,
             browsers: demo_list,
@@ -2115,16 +2277,17 @@ impl PickerApp {
             is_custom,
             privacy,
         );
-        // Запускается эффективный адрес: очищенный, если пользователь не
-        // переключился на исходный в строке индикатора.
-        let effective_url = self.effective_url().to_owned();
+        // Запуск — по адресу запуска: исходная обёртка побайтно, пока не
+        // переключено на настоящий; иначе эффективный внутренний (очищенный
+        // или до-очистный по «Оригиналу»). Хост/MRU/правило — по внутреннему.
+        let launch_url = self.launch_url().to_string();
         let transformed = resolved
             .container_name
             .as_ref()
-            .map(|name| crate::profiles::container_url(&effective_url, name));
+            .map(|name| crate::profiles::container_url(&launch_url, name));
         match crate::browsers::launch_choice(
             &browser,
-            &effective_url,
+            &launch_url,
             &resolved.args,
             transformed.as_deref(),
             &current_env(),
@@ -2140,7 +2303,7 @@ impl PickerApp {
                 // не настройка). Снимки сюда не доходят, но флаг страхует:
                 // демо-окно реальный файл не трогает.
                 if self.shots.is_none() {
-                    self.mru.mark(&effective_url, &norm, &choice);
+                    self.mru.mark(&self.url, &norm, &choice);
                     if let Err(err) = self.mru.save() {
                         eprintln!("switcheroo: could not save recent choice: {err}");
                     }
@@ -2228,6 +2391,7 @@ impl PickerApp {
                 Scene::List
                 | Scene::Cleaned
                 | Scene::UrlEdit
+                | Scene::Wrapped
                 | Scene::Help
                 | Scene::HelpSmall
                 | Scene::HelpMin => {
@@ -2303,6 +2467,39 @@ impl PickerApp {
             self.url_edit_text = self.url.clone();
             self.save_error = None;
             self.warning_on = false;
+            if item.scene == Scene::Wrapped {
+                // Одновременно: источник входа, длинный внутренний адрес с
+                // меткой, обёртка Safe Links. Единый prepare распутывает и
+                // чистит внутренний; запуск по умолчанию — обёртка побайтно,
+                // поэтому строка очистки не обещается (скрыта), режим виден
+                // подписью у шапки. Поля — напрямую: здесь `shots` держит
+                // `&mut self.shots`, и метод с `&mut self` не встанет рядом.
+                self.config.clean_tracking = true;
+                self.source_exe = crate::source_app::clean_source_exe(r"C:\Tools\MailApp.exe");
+                let prepared = PreparedUrl::prepare(
+                    DEMO_WRAPPED_LONG_URL,
+                    &self.config,
+                    self.source_exe.clone(),
+                    false,
+                );
+                self.url = prepared.cleaned.url.clone();
+                self.original_url = prepared
+                    .cleaned
+                    .changed()
+                    .then(|| prepared.cleaned.original.clone());
+                self.removed_params = prepared.cleaned.removed.clone();
+                self.wrapper_url = prepared
+                    .wrapped
+                    .is_some()
+                    .then_some(prepared.wrapper_raw.clone());
+                self.wrapped_outlook = prepared.wrapped_outlook();
+                self.open_wrapper = prepared.open_wrapper;
+                self.url_edit_text = self.url.clone();
+            } else {
+                self.wrapper_url = None;
+                self.wrapped_outlook = false;
+                self.open_wrapper = false;
+            }
             if item.scene == Scene::SaveError {
                 // Выдуманный показ: браузер открыт, запоминание отмечено,
                 // запись правила отказала — блок ошибки сохранения.
@@ -2516,56 +2713,71 @@ impl PickerApp {
             }
         }
         // Alt+цифры съедаем раньше голых цифр, чтобы Alt-вариант не ушёл обычным.
-        let (escape, down, up, enter, f1, f2, copy, search_shortcut, digit, alt_digit) = ctx
-            .input_mut(|i| {
-                let escape = i.consume_key(egui::Modifiers::NONE, Key::Escape);
-                // Tab — фокус по кнопкам (маска, шеврон, «Все клавиши»);
-                // стрелки — по списку.
-                let down = i.consume_key(egui::Modifiers::NONE, Key::ArrowDown);
-                let up = i.consume_key(egui::Modifiers::NONE, Key::ArrowUp);
-                // На сфокусированной кнопке Enter — её активация, а не запуск.
-                let enter = !other_focus && i.consume_key(egui::Modifiers::NONE, Key::Enter);
-                // F1 потребляем: иначе egui покажет свою справку.
-                let f1 = i.consume_key(egui::Modifiers::NONE, Key::F1);
-                // F2 — правка полного адреса; съедаем и после запуска
-                // (там правка не начинается, см. `start_url_edit`).
-                let f2 = i.consume_key(egui::Modifiers::NONE, Key::F2);
-                let copy = !search_focused
-                    && (i.consume_key(egui::Modifiers::CTRL, Key::C)
-                        || i.consume_key(egui::Modifiers::COMMAND, Key::C));
-                let search_shortcut = i.consume_key(egui::Modifiers::CTRL, Key::F)
-                    || i.consume_key(egui::Modifiers::CTRL, Key::K);
-                let mut alt_digit = None;
-                if !search_focused {
-                    for (key, _) in DIGIT_KEYS {
-                        if i.consume_key(egui::Modifiers::ALT, key) {
-                            alt_digit = key_digit(key);
-                            break;
-                        }
+        let (
+            escape,
+            down,
+            up,
+            enter,
+            f1,
+            f2,
+            copy,
+            toggle_original,
+            search_shortcut,
+            digit,
+            alt_digit,
+        ) = ctx.input_mut(|i| {
+            let escape = i.consume_key(egui::Modifiers::NONE, Key::Escape);
+            // Tab — фокус по кнопкам (маска, шеврон, «Все клавиши»);
+            // стрелки — по списку.
+            let down = i.consume_key(egui::Modifiers::NONE, Key::ArrowDown);
+            let up = i.consume_key(egui::Modifiers::NONE, Key::ArrowUp);
+            // На сфокусированной кнопке Enter — её активация, а не запуск.
+            let enter = !other_focus && i.consume_key(egui::Modifiers::NONE, Key::Enter);
+            // F1 потребляем: иначе egui покажет свою справку.
+            let f1 = i.consume_key(egui::Modifiers::NONE, Key::F1);
+            // F2 — правка полного адреса; съедаем и после запуска
+            // (там правка не начинается, см. `start_url_edit`).
+            let f2 = i.consume_key(egui::Modifiers::NONE, Key::F2);
+            let copy = !search_focused
+                && (i.consume_key(egui::Modifiers::CTRL, Key::C)
+                    || i.consume_key(egui::Modifiers::COMMAND, Key::C));
+            let toggle_original = !search_focused
+                && (i.consume_key(egui::Modifiers::CTRL, Key::O)
+                    || i.consume_key(egui::Modifiers::COMMAND, Key::O));
+            let search_shortcut = i.consume_key(egui::Modifiers::CTRL, Key::F)
+                || i.consume_key(egui::Modifiers::CTRL, Key::K);
+            let mut alt_digit = None;
+            if !search_focused {
+                for (key, _) in DIGIT_KEYS {
+                    if i.consume_key(egui::Modifiers::ALT, key) {
+                        alt_digit = key_digit(key);
+                        break;
                     }
                 }
-                let mut digit = None;
-                if !search_focused && alt_digit.is_none() {
-                    for (key, _) in DIGIT_KEYS {
-                        if i.consume_key(egui::Modifiers::NONE, key) {
-                            digit = key_digit(key);
-                            break;
-                        }
+            }
+            let mut digit = None;
+            if !search_focused && alt_digit.is_none() {
+                for (key, _) in DIGIT_KEYS {
+                    if i.consume_key(egui::Modifiers::NONE, key) {
+                        digit = key_digit(key);
+                        break;
                     }
                 }
-                (
-                    escape,
-                    down,
-                    up,
-                    enter,
-                    f1,
-                    f2,
-                    copy,
-                    search_shortcut,
-                    digit,
-                    alt_digit,
-                )
-            });
+            }
+            (
+                escape,
+                down,
+                up,
+                enter,
+                f1,
+                f2,
+                copy,
+                toggle_original,
+                search_shortcut,
+                digit,
+                alt_digit,
+            )
+        });
         if f2 {
             // Правка адреса фокус уведёт полю; поиск при этом не трогаем —
             // поле поиска может остаться видимым под уже открытым полем
@@ -2614,8 +2826,19 @@ impl PickerApp {
         }
         if copy {
             // Молча, без визуального подтверждения (как mortenn CopyUrl):
-            // копируется адрес, который откроется, — очищенный или исходный.
+            // копируется показанный настоящий адрес (очищенный или
+            // до-очистный по «Оригиналу»); запуск при этом может идти через
+            // исходную обёртку — она видна подписью режима и подсказкой.
             ctx.copy_text(self.effective_url().to_owned());
+            return;
+        }
+        if toggle_original {
+            // Явное переключение адреса запуска этого показа (настоящий /
+            // исходная обёртка); без обёртки клавиша ничего не делает.
+            // Высота следует за видимостью строки очистки.
+            self.toggle_open_wrapper();
+            let search_visible = self.search_visible();
+            self.apply_height(ctx, search_visible);
             return;
         }
         if self.choices.is_empty() {
@@ -2783,6 +3006,7 @@ impl PickerApp {
             (&["Alt+1–9"], "Открыть приватно"),
             (&["Ctrl+F", "Ctrl+K"], "Поиск"),
             (&["Ctrl+C"], "Копировать ссылку"),
+            (&["Ctrl+O"], "Оригинал / напрямую"),
             (&["F2"], "Изменить адрес"),
             (&["F1"], "Закрепить / открепить"),
             (&["Tab"], "Перейти к кнопкам"),
@@ -3504,25 +3728,31 @@ impl PickerApp {
         self.url_edit_error = None;
         self.url_edit_focus_pending = false;
         ctx.memory_mut(|m| m.surrender_focus(url_edit_id()));
-        // Единая подготовка входа: очистка до маршрутизации тем же модулем,
-        // что у CLI (точка стыковки с #4 — распаковка перед этой очисткой),
-        // источник и Shift — из сообщения. Контекст и очищенное состояние
-        // этого адреса заменяют прежние целиком: прежний источник, оригинал
-        // и режим переключателя в новый показ не протекают.
-        let prepared = PreparedUrl::from_message(&message, self.config.clean_tracking);
+        // Единая подготовка входа: распаковка обёртки, затем очистка
+        // внутреннего адреса тем же путём, что у CLI; источник и Shift —
+        // из сообщения. Контекст, очищенное состояние и обёртка этого
+        // адреса заменяют прежние целиком: прежний источник, оригинал и
+        // режимы переключателей в новый показ не протекают.
+        let prepared = PreparedUrl::from_message(&message, &self.config);
         self.original_url = prepared
             .cleaned
             .changed()
             .then(|| prepared.cleaned.original.clone());
         self.removed_params = prepared.cleaned.removed.clone();
         self.use_original = false;
+        self.wrapper_url = prepared
+            .wrapped
+            .is_some()
+            .then_some(prepared.wrapper_raw.clone());
+        self.wrapped_outlook = prepared.wrapped_outlook();
+        self.open_wrapper = prepared.open_wrapper;
         self.source_exe = prepared.source_exe.clone();
         self.force_picker = prepared.force_picker;
         let url = prepared.cleaned.url.clone();
         self.url = url.clone();
         self.url_edit_text = url.clone();
         self.remember = false;
-        self.remember_visible_flag = remember_visible(&url, self.browsers.len());
+        self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
         self.error = None;
         self.error_retry_privacy = false;
         // Новый адрес — новый показ по смыслу: прежний успешный запуск и его
@@ -3559,13 +3789,14 @@ impl PickerApp {
                 let (status, resolved) =
                     crate::profiles::resolve_rule(hit.rule, &disc, prefs.as_ref());
                 if status == crate::profiles::RuleResolve::Launch {
+                    let launch_url = self.launch_url().to_string();
                     let transformed = resolved
                         .container_name
                         .as_ref()
-                        .map(|name| crate::profiles::container_url(&url, name));
+                        .map(|name| crate::profiles::container_url(&launch_url, name));
                     match crate::browsers::launch_choice(
                         &browser,
-                        &url,
+                        &launch_url,
                         &resolved.args,
                         transformed.as_deref(),
                         &current_env(),
@@ -3661,6 +3892,7 @@ impl eframe::App for PickerApp {
         let mut cleaned_toggled = false;
         let mut empty_height_dirty = false;
         let mut warning_now = false;
+        let mut link_toggle_clicked = false;
         egui::Frame::new()
             .fill(p.bg)
             .inner_margin(Margin::same(14))
@@ -3709,27 +3941,37 @@ impl eframe::App for PickerApp {
                         egui::pos2(ui.cursor().min.x, line_top),
                         egui::pos2(ui.cursor().max.x, ui.cursor().min.y),
                     );
-                    // В очищенном виде подсказка шапки дополнена исходной ссылкой —
-                    // доступ к оригиналу без переключения запускаемого адреса.
-                    let header_tip = if self.use_original || self.original_url.is_none() {
-                        shown_url.clone()
-                    } else {
-                        format!(
+                    // Подсказка шапки: показанный адрес; при очистке следом —
+                    // исходный внутренний, у обёртки — исходная целиком и
+                    // текущий режим запуска.
+                    let mut header_tip = shown_url.clone();
+                    if !self.use_original
+                        && let Some(original_inner) = &self.original_url
+                    {
+                        header_tip = format!(
                             "{}\n{}",
-                            shown_url,
-                            text(lang, "Исходная ссылка: {}").replacen(
-                                "{}",
-                                self.original_url.as_deref().unwrap_or_default(),
-                                1
-                            )
-                        )
-                    };
+                            header_tip,
+                            text(lang, "Исходная ссылка: {}").replacen("{}", original_inner, 1)
+                        );
+                    }
+                    if let Some(wrapper) = &self.wrapper_url {
+                        header_tip = format!(
+                            "{}\n{}\n{}",
+                            header_tip,
+                            text(lang, "Оригинал: {}").replacen("{}", wrapper, 1),
+                            self.open_mode_label(lang)
+                        );
+                    }
                     ui.interact(line, ui.id().with("picker-url"), Sense::hover())
                         .on_hover_text(header_tip);
                     // Индикатор очистки: что удалено и действие переключения на
-                    // исходную ссылку (и обратно). Высота зоны — CLEANED_ZONE_H;
-                    // строка видна в обоих режимах, окно от переключения не прыгает.
-                    if let Some(original) = self.original_url.clone() {
+                    // до-очистный внутренний адрес (и обратно). Высота зоны —
+                    // CLEANED_ZONE_H; строка видна в обоих режимах внутренней
+                    // очистки, окно от переключения не прыгает. В режиме запуска
+                    // через исходную обёртку строка скрыта: очистка к фактически
+                    // уходящему адресу не применяется и не обещается.
+                    if let Some(original) = self.original_url.clone().filter(|_| !self.open_wrapper)
+                    {
                         ui.add_space(4.0);
                         let (action_label, action_accessible) = if self.use_original {
                             (
@@ -3827,18 +4069,71 @@ impl eframe::App for PickerApp {
                 } else {
                     // Заголовок группы — мелкий полужирный вторичный, как
                     // подписи разделов настроек («Порядок в окне выбора»).
-                    // Известный источник входа назван здесь же, без роста
-                    // высоты окна: только имя файла, полный путь — подсказка.
-                    let caption = picker_caption(lang, self.source_exe.as_deref());
-                    let source_tip = self.source_exe.clone().filter(|s| !s.is_empty());
-                    let caption_resp = ui.label(
-                        RichText::new(caption)
-                            .font(anvil_ui::semibold(12.0))
-                            .color(p.weak),
-                    );
-                    if let Some(tip) = source_tip {
-                        caption_resp.on_hover_text(tip);
-                    }
+                    // Слот подписи: слева подпись группы (с источником входа),
+                    // справа у известной обёртки — режим запуска текстом кнопки:
+                    // клик переключает настоящий адрес ↔ исходная обёртка (тот же
+                    // Ctrl+O); высота слота не растёт. Длинная подпись с источником
+                    // режется многоточием раньше режима — строка не переполняется.
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let mode_label = if self.wrapper_url.is_some() {
+                            Some(self.open_mode_label(lang))
+                        } else {
+                            None
+                        };
+                        let mode_w = mode_label.as_ref().map_or(0.0, |m| {
+                            ui.painter()
+                                .layout_no_wrap(
+                                    m.clone(),
+                                    FontId::proportional(12.0),
+                                    p.accent_text,
+                                )
+                                .size()
+                                .x
+                        });
+                        let caption = picker_caption(lang, self.source_exe.as_deref());
+                        let caption_avail = (ui.available_width() - mode_w - 14.0).max(60.0);
+                        let caption_font = anvil_ui::semibold(12.0);
+                        let fitted = crate::settings::fit_to_width(
+                            ui,
+                            &caption,
+                            caption_font.clone(),
+                            caption_avail,
+                        );
+                        let caption_resp =
+                            ui.label(RichText::new(fitted).font(caption_font).color(p.weak));
+                        if let Some(tip) = self.source_exe.clone().filter(|s| !s.is_empty()) {
+                            caption_resp.on_hover_text(tip);
+                        }
+                        if let Some(mode) = mode_label {
+                            let action_tip = self.toggle_action_label(lang);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let resp = ui.label(
+                                    RichText::new(mode)
+                                        .font(anvil_ui::semibold(12.0))
+                                        .color(p.accent_text),
+                                );
+                                let hit = ui.interact(
+                                    resp.rect,
+                                    ui.make_persistent_id("picker-link-mode"),
+                                    Sense::click(),
+                                );
+                                let hit = hit
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text(action_tip.clone());
+                                hit.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        action_tip.clone(),
+                                    )
+                                });
+                                if hit.clicked() {
+                                    link_toggle_clicked = true;
+                                }
+                            });
+                        }
+                    });
                 }
                 ui.add_space(12.0);
 
@@ -4548,12 +4843,19 @@ impl eframe::App for PickerApp {
             // успешного запуска кнопка приглушена и сюда не доходит.
             self.start_url_edit(&ctx);
         }
-        if cleaned_toggled && !self.editing_url {
-            // Переключение очищенный/исходный адрес: высота окна та же (строка
-            // индикатора видна в обоих режимах), только запускаемый адрес.
-            // В правке адреса индикатор скрыт и переключение не применяется —
-            // черновик остаётся тем адресом, с которого правка началась.
+        if cleaned_toggled && !self.editing_url && !self.open_wrapper {
+            // Переключение очищенный/до-очистный внутренний адрес: высота окна
+            // та же (строка индикатора видна в обоих режимах), только
+            // запускаемый адрес. В правке и в режиме обёртки индикатор скрыт
+            // и переключение не применяется.
             self.use_original = !self.use_original;
+        }
+        if link_toggle_clicked && !self.editing_url {
+            // Режим запуска обёртки (подпись у шапки / Ctrl+O): высота следует
+            // за видимостью строки очистки, адрес — только следующий запуск.
+            self.toggle_open_wrapper();
+            let search_visible = self.search_visible();
+            self.apply_height(&ctx, search_visible);
         }
         if url_edit_height_dirty && self.shots.is_none() {
             // Ошибка правки снята правкой черновика: окно возвращается к
@@ -4639,8 +4941,9 @@ impl eframe::App for PickerApp {
                         // уже нет (очистка сброшена) — уходит новый адрес.
                         *slot = Some(crate::ipc::Incoming {
                             url: self
-                                .original_url
+                                .wrapper_url
                                 .clone()
+                                .or_else(|| self.original_url.clone())
                                 .unwrap_or_else(|| self.url.clone()),
                             source_exe: self.source_exe.clone(),
                             force_picker: self.force_picker,
@@ -4704,6 +5007,9 @@ pub fn run_picker_with_preselect(
     empty_reason: Option<PickerEmptyReason>,
 ) -> (ExitCode, Option<crate::ipc::Incoming>) {
     crate::ipc::start_server_once();
+    // Высота и MRU — по настоящему (очищенному внутреннему) адресу, как показ
+    // внутри окна: карточка запоминания для `localhost`-цели не нужна, а
+    // недавний выбор ищется по хосту настоящего адреса.
     let remember_row = remember_visible(&prepared.cleaned.url, browsers.len());
     let custom_norms: std::collections::HashSet<String> = config
         .custom
@@ -4762,7 +5068,7 @@ pub fn run_picker_with_preselect(
         false,
         density_of(config.picker_density),
     );
-    if prepared.cleaned.changed() {
+    if prepared.cleaned.changed() && !prepared.open_wrapper {
         initial_height += CLEANED_ZONE_H;
     }
     let zoom = crate::accent::zoom_factor(config.font_scale_pct());
@@ -5047,6 +5353,9 @@ mod tests {
             original_url: None,
             removed_params: Vec::new(),
             use_original: false,
+            wrapper_url: None,
+            wrapped_outlook: false,
+            open_wrapper: false,
             source_exe: None,
             force_picker: false,
             running: vec![false; browsers.len()],
@@ -5668,6 +5977,256 @@ mod tests {
             !warning.contains("old.example"),
             "старого правила в предупреждении нет: {warning}"
         );
+    }
+
+    #[test]
+    fn wrapped_link_shows_real_url_and_launches_via_safelinks_until_toggled() {
+        // Корпоративная обёртка: показ/хост — настоящие, запуск по
+        // умолчанию — исходный Safe Links; переключение (Ctrl+O/подпись)
+        // ведёт напрямую только для этого показа.
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        let launched =
+            app.apply_incoming_message(&ctx, crate::ipc::Incoming::new(DEMO_WRAPPED_URL));
+        assert!(!launched);
+        assert_eq!(app.url, "https://example.com/some/long/path?query=1");
+        assert_eq!(
+            crate::rules::host_of(&app.url),
+            "example.com",
+            "правила и MRU — по настоящему хосту"
+        );
+        assert_eq!(app.wrapper_url.as_deref(), Some(DEMO_WRAPPED_URL));
+        assert!(app.wrapped_outlook);
+        assert_eq!(app.launch_url(), DEMO_WRAPPED_URL);
+        assert_eq!(app.open_mode_label(Lang::Ru), "Откроется через Safe Links");
+        app.toggle_open_wrapper();
+        assert_eq!(
+            app.launch_url(),
+            "https://example.com/some/long/path?query=1"
+        );
+        assert_eq!(app.open_mode_label(Lang::En), "Opens directly");
+        // Ctrl+O — тот же явный переключатель, обратно к Safe Links.
+        let ctrl_o = egui::Event::Key {
+            key: Key::O,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        };
+        let _ = run_keys(&ctx, &mut app, vec![ctrl_o]);
+        assert_eq!(
+            app.launch_url(),
+            DEMO_WRAPPED_URL,
+            "Ctrl+O вернул запуск через Safe Links"
+        );
+    }
+
+    #[test]
+    fn facebook_link_opens_directly_by_default() {
+        let mut app = test_picker_app();
+        app.apply_link("https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.org%2Fpost&h=AT1");
+        assert_eq!(app.url, "https://example.org/post");
+        assert!(!app.wrapped_outlook);
+        assert_eq!(app.launch_url(), "https://example.org/post");
+        assert_eq!(app.open_mode_label(Lang::Ru), "Откроется напрямую");
+        app.toggle_open_wrapper();
+        assert!(
+            app.launch_url()
+                .starts_with("https://l.facebook.com/l.php?"),
+            "явное переключение открывает исходную обёртку: {}",
+            app.launch_url()
+        );
+    }
+
+    #[test]
+    fn unwrap_disabled_setting_keeps_original_everywhere() {
+        let mut app = test_picker_app();
+        app.config.unwrap_known_links = false;
+        app.apply_link(DEMO_WRAPPED_URL);
+        assert_eq!(app.url, DEMO_WRAPPED_URL);
+        assert!(app.original_url.is_none());
+        assert_eq!(app.launch_url(), DEMO_WRAPPED_URL);
+    }
+
+    fn pct_encode_for_test(s: &str) -> String {
+        let mut out = String::new();
+        for b in s.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'~') {
+                out.push(b as char);
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn wrapped_cleaning_default_launches_wrapper_byte_for_byte_until_explicit_direct() {
+        // Обёртка + включённая очистка: по умолчанию запускается исходная
+        // обёртка побайтно, строка очистки при этом не обещается (скрыта);
+        // прямой очищенный адрес — только явным переключением/Ctrl+O.
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        app.config.clean_tracking = true;
+        let raw = format!(
+            "https://nam04.safelinks.protection.outlook.com/?url={}&data=demo",
+            pct_encode_for_test("https://example.com:8443/secure/page?utm_source=x&id=1")
+        );
+        app.apply_link(&raw);
+        assert_eq!(
+            app.url, "https://example.com:8443/secure/page?id=1",
+            "внутренний очищен"
+        );
+        assert_eq!(
+            app.original_url.as_deref(),
+            Some("https://example.com:8443/secure/page?utm_source=x&id=1")
+        );
+        assert_eq!(app.wrapper_url.as_deref(), Some(raw.as_str()));
+        assert!(
+            app.open_wrapper,
+            "корпоративная цепочка по умолчанию — через обёртку"
+        );
+        assert_eq!(app.launch_url(), raw.as_str(), "запуск — обёртка побайтно");
+        assert!(
+            !app.cleaned_indicator_visible(),
+            "очистка не обещается при запуске обёртки"
+        );
+        assert_eq!(app.open_mode_label(Lang::Ru), "Откроется через Safe Links");
+        // Явное переключение: прямой очищенный, строка очистки появляется.
+        app.toggle_open_wrapper();
+        assert_eq!(
+            app.launch_url(),
+            "https://example.com:8443/secure/page?id=1"
+        );
+        assert!(app.cleaned_indicator_visible());
+        // Переключатель «Оригинал» внутри прямого режима — до-очистный адрес.
+        app.use_original = true;
+        assert_eq!(
+            app.launch_url(),
+            "https://example.com:8443/secure/page?utm_source=x&id=1"
+        );
+        // Обратно через обёртку.
+        app.use_original = false;
+        app.toggle_open_wrapper();
+        assert_eq!(app.launch_url(), raw.as_str());
+        // Настройка прямого перехода: по умолчанию сразу внутренний.
+        app.config.open_safelinks_directly = true;
+        app.apply_link(&raw);
+        assert!(!app.open_wrapper);
+        assert_eq!(
+            app.launch_url(),
+            "https://example.com:8443/secure/page?id=1"
+        );
+    }
+
+    #[test]
+    fn nested_wrapper_launches_outermost_raw_by_default() {
+        // Вложенность Outlook поверх Facebook: по умолчанию уходит внешняя
+        // обёртка целиком побайтно; прямой режим — очищенный настоящий.
+        let mut app = test_picker_app();
+        app.config.clean_tracking = true;
+        let real = "https://example.com/deep?utm_source=x&id=9";
+        let fb = format!(
+            "https://l.facebook.com/l.php?u={}&h=AT1",
+            pct_encode_for_test(real)
+        );
+        let raw = format!(
+            "https://nam04.safelinks.protection.outlook.com/?url={}&data=demo",
+            pct_encode_for_test(&fb)
+        );
+        app.apply_link(&raw);
+        assert_eq!(app.url, "https://example.com/deep?id=9");
+        assert!(app.wrapped_outlook);
+        assert_eq!(app.launch_url(), raw.as_str(), "внешняя обёртка побайтно");
+        app.toggle_open_wrapper();
+        assert_eq!(
+            app.launch_url(),
+            "https://example.com/deep?id=9",
+            "прямо — очищенный настоящий"
+        );
+    }
+
+    #[test]
+    fn ipc_wrapped_during_edit_source_port_path_cleaning_shift() {
+        // IPC во время F2-правки: обёртка с источником и Shift, внутри —
+        // порт+путь+метка. Единый путь: распаковка, очистка внутреннего,
+        // резолвер по цели с источником; Shift — только предвыбор цели,
+        // запуск по умолчанию остался бы исходной обёрткой побайтно.
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        app.config.clean_tracking = true;
+        let sample_exe = app.browsers[2].exe.clone();
+        let demo_exe = app.browsers[1].exe.clone();
+        app.config
+            .rules
+            .push(joint_rule("other.example", &sample_exe, None));
+        app.config.rules.push(joint_rule(
+            "other.example:8443/secure",
+            &demo_exe,
+            Some(r"C:\Tools\mail.exe"),
+        ));
+        let raw = format!(
+            "https://nam04.safelinks.protection.outlook.com/?url={}&data=demo",
+            pct_encode_for_test("https://other.example:8443/secure?utm_source=x&id=1")
+        );
+        app.start_url_edit(&ctx);
+        app.url_edit_text = "https://draft.example/junk".to_string();
+        let closed = app.apply_incoming_message(
+            &ctx,
+            crate::ipc::Incoming {
+                url: raw.clone(),
+                source_exe: Some(r"C:\Tools\mail.exe".to_string()),
+                force_picker: true,
+            },
+        );
+        assert!(!closed, "Shift: прямого запуска нет");
+        assert!(!app.editing_url, "IPC отменил правку");
+        assert!(!app.launched && app.error.is_none());
+        assert_eq!(app.url, "https://other.example:8443/secure?id=1");
+        assert_eq!(app.wrapper_url.as_deref(), Some(raw.as_str()));
+        assert_eq!(
+            app.launch_url(),
+            raw.as_str(),
+            "по умолчанию — обёртка побайтно"
+        );
+        assert_eq!(
+            app.choices[app.selected].browser, 1,
+            "предвыбран победитель резолвера по очищенной цели с источником"
+        );
+    }
+
+    #[test]
+    fn f2_from_wrapped_shows_inner_and_commit_clears_wrapper() {
+        // F2 при обёртке: черновик — показанный внутренний адрес; подтверждение
+        // не запускает и сбрасывает обёртку/очистку (адрес до правки не вернуть).
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        app.config.clean_tracking = true;
+        let raw = format!(
+            "https://nam04.safelinks.protection.outlook.com/?url={}&data=demo",
+            pct_encode_for_test("https://example.com/p?utm_source=x&id=1")
+        );
+        app.apply_link(&raw);
+        app.start_url_edit(&ctx);
+        assert_eq!(
+            app.url_edit_text, "https://example.com/p?id=1",
+            "черновик — внутренний очищенный"
+        );
+        app.url_edit_text = "https://fresh.example/new".to_string();
+        assert!(app.commit_url_edit(&ctx));
+        assert!(
+            !app.launched && app.error.is_none(),
+            "подтверждение не запускает"
+        );
+        assert!(
+            app.wrapper_url.is_none() && !app.open_wrapper,
+            "обёртка сброшена коммитом"
+        );
+        assert_eq!(app.launch_url(), "https://fresh.example/new");
     }
 
     #[test]
@@ -6547,9 +7106,9 @@ mod tests {
     #[test]
     fn help_lists_only_declared_actions() {
         let items = PickerApp::help_items();
-        // 11 пунктов: 9 прежних действий окна + F2 (правка адреса) + Shift
-        // при открытии ссылки.
-        assert_eq!(items.len(), 11);
+        // 12 пунктов: 9 прежних действий окна + F2 (правка адреса) + Shift при
+        // открытии ссылки + Ctrl+O (оригинал/напрямую).
+        assert_eq!(items.len(), 12);
         for (keys, label) in items {
             assert!(!keys.is_empty());
             assert_ne!(text(Lang::En, label), *label, "нет перевода: {label}");

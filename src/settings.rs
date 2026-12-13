@@ -211,6 +211,22 @@ const STRINGS: &[(&str, &str)] = &[
         "Удаляет utm_*, fbclid, gclid и другие рекламные метки до открытия; ссылки с распознанной подписью не трогает. Исходная ссылка доступна в окне выбора.",
         "Removes utm_*, fbclid, gclid and other advertising markers before opening; links with a recognized signature are left untouched. The original link is available in the picker window.",
     ),
+    (
+        "Распаковывать известные редиректы",
+        "Unwrap known redirects",
+    ),
+    (
+        "Открывать Outlook Safe Links напрямую",
+        "Open Outlook Safe Links directly",
+    ),
+    (
+        "Outlook Safe Links и Facebook распознаются локально: в окне выбора и правилах — настоящий адрес. Корпоративную ссылку по умолчанию открываем через Safe Links; напрямую — только этой опцией или переключением в окне выбора. Facebook открывается сразу на настоящий адрес.",
+        "Outlook Safe Links and Facebook are recognised locally: the picker and rules use the real address. Corporate links open via Safe Links by default; directly only with this option or the picker toggle. Facebook opens the real address right away.",
+    ),
+    (
+        "Очистка применяется к настоящему адресу внутри оболочки; пока открывается исходная оболочка, очищенная ссылка не обещается и не запускается.",
+        "Cleaning applies to the real address inside the wrapper; while the original wrapper opens, the cleaned link is neither promised nor launched.",
+    ),
 ];
 
 fn text(lang: Lang, key: &str) -> &str {
@@ -3614,14 +3630,21 @@ impl SettingsApp {
             Err(TestUrlError::Invalid) => return text(lang, "Неверный адрес").to_string(),
             Ok(url) => url,
         };
-        // Проверка решает единым резолвером полного адреса и источника, что
-        // живой вход: порт/путь адреса и источник тестера (пусто — неизвестный,
-        // правил с условием не видно).
-        let test_source = crate::source_app::clean_source_exe(&self.test_source_exe);
-        let hit = crate::rules::best_rule_for_url_source(
+        // Проверка — тот же единый путь подготовки, что живой вход:
+        // известная обёртка распутывается, внутренний адрес чистится,
+        // резолвер полного адреса решает с источником тестера (пусто —
+        // неизвестный, правил с условием не видно). Кнопка «Открыть» уходит
+        // маршруту с исходным адресом и подготовит его заново.
+        let prepared = crate::picker::PreparedUrl::prepare(
             &url,
+            &self.config,
+            Some(self.test_source_exe.clone()),
+            false,
+        );
+        let hit = crate::rules::best_rule_for_url_source(
+            &prepared.cleaned.url,
             &self.config.rules,
-            test_source.as_deref(),
+            prepared.source_exe.as_deref(),
         );
         match hit {
             None => text(lang, "Откроется: окно выбора").to_string(),
@@ -3788,6 +3811,65 @@ impl SettingsApp {
             });
         });
         ui.add_space(14.0);
+        // Известные обёртки: распознавание локально в модуле `link_unwrap`;
+        // корпоративную ссылку по умолчанию ведём через Safe Links.
+        group_label(ui, p, text(lang, "Ссылки"));
+        ui.add_space(6.0);
+        let mut unwrap_known_links = self.config.unwrap_known_links;
+        let mut open_safelinks_directly = self.config.open_safelinks_directly;
+        let mut clean_tracking = self.config.clean_tracking;
+        rest_group_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            widgets::switch(
+                ui,
+                &mut clean_tracking,
+                text(lang, "Очищать параметры отслеживания"),
+            );
+            ui.add_space(4.0);
+            widgets::note(
+                ui,
+                text(
+                    lang,
+                    "Удаляет utm_*, fbclid, gclid и другие рекламные метки до открытия; ссылки с распознанной подписью не трогает. Исходная ссылка доступна в окне выбора.",
+                ),
+            );
+            group_divider(ui, p);
+            widgets::switch(
+                ui,
+                &mut unwrap_known_links,
+                text(lang, "Распаковывать известные редиректы"),
+            );
+            group_divider(ui, p);
+            ui.add_enabled_ui(unwrap_known_links, |ui| {
+                widgets::switch(
+                    ui,
+                    &mut open_safelinks_directly,
+                    text(lang, "Открывать Outlook Safe Links напрямую"),
+                );
+            });
+            ui.add_space(4.0);
+            widgets::note(
+                ui,
+                text(
+                    lang,
+                    "Outlook Safe Links и Facebook распознаются локально: в окне выбора и правилах — настоящий адрес. Корпоративную ссылку по умолчанию открываем через Safe Links; напрямую — только этой опцией или переключением в окне выбора. Facebook открывается сразу на настоящий адрес.",
+                ),
+            );
+            ui.add_space(4.0);
+            widgets::note(
+                ui,
+                text(
+                    lang,
+                    "Очистка применяется к настоящему адресу внутри оболочки; пока открывается исходная оболочка, очищенная ссылка не обещается и не запускается.",
+                ),
+            );
+        });
+        let links_changed = (unwrap_known_links, open_safelinks_directly)
+            != (
+                self.config.unwrap_known_links,
+                self.config.open_safelinks_directly,
+            );
+        ui.add_space(14.0);
         group_label(ui, p, anvil_ui::lang::tr(&ctx, "Обновления"));
         ui.add_space(6.0);
         let updates_before = (common.check_updates, common.prerelease);
@@ -3816,34 +3898,13 @@ impl SettingsApp {
             );
         });
         let updates_changed = (common.check_updates, common.prerelease) != updates_before;
-        // «Ссылки»: опциональная очистка трекинг-параметров до маршрутизации
-        // (по умолчанию выключено; применяется сразу и сохраняется, как прочие
-        // переключатели группы). Сама очистка — модуль `url_clean`.
-        ui.add_space(14.0);
-        group_label(ui, p, text(lang, "Ссылки"));
-        ui.add_space(6.0);
-        let mut clean_tracking = self.config.clean_tracking;
-        rest_group_frame(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            widgets::switch(
-                ui,
-                &mut clean_tracking,
-                text(lang, "Очищать параметры отслеживания"),
-            );
-            ui.add_space(4.0);
-            widgets::note(
-                ui,
-                text(
-                    lang,
-                    "Удаляет utm_*, fbclid, gclid и другие рекламные метки до открытия; ссылки с распознанной подписью не трогает. Исходная ссылка доступна в окне выбора.",
-                ),
-            );
-        });
         let clean_changed = clean_tracking != self.config.clean_tracking;
-        if dirty || appearance_changed || updates_changed || clean_changed {
+        if dirty || appearance_changed || updates_changed || clean_changed || links_changed {
             let theme_before = self.config.theme;
             crate::updates::apply_common_settings(&mut self.config, &common);
             self.config.clean_tracking = clean_tracking;
+            self.config.unwrap_known_links = unwrap_known_links;
+            self.config.open_safelinks_directly = open_safelinks_directly;
             if appearance_changed {
                 self.config.theme = theme_cfg;
                 crate::accent::apply_theme(&ctx, theme_cfg);

@@ -20,10 +20,12 @@
 //! - Не-Windows: всегда `false` (регистрации обработчика там нет).
 
 /// Старший бит `GetAsyncKeyState`: клавиша сейчас удерживается.
+#[cfg(any(windows, test))]
 const DOWN_BIT: i16 = i16::MIN; // 0x8000
 
 /// Чистое решение по трём состояниям (VK_SHIFT, VK_LSHIFT, VK_RSHIFT) —
 /// тестируется без Windows; живой опрос — `shift_held` ниже.
+#[cfg(any(windows, test))]
 pub fn any_shift_down(states: [i16; 3]) -> bool {
     states.iter().any(|state| state & DOWN_BIT != 0)
 }

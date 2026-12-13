@@ -201,6 +201,20 @@ pub struct Settings {
     /// Подписанные ссылки очистка не трогает (см. `url_clean.rs`).
     #[serde(default)]
     pub clean_tracking: bool,
+    /// Распаковывать известные обёртки-редиректы (Outlook Safe Links,
+    /// Facebook) для показа и правил — локально, без запросов; старый файл
+    /// без поля читается включённым (функция по умолчанию работает).
+    #[serde(default = "default_unwrap_known_links")]
+    pub unwrap_known_links: bool,
+    /// Открывать корпоративную ссылку сразу на настоящий адрес, минуя
+    /// проверку Safe Links; по умолчанию — через Safe Links (оригинал),
+    /// прямой переход — только эта опция или явное переключение в picker.
+    #[serde(default)]
+    pub open_safelinks_directly: bool,
+}
+
+fn default_unwrap_known_links() -> bool {
+    true
 }
 
 /// По умолчанию проверки обновлений включены — значение `CommonSettings::default()` кита.
@@ -232,6 +246,8 @@ impl Default for Settings {
             prerelease: false,
             skip_version: None,
             clean_tracking: false,
+            unwrap_known_links: true,
+            open_safelinks_directly: false,
         }
     }
 }
@@ -884,8 +900,10 @@ mod tests {
         assert!(!old.clean_tracking);
         assert!(!Settings::default().clean_tracking);
         // Включённое значение сохраняется и читается обратно.
-        let mut on = Settings::default();
-        on.clean_tracking = true;
+        let on = Settings {
+            clean_tracking: true,
+            ..Default::default()
+        };
         let text = serde_json::to_string(&on).unwrap();
         assert!(text.contains("\"clean_tracking\":true"));
         let loaded: Settings = serde_json::from_str(&text).unwrap();
@@ -908,6 +926,25 @@ mod tests {
         assert_eq!(loaded.theme, ThemeCfg::System);
         assert!(loaded.rules.is_empty() && loaded.custom.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_json_without_link_fields_defaults_unwrap_on_and_safelinks_via_wrapper() {
+        // Старый settings.json полей обёрток не знает: распознавание
+        // включено, корпоративная ссылка идёт через Safe Links.
+        let loaded: Settings = serde_json::from_str("{}").unwrap();
+        assert!(loaded.unwrap_known_links);
+        assert!(!loaded.open_safelinks_directly);
+        let explicit: Settings =
+            serde_json::from_str(r#"{"unwrapKnownLinks":false}"#).unwrap_or_default();
+        // Поля пишутся в snake_case вместе с остальными настройками —
+        // camelCase-вариант не читается и не должен молча менять смысл.
+        assert!(explicit.unwrap_known_links);
+        let off: Settings =
+            serde_json::from_str(r#"{"unwrap_known_links":false,"open_safelinks_directly":true}"#)
+                .unwrap();
+        assert!(!off.unwrap_known_links);
+        assert!(off.open_safelinks_directly);
     }
 
     #[test]

@@ -24,6 +24,7 @@ mod doctor;
 mod exe_icons;
 mod favicon;
 mod ipc;
+mod link_unwrap;
 mod mru;
 mod picker;
 mod profile_icons;
@@ -222,12 +223,18 @@ fn run_url(message: ipc::Incoming) -> ExitCode {
 fn route_once(message: ipc::Incoming) -> RouteStep {
     let url = message.url.clone();
     let config = config::Settings::load();
-    // Опциональная очистка трекинг-параметров ДО маршрутизации (по умолчанию
-    // выключена; ссылки с распознанной подписью модуль не трогает). Точка стыковки с #4:
-    // распаковка обёрток выполняется здесь же, перед этой очисткой, —
-    // чистится уже итоговый адрес после распаковки.
-    let cleaned = url_clean::clean_if_enabled(&url, config.clean_tracking);
-    let url = cleaned.url.clone();
+    // Единая подготовка URL до маршрутизации: известная обёртка сначала
+    // распутывается локально, затем трекинг-параметры чистятся уже из
+    // настоящего (внутреннего) адреса; резолвер решает по очищенному
+    // внутреннему адресу с источником входа, а запускается по умолчанию
+    // исходная обёртка побайтно (см. `PreparedUrl` в picker).
+    let prepared = picker::PreparedUrl::prepare(
+        &url,
+        &config,
+        message.source_exe.clone(),
+        message.force_picker,
+    );
+    let url = prepared.cleaned.url.clone();
     let found = registry::discover();
     // Причина возможного пустого picker — до отсева скрытых/удалённых.
     let empty_reason = config::picker_empty_reason(&found, &config);
@@ -238,9 +245,9 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
         // Единый резолвер полного адреса и источника (CLI-вход; IPC-путь в
         // picker идёт тем же вызовом по принятому сообщению).
         if let Some(hit) =
-            rules::best_rule_for_url_source(&url, &config.rules, message.source_exe.as_deref())
+            rules::best_rule_for_url_source(&url, &config.rules, prepared.source_exe.as_deref())
         {
-            match effective_route(hit.rule.action, message.force_picker) {
+            match effective_route(hit.rule.action, prepared.force_picker) {
                 UrlRoute::Suppress => return RouteStep::Done(ExitCode::SUCCESS),
                 UrlRoute::PickerWithPreselect => {
                     let target_norm = hit.rule.target.as_str();
@@ -263,11 +270,7 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                         profiles::rule_target_choice(idx, hit.rule, &disc, prefs.as_ref())
                     });
                     let (code, retry) = picker::run_picker_with_preselect(
-                        picker::PreparedUrl::new(
-                            cleaned,
-                            message.source_exe.clone(),
-                            message.force_picker,
-                        ),
+                        prepared,
                         picked,
                         config,
                         picked_idx.unwrap_or(0),
@@ -299,13 +302,14 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                     let (status, resolved) =
                         profiles::resolve_rule(hit.rule, &disc, prefs.as_ref());
                     if status == profiles::RuleResolve::Launch {
+                        let launch_url = prepared.launch_url().to_string();
                         let transformed = resolved
                             .container_name
                             .as_ref()
-                            .map(|name| profiles::container_url(&url, name));
+                            .map(|name| profiles::container_url(&launch_url, name));
                         match browsers::launch_choice(
                             browser,
-                            &url,
+                            &launch_url,
                             &resolved.args,
                             transformed.as_deref(),
                             &browsers::current_env(),
@@ -321,28 +325,13 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                     .iter()
                     .position(|b| browsers::normalize_exe(&b.exe) == target_norm)
                     .unwrap_or(0);
-                let (code, retry) = picker::run_picker(
-                    picker::PreparedUrl::new(
-                        cleaned,
-                        message.source_exe.clone(),
-                        message.force_picker,
-                    ),
-                    picked,
-                    config,
-                    selected,
-                    empty_reason,
-                );
+                let (code, retry) =
+                    picker::run_picker(prepared, picked, config, selected, empty_reason);
                 return picker_step(code, retry);
             }
         }
     }
-    let (code, retry) = picker::run_picker(
-        picker::PreparedUrl::new(cleaned, message.source_exe.clone(), message.force_picker),
-        picked,
-        config,
-        0,
-        empty_reason,
-    );
+    let (code, retry) = picker::run_picker(prepared, picked, config, 0, empty_reason);
     picker_step(code, retry)
 }
 
