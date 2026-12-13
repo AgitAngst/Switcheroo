@@ -37,7 +37,7 @@ pub(crate) enum UiAction {
 /// тот же тон, что у групп эталона настроек (#343439 в тёмной теме) — и потому
 /// спокойнее отдельной рамки карточки, но заметнее простого разделителя.
 pub(crate) fn surface_border(p: &Palette) -> egui::Color32 {
-    p.border.lerp_to_gamma(p.border_strong, 0.5)
+    anvil_ui::surfaces_ext::surface_border(p)
 }
 
 /// Плитка значка (слот браузера): тон группы без своей рамки. В HC палитре
@@ -52,19 +52,12 @@ pub(crate) fn tile_fill(p: &Palette) -> egui::Color32 {
 
 /// Заливка и кромка групповой поверхности списка (эталон настроек: radius 10).
 pub(crate) fn group_surface(ui: &egui::Ui, p: &Palette, rect: Rect) {
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(radius::CARD),
-        p.card,
-        Stroke::new(1.0, surface_border(p)),
-        StrokeKind::Inside,
-    );
+    anvil_ui::surfaces_ext::group_surface(ui, p, rect);
 }
 
 /// Разделитель внутри группы: на всю ширину минус 14 с каждого края, 1 px.
 pub(crate) fn inset_divider(ui: &egui::Ui, p: &Palette, x0: f32, x1: f32, y: f32) {
-    ui.painter()
-        .hline(x0..=x1, y, Stroke::new(1.0, surface_border(p)));
+    anvil_ui::surfaces_ext::inset_divider(ui, p, x0, x1, y);
 }
 
 /// Разбить ссылку на хост и остаток пути (порт остаётся в хвосте, как раньше).
