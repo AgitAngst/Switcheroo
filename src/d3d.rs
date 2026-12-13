@@ -62,6 +62,65 @@ impl Window {
     }
 }
 
+/// Передвинуть внешний левый верхний угол окна в физических px: только
+/// позиция (`SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE`), размер, порядок
+/// и активность не меняются. HWND — единственное видимое окно этого потока с
+/// заголовком `Switcheroo`: окно настроек живёт в отдельном процессе позже
+/// picker, а окно снимков называется иначе. Нужно потому, что anvil-d3d
+/// `ViewportCommand::OuterPosition` не обрабатывает (только Close и
+/// Screenshot), а `WindowHandle` позицию не выставляет.
+pub(crate) fn move_window(x: i32, y: i32) {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumThreadWindows, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, SWP_NOACTIVATE,
+        SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    };
+
+    unsafe extern "system" fn find(hwnd: HWND, data: LPARAM) -> i32 {
+        unsafe {
+            let slot = &mut *(data as *mut Option<HWND>);
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let len = GetWindowTextLengthW(hwnd);
+            if len <= 0 {
+                return 1;
+            }
+            let mut buf = vec![0u16; len as usize + 1];
+            let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if n <= 0 {
+                return 1;
+            }
+            if String::from_utf16_lossy(&buf[..n as usize]) == "Switcheroo" {
+                *slot = Some(hwnd);
+                return 0;
+            }
+            1
+        }
+    }
+
+    unsafe {
+        let mut found: Option<HWND> = None;
+        EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(find),
+            &mut found as *mut Option<HWND> as LPARAM,
+        );
+        if let Some(hwnd) = found {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
 /// Открыть окно по [`Options`] и крутить цикл `anvil_d3d` до закрытия.
 ///
 /// Снимки (`screenshot`) — за экранами физической точкой [-32000, -32000]

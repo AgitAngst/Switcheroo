@@ -2666,16 +2666,49 @@ impl PickerApp {
         // создания (440 компактно / 560 крупно); плотность в открытом picker
         // не меняется, но каждый apply_height (поиск, ошибка, раскрытие)
         // шлёт обе стороны заново.
-        let size = Vec2::new(
-            picker_width(self.config.picker_density),
-            self.window_height(search_visible),
-        );
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut height = self.window_height(search_visible);
+        // Живое окно: высота не выше потолка монитора (рабочая область с
+        // рамкой и зумом), а рост у нижнего края поднимает окно, чтобы низ не
+        // уходил за панель задач (приёмка 13.12.2026: 150%, зона ошибки,
+        // низ на 78 px за областью). Снимки `--screenshot` не трогаем: их
+        // высота задаётся сценой, а не рабочим столом.
+        #[cfg(windows)]
+        let move_to = if self.shots.is_none() {
+            let outer = ctx.input(|i| i.viewport().outer_rect).map(|rect| {
+                let ppp = ctx.pixels_per_point();
+                let to_px = |v: f32| (v * ppp).round() as i32;
+                [
+                    to_px(rect.min.x),
+                    to_px(rect.min.y),
+                    to_px(rect.max.x),
+                    to_px(rect.max.y),
+                ]
+            });
+            match outer.and_then(|o| {
+                crate::cursor_placement::fit_live_window(o, height, ctx.zoom_factor())
+            }) {
+                Some((cap, top_left)) => {
+                    height = height.min(cap);
+                    Some(top_left)
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        let size = Vec2::new(picker_width(self.config.picker_density), height);
         // Windows (anvil-d3d): команда InnerSize оболочкой игнорируется —
         // размер ставится прямым вызовом сохранённого окна. Границы окна
         // (min/max) заданы один раз при создании через `crate::d3d::Options`,
         // эта высота всегда внутри них. Окна нет (тесты) — прежняя команда.
+        // Позиция поправляется до ресайза: окно растёт уже от поднятого
+        // верха, промежуточный кадр за край не выходит.
         #[cfg(windows)]
         if let Some(window) = &self.window {
+            if let Some([x, y]) = move_to {
+                crate::d3d::move_window(x, y);
+            }
             window.set_inner_size(size, ctx.pixels_per_point());
             return;
         }
@@ -6399,20 +6432,20 @@ pub fn run_picker_with_preselect(
     // ниже): окно создаётся при факторе 1.0 и вырастает на зум, а зум окно
     // не двигает — кламп по базе при 125/150% у края уводил окно за рабочую
     // область (J1). Недоступна — прежний центр экрана (`centered` ниже).
-    let position = match config.picker_position {
-        crate::config::PickerPosition::AtCursor => {
-            crate::cursor_placement::picker_position(width, initial_height, zoom)
+    // Высота старта тоже обрезается рабочей областью монитора (с рамкой и
+    // зумом): окно создаётся целиком видимым и на малом экране, и при 150%.
+    let place = match config.picker_position {
+        crate::config::PickerPosition::AtCursor => crate::cursor_placement::StartPlace::Cursor,
+        crate::config::PickerPosition::Centered => crate::cursor_placement::StartPlace::Centered,
+        crate::config::PickerPosition::Last => {
+            crate::cursor_placement::StartPlace::Last(config.picker_last_position)
         }
-        crate::config::PickerPosition::Centered => {
-            crate::cursor_placement::centered_picker_position(width, initial_height, zoom)
-        }
-        crate::config::PickerPosition::Last => crate::cursor_placement::last_picker_position(
-            config.picker_last_position,
-            width,
-            initial_height,
-            zoom,
-        ),
     };
+    let start =
+        crate::cursor_placement::picker_start(width, initial_height, zoom, MAX_WINDOW_H, place);
+    let initial_height = start.height;
+    let max_height = start.cap;
+    let position = start.position;
     // Стартовый размер и границы — базовые точки × зум из настроек: окно
     // создаётся при факторе 1.0, зум ставится в конструкторе приложения
     // (см. `accent::builder_size`); после зума в окне те же точки, что при
@@ -6427,8 +6460,8 @@ pub fn run_picker_with_preselect(
         // границы — база × zoom (`accent::builder_size`), позиция логическая
         // из `cursor_placement`, центр средствами бэкенда — только без неё.
         let size = crate::accent::builder_size([width, initial_height], zoom);
-        let min_size = crate::accent::builder_size([width, 180.0], zoom);
-        let max_size = crate::accent::builder_size([width, 720.0], zoom);
+        let min_size = crate::accent::builder_size([width, 180.0f32.min(max_height)], zoom);
+        let max_size = crate::accent::builder_size([width, max_height], zoom);
         let options = crate::d3d::Options {
             title: "Switcheroo".to_string(),
             size: egui::vec2(size[0], size[1]),
@@ -6472,8 +6505,11 @@ pub fn run_picker_with_preselect(
             viewport: egui::ViewportBuilder::default()
                 .with_title("Switcheroo")
                 .with_inner_size(crate::accent::builder_size([width, initial_height], zoom))
-                .with_min_inner_size(crate::accent::builder_size([width, 180.0], zoom))
-                .with_max_inner_size(crate::accent::builder_size([width, 720.0], zoom))
+                .with_min_inner_size(crate::accent::builder_size(
+                    [width, 180.0f32.min(max_height)],
+                    zoom,
+                ))
+                .with_max_inner_size(crate::accent::builder_size([width, max_height], zoom))
                 .with_resizable(true),
             centered: position.is_none(),
             persist_window: false,
@@ -8609,6 +8645,43 @@ mod tests {
         assert_eq!(app.window_height(false), base + 16.0);
         app.empty_needed_h = base - 16.0;
         assert_eq!(app.window_height(false), base);
+    }
+
+    #[test]
+    fn error_height_capped_by_small_screen_monitor() {
+        // Самый высокий живой кадр (зона ошибки) при 150% на экране 1366×768:
+        // окно выбора в базе 720, но монитор с рамкой даёт потолок ~464 —
+        // `apply_height` берёт минимум, и низ окна не уходит за работу.
+        let mut app = test_picker_app();
+        app.error = Some((
+            "Example Browser".to_string(),
+            "The system cannot find the file specified".to_string(),
+        ));
+        let tallest = app.window_height(false);
+        assert_eq!(tallest, 720.0, "обычный кадр ошибки упирается в предел 720");
+        let small = crate::cursor_placement::WorkArea {
+            x: 0.0,
+            y: 0.0,
+            w: 1366.0,
+            h: 728.0,
+        };
+        let cap = crate::cursor_placement::height_cap(small, (16.0, 31.0), 1.5).unwrap();
+        let live = tallest.min(cap);
+        assert!(
+            live < 500.0,
+            "на малом экране при 150% окно ниже 500 точек: {live}"
+        );
+        assert!(live * 1.5 + 31.0 <= 728.0 + 0.01, "выросшее окно в работе");
+        // Основной монитор (1390 px работы при 125% DPI) на зуме 125%:
+        // потолок выше 720 — обычная раскладка не меняется.
+        let big = crate::cursor_placement::WorkArea {
+            x: 0.0,
+            y: 0.0,
+            w: 2048.0,
+            h: 1112.0,
+        };
+        let big_cap = crate::cursor_placement::height_cap(big, (16.0, 31.0), 1.25).unwrap();
+        assert_eq!(tallest.min(big_cap), 720.0);
     }
 
     #[test]
