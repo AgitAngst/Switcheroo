@@ -885,35 +885,63 @@ pub(crate) fn remember_card(
 
 /// Нижняя строка окна: слева «↑ ↓ Выбор · Enter Открыть», справа кнопка
 /// «Все клавиши». Одна строка по макету; возвращает ответ кнопки и признак
-/// активации (клик или Enter/Space при фокусе).
-pub(crate) fn footer_row(ui: &mut egui::Ui, p: &Palette, lang: Lang) -> (egui::Response, bool) {
+/// активации (клик или Enter/Space при фокусе). В правке адреса
+/// (`editing=true`) подсказки те же клавиши, но с правдивыми действиями —
+/// «Enter Подтвердить · Esc Отмена»: стрелки поле не двигают, Enter браузер
+/// не открывает, противоречащих подписей в правке нет.
+pub(crate) fn footer_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    lang: Lang,
+    editing: bool,
+) -> (egui::Response, bool) {
     ui.add_space(8.0);
     let mut activated = false;
     let response = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for (i, key) in ["↑", "↓"].iter().enumerate() {
-                if i > 0 {
-                    ui.add_space(2.0);
+            if editing {
+                let _ = widgets::kbd(ui, "Enter");
+                ui.add_space(5.0);
+                ui.label(
+                    RichText::new(text(lang, "Подтвердить"))
+                        .font(FontId::proportional(12.5))
+                        .color(p.weak),
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new("·").size(12.5).color(p.faint));
+                ui.add_space(8.0);
+                let _ = widgets::kbd(ui, "Esc");
+                ui.add_space(5.0);
+                ui.label(
+                    RichText::new(text(lang, "Отмена"))
+                        .font(FontId::proportional(12.5))
+                        .color(p.weak),
+                );
+            } else {
+                for (i, key) in ["↑", "↓"].iter().enumerate() {
+                    if i > 0 {
+                        ui.add_space(2.0);
+                    }
+                    let _ = widgets::kbd(ui, key);
                 }
-                let _ = widgets::kbd(ui, key);
+                ui.add_space(5.0);
+                ui.label(
+                    RichText::new(text(lang, "Выбор"))
+                        .font(FontId::proportional(12.5))
+                        .color(p.weak),
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new("·").size(12.5).color(p.faint));
+                ui.add_space(8.0);
+                let _ = widgets::kbd(ui, "Enter");
+                ui.add_space(5.0);
+                ui.label(
+                    RichText::new(text(lang, "Открыть"))
+                        .font(FontId::proportional(12.5))
+                        .color(p.weak),
+                );
             }
-            ui.add_space(5.0);
-            ui.label(
-                RichText::new(text(lang, "Выбор"))
-                    .font(FontId::proportional(12.5))
-                    .color(p.weak),
-            );
-            ui.add_space(8.0);
-            ui.label(RichText::new("·").size(12.5).color(p.faint));
-            ui.add_space(8.0);
-            let _ = widgets::kbd(ui, "Enter");
-            ui.add_space(5.0);
-            ui.label(
-                RichText::new(text(lang, "Открыть"))
-                    .font(FontId::proportional(12.5))
-                    .color(p.weak),
-            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let resp = widgets::button(
                     ui,

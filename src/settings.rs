@@ -194,6 +194,15 @@ const STRINGS: &[(&str, &str)] = &[
     ("У курсора", "At cursor"),
     ("По центру экрана", "Centered on screen"),
     ("Последнее положение", "Last position"),
+    ("Ссылки", "Links"),
+    (
+        "Очищать параметры отслеживания",
+        "Remove tracking parameters",
+    ),
+    (
+        "Удаляет utm_*, fbclid, gclid и другие рекламные метки до открытия; ссылки с распознанной подписью не трогает. Исходная ссылка доступна в окне выбора.",
+        "Removes utm_*, fbclid, gclid and other advertising markers before opening; links with a recognized signature are left untouched. The original link is available in the picker window.",
+    ),
 ];
 
 fn text(lang: Lang, key: &str) -> &str {
@@ -3601,9 +3610,34 @@ impl SettingsApp {
             );
         });
         let updates_changed = (common.check_updates, common.prerelease) != updates_before;
-        if dirty || appearance_changed || updates_changed {
+        // «Ссылки»: опциональная очистка трекинг-параметров до маршрутизации
+        // (по умолчанию выключено; применяется сразу и сохраняется, как прочие
+        // переключатели группы). Сама очистка — модуль `url_clean`.
+        ui.add_space(14.0);
+        group_label(ui, p, text(lang, "Ссылки"));
+        ui.add_space(6.0);
+        let mut clean_tracking = self.config.clean_tracking;
+        rest_group_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            widgets::switch(
+                ui,
+                &mut clean_tracking,
+                text(lang, "Очищать параметры отслеживания"),
+            );
+            ui.add_space(4.0);
+            widgets::note(
+                ui,
+                text(
+                    lang,
+                    "Удаляет utm_*, fbclid, gclid и другие рекламные метки до открытия; ссылки с распознанной подписью не трогает. Исходная ссылка доступна в окне выбора.",
+                ),
+            );
+        });
+        let clean_changed = clean_tracking != self.config.clean_tracking;
+        if dirty || appearance_changed || updates_changed || clean_changed {
             let theme_before = self.config.theme;
             crate::updates::apply_common_settings(&mut self.config, &common);
+            self.config.clean_tracking = clean_tracking;
             if appearance_changed {
                 self.config.theme = theme_cfg;
                 crate::accent::apply_theme(&ctx, theme_cfg);
