@@ -213,6 +213,16 @@ const STRINGS: &[(&str, &str)] = &[
     ("Открыть через Safe Links", "Open via Safe Links"),
     ("Открыть оригинал", "Open the original link"),
     ("Оригинал / напрямую", "Original / directly"),
+    (
+        "Несколько правил совпало одинаково точно — показаны только их варианты",
+        "Several rules match equally precisely — showing only their options",
+    ),
+    (
+        "Несколько правил совпало одинаково точно — показаны все браузеры",
+        "Several rules match equally precisely — showing all browsers",
+    ),
+    ("Показать все", "Show all"),
+    ("Только совпавшие", "Only the tied rules"),
 ];
 
 /// Id поля поиска picker — по нему Ctrl+F/Ctrl+K передают фокус полю.
@@ -380,6 +390,12 @@ const URL_EDIT_ERROR_H: f32 = 18.0;
 /// строка 20 (подпись и текстовое действие переключения на оригинал);
 /// видна, только когда очистка действительно что-то удалила.
 const CLEANED_ZONE_H: f32 = 24.0;
+/// Строка ничьей правил под подписью группы: зазор 4 + строка 20
+/// (объяснение и текстовое действие «Показать все»/«Только совпавшие»);
+/// видна, только когда активна ничья разных целей при спрашивающей
+/// настройке и список отфильтрован до соперничающих вариантов (или
+/// развёрнут пользователем обратно ко всем — действие переключает).
+const TIE_ZONE_H: f32 = 24.0;
 /// Выдуманный текст отказа сохранения для снимков `--save-error` и сцены
 /// `save-error` (только демо-окно; реальный файл снимками не трогается).
 pub(crate) const SHOT_SAVE_ERROR: &str = "The system cannot find the path specified. (os error 3)";
@@ -600,6 +616,119 @@ fn preselect_expansions(
         }
     }
     (expanded_browsers, expanded_profiles)
+}
+
+/// Один соперничающий вариант ничьей правил: браузер списка picker и
+/// профиль/контейнер его правила (`None` — правило без профиля, вариант
+/// целиком браузерный; его подстроки при раскрытии тоже варианты).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TieTarget {
+    /// Индекс браузера в списке picker этого показа.
+    pub browser: usize,
+    /// Профиль правила; `None` — строка браузера целиком.
+    pub profile: Option<String>,
+    /// Контейнер правила при заданном профиле.
+    pub container: Option<String>,
+}
+
+impl TieTarget {
+    /// Видимый выбор принадлежит этому варианту: строка браузера — родитель
+    /// любого варианта своего браузера; подстрока профиля — при том же
+    /// профиле (контейнеры этого профиля при правиле без контейнера —
+    /// его же группа); подстрока контейнера при заданном контейнере
+    /// правила — только он сам. Одинаковый профиль/контейнер у нескольких
+    /// правил даёт один вариант ещё на входе (дедуп в
+    /// `rules::RuleResolution::Tie`), а здесь строки не повторяются по построению.
+    fn matches(&self, choice: &crate::profiles::Choice) -> bool {
+        if choice.browser != self.browser {
+            return false;
+        }
+        if choice.kind == crate::profiles::ChoiceKind::Browser {
+            return true;
+        }
+        let Some(pid) = &self.profile else {
+            return true;
+        };
+        if choice.profile.as_deref() != Some(pid.as_str()) {
+            return false;
+        }
+        if choice.kind == crate::profiles::ChoiceKind::Profile {
+            return true;
+        }
+        match &self.container {
+            None => true,
+            Some(cid) => choice.container.as_deref() == Some(cid.as_str()),
+        }
+    }
+}
+
+/// Варианты ничьей для показа: единый резолвер (`rules` — общий расчёт
+/// ранга) по адресу и источнику этого показа; пусто, когда ничьей нет,
+/// спрашивающая настройка выключена (старое поведение по порядку) или
+/// ни один соперничающий браузер не виден в списке picker (скрыт,
+/// удалён, не найден) — тогда окно показывает всё без фильтра, как раньше.
+/// Представители ничьи уже без дублей по цели; недоступный профиль
+/// правила вариантом не становится, но его строка браузера остаётся
+/// родителем варианта и видна фильтрации.
+pub(crate) fn tie_target_keys(
+    browsers: &[Browser],
+    config: &crate::config::Settings,
+    url: &str,
+    source_exe: Option<&str>,
+) -> Vec<TieTarget> {
+    if !config.ask_on_rule_tie {
+        return Vec::new();
+    }
+    let resolution = crate::rules::resolution_for_url_source(url, &config.rules, source_exe);
+    let mut keys: Vec<TieTarget> = Vec::new();
+    for hit in resolution.tied_rules() {
+        let Some(browser) = browsers
+            .iter()
+            .position(|b| crate::browsers::normalize_exe(&b.exe) == hit.rule.target)
+        else {
+            continue;
+        };
+        let key = TieTarget {
+            browser,
+            profile: hit.rule.profile.as_ref().map(|p| p.profile.clone()),
+            container: hit.rule.profile.as_ref().and_then(|p| p.container.clone()),
+        };
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
+/// Индексы выборов, принадлежащих хотя бы одному варианту ничьи.
+pub(crate) fn tie_filtered_indices(
+    choices: &[crate::profiles::Choice],
+    keys: &[TieTarget],
+) -> Vec<usize> {
+    choices
+        .iter()
+        .enumerate()
+        .filter(|(_, choice)| keys.iter().any(|key| key.matches(choice)))
+        .map(|(idx, _)| idx)
+        .collect()
+}
+
+/// Демо-варианты сцены `tie`: профиль Default у первого демо-браузера и
+/// второй браузер целиком — фильтр показывает строку и подстроку первого
+/// и строку третьего, остальные демо-браузеры скрыты до «Показать все».
+pub(crate) fn tie_demo_keys() -> Vec<TieTarget> {
+    vec![
+        TieTarget {
+            browser: 0,
+            profile: Some("Default".to_string()),
+            container: None,
+        },
+        TieTarget {
+            browser: 2,
+            profile: None,
+            container: None,
+        },
+    ]
 }
 
 /// Демо-обнаружение профилей для снимков: выдуманные Example (Chromium, 3 профиля)
@@ -851,6 +980,9 @@ pub(crate) enum Scene {
     /// Корпоративная ссылка Safe Links: шапка показывает настоящий адрес,
     /// рядом с подписью — режим запуска «Откроется через Safe Links».
     Wrapped,
+    /// Ничья правил разных целей: список отфильтрован до соперничающих
+    /// вариантов, строка объяснения с действием «Показать все».
+    Tie,
 }
 
 impl Scene {
@@ -871,6 +1003,7 @@ impl Scene {
             "url-edit" => Scene::UrlEdit,
             "cleaned" => Scene::Cleaned,
             "wrapped" => Scene::Wrapped,
+            "tie" => Scene::Tie,
             _ => Scene::List,
         }
     }
@@ -893,6 +1026,7 @@ impl Scene {
             Scene::UrlEdit => "url-edit",
             Scene::Cleaned => "cleaned",
             Scene::Wrapped => "wrapped",
+            Scene::Tie => "tie",
         }
     }
 }
@@ -974,7 +1108,7 @@ impl Shots {
 
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
-    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped] [--tab browsers|rules|program] [--scroll-bottom]
+    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie] [--tab browsers|rules|program] [--scroll-bottom]
     /// [--dialog editor|rule|about] [--remember] [--favicon] [--scale 1.0|1.25|1.5]
     /// [--density large|compact]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
@@ -1102,6 +1236,19 @@ impl Shots {
             Scene::UrlEdit => [width, shots_list_h + URL_EDIT_ERROR_H],
             // Как список, плюс строка индикатора очистки под шапкой.
             Scene::Cleaned => [width, shots_list_h + CLEANED_ZONE_H],
+            // Только соперничающие демо-варианты плюс строка ничьей под подписью.
+            Scene::Tie => {
+                let demo = demo_choices();
+                let kept: Vec<crate::profiles::Choice> =
+                    tie_filtered_indices(&demo, &tie_demo_keys())
+                        .into_iter()
+                        .map(|i| demo[i].clone())
+                        .collect();
+                [
+                    width,
+                    choices_height(&kept, true, remember_shot, false, density) + TIE_ZONE_H,
+                ]
+            }
             // Снимок программной вкладки — высотой окна в максимуме: иначе
             // секция «Данные» уезжает под сгиб прокрутки и в снимок не попадает.
             Scene::Settings => [
@@ -1378,6 +1525,16 @@ struct PickerApp {
     /// `config.save()`), чтобы фактический сбой и повтор гонялись временными
     /// файлами без касания настоящих настроек.
     persist_path: Option<PathBuf>,
+    /// Соперничающие варианты ничьей правил этого показа (пусто — ничьей
+    /// нет или ни один вариант не виден в списке): видимый список
+    /// пересекается с ними, пока не нажато «Показать все». Пересчитывается
+    /// единым резолвером при старте, принятом по IPC адресе и подтверждении
+    /// правки адреса (F2); поиск пересекается с фильтром, а не заменяет его.
+    tie_targets: Vec<TieTarget>,
+    /// Пользователь развернул список обратно ко всем браузерам действием
+    /// строки ничьи: фильтр снят на этот показ, варианты ничьи сохранены
+    /// для возврата «Только совпавшие».
+    tie_show_all: bool,
 }
 
 /// Предсобранные данные одной подстроки (профиль/контейнер) для панельного
@@ -1491,7 +1648,11 @@ impl PickerApp {
         // MRU по хосту ссылки: предвыбор правила («Показать выбор») сильнее и
         // порядок не трогает; без него недавний выбор разворачивает свою
         // группу, уходит первым и выбирается сам (см. mru.rs).
-        let mru_entry = if preselect.is_none() {
+        // Ничья равной наивысшей специфичности с разными целями (общий
+        // резолвер адреса+источника): варианты ничьи видны отфильтрованно,
+        // правило сильнее MRU, как предвыбор правила.
+        let tie_targets = tie_target_keys(&browsers, &config, &url, source_exe.as_deref());
+        let mru_entry = if preselect.is_none() && tie_targets.is_empty() {
             mru.entry_for_host(&crate::rules::host_of(&url)).cloned()
         } else {
             None
@@ -1499,6 +1660,17 @@ impl PickerApp {
         let mru_active = mru_entry.is_some();
         let (mut expanded_browsers, mut expanded_profiles) =
             preselect_expansions(&browsers, preselect.as_ref());
+        // Профиль/контейнер соперничающего варианта разворачивается на показ,
+        // как предвыбор правила, — иначе вариант спрятан в свёрнутой группе.
+        for key in &tie_targets {
+            if let (Some(pid), Some(browser)) = (&key.profile, browsers.get(key.browser)) {
+                let norm = crate::browsers::normalize_exe(&browser.exe);
+                expanded_browsers.insert(norm.clone());
+                if key.container.is_some() {
+                    expanded_profiles.insert(format!("{norm}|{pid}"));
+                }
+            }
+        }
         if let Some(synth) = mru_entry
             .as_ref()
             .and_then(|entry| crate::mru::synthetic_choice(entry, &browsers))
@@ -1539,6 +1711,20 @@ impl PickerApp {
                     })
                     .unwrap_or(0)
             });
+        // Ничья сильнее MRU и запасного порядка: выбран обязан быть
+        // соперничающий вариант (предвыбор первого сохраняет, если попал).
+        let selected = if tie_targets.is_empty()
+            || choices
+                .get(selected)
+                .is_some_and(|c| tie_targets.iter().any(|key| key.matches(c)))
+        {
+            selected
+        } else {
+            choices
+                .iter()
+                .position(|c| tie_targets.iter().any(|key| key.matches(c)))
+                .unwrap_or(selected)
+        };
         // Один снимок процессов на показ окна (не на кадр): как кэш значков.
         let running_names = crate::running::snapshot_running_names();
         let running = crate::running::running_flags(
@@ -1595,6 +1781,8 @@ impl PickerApp {
             save_error: None,
             warning_on: false,
             persist_path: None,
+            tie_targets,
+            tie_show_all: false,
         }
     }
 
@@ -1752,7 +1940,9 @@ impl PickerApp {
     /// сам; записи нет — прежний MRU-порядок старого адреса откатывается
     /// перестройкой в исходный порядок. Правило нового хоста здесь не
     /// применяется: правка живёт внутри уже открытого выбора, а не новым
-    /// маршрутом (автоматического запуска по Enter нет вовсе).
+    /// маршрутом (автоматического запуска по Enter нет вовсе). Ничья
+    /// нового адреса — не запуск, а фильтр вариантов: её пересчитывает
+    /// вызывающий (`sync_tie_for_url` поверх MRU-синхронизации).
     fn sync_mru_for_url(&mut self) {
         // Выбор до перестройки списков: без MRU-записи нового хоста тот же
         // выбор (по составу) остаётся выбранным и после отката порядка —
@@ -1789,6 +1979,47 @@ impl PickerApp {
             {
                 self.selected = pos;
             }
+            self.clamp_selected_to_filter();
+        }
+    }
+
+    /// Пересчитать ничью правил текущего адреса (`self.url` +
+    /// `source_exe` показа) тем же единым резолвером, что старт и IPC:
+    /// варианты равной наивысшей специфичности с разными целями
+    /// разворачиваются и отфильтровывают список, без ничьи фильтр снят
+    /// (полный список). `preselect_first` — выбрать первый видимый
+    /// вариант ничьи (подтверждение F2 и принятый адрес), иначе выбор
+    /// только клампится в фильтр.
+    fn sync_tie_for_url(&mut self, preselect_first: bool) {
+        self.tie_targets = tie_target_keys(
+            &self.browsers,
+            &self.config,
+            &self.url,
+            self.source_exe.as_deref(),
+        );
+        self.tie_show_all = false;
+        if self.tie_targets.is_empty() {
+            self.clamp_selected_to_filter();
+            return;
+        }
+        for key in self.tie_targets.clone() {
+            if let (Some(pid), Some(browser)) =
+                (key.profile.as_ref(), self.browsers.get(key.browser))
+            {
+                let norm = crate::browsers::normalize_exe(&browser.exe);
+                self.expanded_browsers.insert(norm.clone());
+                if key.container.is_some() {
+                    self.expanded_profiles.insert(format!("{norm}|{pid}"));
+                }
+            }
+        }
+        self.rebuild_choices();
+        if preselect_first {
+            let filtered = self.filtered();
+            if let Some(first) = filtered.first() {
+                self.selected = *first;
+            }
+        } else {
             self.clamp_selected_to_filter();
         }
     }
@@ -1833,6 +2064,10 @@ impl PickerApp {
                 self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
                 self.warning_on = false;
                 self.sync_mru_for_url();
+                // Ничья нового адреса — фильтр вариантов этого показа:
+                // пересчитана поверх MRU тем же резолвером (без ничьи
+                // прежний фильтр старого адреса снят, список полон).
+                self.sync_tie_for_url(true);
                 ctx.memory_mut(|m| m.surrender_focus(url_edit_id()));
                 let search_visible = self.search_visible();
                 self.apply_height(ctx, search_visible);
@@ -1867,12 +2102,35 @@ impl PickerApp {
     }
 
     fn filtered(&self) -> Vec<usize> {
-        filtered_indices(
+        let found = filtered_indices(
             &self.choices,
             &self.browsers,
             &self.discovered,
             &self.search_query,
-        )
+        );
+        // Фильтр ничьи пересекается с поиском, а не заменяется им: запрос
+        // по несоперничающему браузеру даёт пустой результат, по
+        // соперничающему — его варианты. «Показать все» фильтр снимает,
+        // поиск при этом продолжает работать как раньше.
+        if self.tie_targets.is_empty() || self.tie_show_all {
+            found
+        } else {
+            found
+                .into_iter()
+                .filter(|&idx| {
+                    self.tie_targets
+                        .iter()
+                        .any(|key| key.matches(&self.choices[idx]))
+                })
+                .collect()
+        }
+    }
+
+    /// Строка ничьи видна, только когда ничья активна, есть браузеры и
+    /// не идёт правка адреса (на время F2 скрыта вместе с индикатором
+    /// очистки; после подтверждения пересчитывается по новому адресу).
+    fn tie_banner_visible(&self) -> bool {
+        !self.tie_targets.is_empty() && !self.browsers.is_empty() && !self.editing_url
     }
 
     /// Выбор после смены фильтра/развёрнутости: прежний, если проходит фильтр,
@@ -1912,6 +2170,9 @@ impl PickerApp {
         }
         if self.cleaned_indicator_visible() && !self.editing_url {
             h += CLEANED_ZONE_H;
+        }
+        if self.tie_banner_visible() {
+            h += TIE_ZONE_H;
         }
         if let Some(message) = &self.save_error {
             h += save_error_block_height(message);
@@ -2139,6 +2400,8 @@ impl PickerApp {
             save_error: None,
             warning_on: false,
             persist_path: None,
+            tie_targets: Vec::new(),
+            tie_show_all: false,
         }
     }
 
@@ -2392,6 +2655,7 @@ impl PickerApp {
                 | Scene::Cleaned
                 | Scene::UrlEdit
                 | Scene::Wrapped
+                | Scene::Tie
                 | Scene::Help
                 | Scene::HelpSmall
                 | Scene::HelpMin => {
@@ -2519,6 +2783,21 @@ impl PickerApp {
                     action: crate::rules::RuleAction::Open,
                     source_exe: None,
                 });
+            }
+            if item.scene == Scene::Tie {
+                // Демо-ничья: варианты из `tie_demo_keys`, первая группа
+                // развёрнута (профиль варианта виден без клика по шеврону).
+                self.tie_targets = tie_demo_keys();
+                self.tie_show_all = false;
+                self.expanded_browsers = [crate::browsers::normalize_exe(
+                    &crate::picker::demo_browsers()[0].exe,
+                )]
+                .into_iter()
+                .collect();
+                self.expanded_profiles.clear();
+            } else {
+                self.tie_targets.clear();
+                self.tie_show_all = false;
             }
             self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
             self.choices = crate::profiles::build_choices(
@@ -3769,25 +4048,34 @@ impl PickerApp {
         let mut preselect_browser: Option<usize> = None;
         // Тот же единый резолвер, что у CLI-входа: полный адрес + источник
         // принятого сообщения (Shift предвыбирает ту же цель, но не запускает).
-        if let Some(hit) = crate::rules::best_rule_for_url_source(
+        // Ничья разных целей при спрашивающей настройке прямого запуска не
+        // даёт вовсе (окно покажет варианты ниже); «Показать выбор» и
+        // «Не открывать» по IPC тоже не запускают — только предвыбор.
+        let resolution = crate::rules::resolution_for_url_source(
             &url,
             &self.config.rules,
             self.source_exe.as_deref(),
-        ) && let Some(bi) = self
-            .browsers
-            .iter()
-            .position(|b| crate::browsers::normalize_exe(&b.exe) == hit.rule.target)
+        );
+        let tie_active = self.config.ask_on_rule_tie && resolution.is_tie();
+        if let Some(rule) = resolution.winner_rule()
+            && let Some(bi) = self
+                .browsers
+                .iter()
+                .position(|b| crate::browsers::normalize_exe(&b.exe) == rule.target)
         {
             preselect_browser = Some(bi);
             let browser = self.browsers[bi].clone();
             // `force_picker` (Shift у отправителя): прямого запуска нет —
             // окно остаётся с предвыбором браузера правила ниже.
-            if browser.exists && incoming_may_direct_launch(self.force_picker) {
+            if !tie_active
+                && rule.action == crate::rules::RuleAction::Open
+                && browser.exists
+                && incoming_may_direct_launch(self.force_picker)
+            {
                 let norm = crate::browsers::normalize_exe(&browser.exe);
                 let disc = self.discovered.get(&norm).cloned().unwrap_or_default();
                 let prefs = self.config.profiles_for(&norm).cloned();
-                let (status, resolved) =
-                    crate::profiles::resolve_rule(hit.rule, &disc, prefs.as_ref());
+                let (status, resolved) = crate::profiles::resolve_rule(rule, &disc, prefs.as_ref());
                 if status == crate::profiles::RuleResolve::Launch {
                     let launch_url = self.launch_url().to_string();
                     let transformed = resolved
@@ -3819,10 +4107,15 @@ impl PickerApp {
                     .position(|c| c.browser == bi && c.kind == crate::profiles::ChoiceKind::Browser)
             })
             .unwrap_or(0);
+        // Ничья принятого адреса заменяет прежний фильтр целиком (новый
+        // показ): варианты разворачиваются, выбор клампится в фильтр —
+        // предвыбор браузера победителя (строка-родитель) при этом жив.
+        self.sync_tie_for_url(false);
+        let tie_now = !self.tie_targets.is_empty();
         // MRU нового адреса — как при открытии: правило сильнее, без него
         // недавний выбор этого хоста разворачивается, уходит первым и
         // выбирается сам.
-        if preselect_browser.is_some() {
+        if preselect_browser.is_some() || tie_now {
             self.mru_active = false;
         } else {
             let entry = self
@@ -3893,6 +4186,7 @@ impl eframe::App for PickerApp {
         let mut empty_height_dirty = false;
         let mut warning_now = false;
         let mut link_toggle_clicked = false;
+        let mut tie_toggled = false;
         egui::Frame::new()
             .fill(p.bg)
             .inner_margin(Margin::same(14))
@@ -4133,6 +4427,79 @@ impl eframe::App for PickerApp {
                                 }
                             });
                         }
+                    });
+                }
+                // Строка ничьи под подписью группы (и под полем поиска,
+                // когда оно занимает слот): слева объяснение, справа
+                // текстовое действие переключения фильтра акцентом —
+                // тот же приём, что у индикатора очистки выше; зона
+                // TIE_ZONE_H в формуле высоты. В правке адреса скрыта.
+                if self.tie_banner_visible() {
+                    ui.add_space(4.0);
+                    let (explain, action_label) = if self.tie_show_all {
+                        (
+                            text(
+                                lang,
+                                "Несколько правил совпало одинаково точно — показаны все браузеры",
+                            ),
+                            text(lang, "Только совпавшие"),
+                        )
+                    } else {
+                        (
+                            text(
+                                lang,
+                                "Несколько правил совпало одинаково точно — показаны только их варианты",
+                            ),
+                            text(lang, "Показать все"),
+                        )
+                    };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let action_font = anvil_ui::semibold(12.5);
+                        let action_galley = ui.painter().layout_no_wrap(
+                            action_label.to_string(),
+                            action_font,
+                            p.accent_text,
+                        );
+                        let action_w = action_galley.size().x.max(20.0);
+                        let text_w = (ui.available_width() - action_w - 10.0).max(40.0);
+                        let fitted = crate::settings::fit_to_width(
+                            ui,
+                            explain,
+                            FontId::proportional(12.5),
+                            text_w,
+                        );
+                        ui.label(
+                            RichText::new(fitted)
+                                .font(FontId::proportional(12.5))
+                                .color(p.weak),
+                        )
+                        .on_hover_text(explain);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (rect, response) =
+                                ui.allocate_exact_size(Vec2::new(action_w, 20.0), Sense::click());
+                            ui.painter().galley(
+                                egui::pos2(
+                                    rect.left(),
+                                    rect.center().y - action_galley.size().y / 2.0,
+                                ),
+                                action_galley,
+                                p.accent_text,
+                            );
+                            let response = response.on_hover_cursor(CursorIcon::PointingHand);
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    true,
+                                    action_label.to_string(),
+                                )
+                            });
+                            if response.clicked()
+                                || crate::switcheroo_ui::keyboard_activated(ui, &response)
+                            {
+                                tie_toggled = true;
+                            }
+                        });
                     });
                 }
                 ui.add_space(12.0);
@@ -4843,6 +5210,16 @@ impl eframe::App for PickerApp {
             // успешного запуска кнопка приглушена и сюда не доходит.
             self.start_url_edit(&ctx);
         }
+        if tie_toggled && !self.editing_url {
+            // Переключение фильтра ничьи на этот показ: варианты и строка
+            // остаются, список разворачивается ко всем или обратно к
+            // соперничающим; выбор клампится в новый фильтр, окно следует
+            // за высотой отфильтрованного списка.
+            self.tie_show_all = !self.tie_show_all;
+            self.clamp_selected_to_filter();
+            let search_visible = self.search_visible();
+            self.apply_height(&ctx, search_visible);
+        }
         if cleaned_toggled && !self.editing_url && !self.open_wrapper {
             // Переключение очищенный/до-очистный внутренний адрес: высота окна
             // та же (строка индикатора видна в обоих режимах), только
@@ -5398,6 +5775,8 @@ mod tests {
             save_error: None,
             warning_on: false,
             persist_path: None,
+            tie_targets: Vec::new(),
+            tie_show_all: false,
         }
     }
 
@@ -7091,6 +7470,205 @@ mod tests {
         );
         assert!(!closed);
         assert_eq!(app.selected, want, "предвыбран браузер общего правила");
+    }
+
+    fn tie_rule(pattern: &str, target_exe: &str) -> crate::rules::Rule {
+        crate::rules::Rule {
+            pattern: pattern.to_string(),
+            target: crate::browsers::normalize_exe(target_exe),
+            enabled: true,
+            profile: None,
+            action: crate::rules::RuleAction::Open,
+            source_exe: None,
+        }
+    }
+
+    #[test]
+    fn tie_filters_to_competing_browsers_and_show_all_restores() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        let demos = demo_browsers();
+        app.config.rules = vec![
+            tie_rule("example.com", &demos[0].exe),
+            tie_rule("*.example.com", &demos[2].exe),
+        ];
+        app.sync_tie_for_url(true);
+        assert_eq!(app.tie_targets.len(), 2);
+        assert!(app.tie_banner_visible());
+        let shown: Vec<usize> = app
+            .filtered()
+            .iter()
+            .map(|&idx| app.choices[idx].browser)
+            .collect();
+        assert!(
+            shown.iter().all(|browser| *browser == 0 || *browser == 2),
+            "только соперничающие браузеры: {shown:?}"
+        );
+        assert!(
+            app.filtered().iter().any(|&idx| {
+                app.choices[idx].browser == 0
+                    && app.choices[idx].kind == crate::profiles::ChoiceKind::Browser
+            }),
+            "первый вариант виден и выбран"
+        );
+        assert_eq!(app.choices[app.selected].browser, 0);
+        // Поиск пересекается с фильтром, а не отменяет его.
+        app.search_query = "demo".to_string();
+        assert!(
+            app.filtered().is_empty(),
+            "несоперничающий совпал поиском — скрыт ничьей"
+        );
+        app.search_query = "sample".to_string();
+        assert_eq!(app.filtered().len(), 1, "соперничающий поиском найден");
+        app.search_query.clear();
+        // «Показать все» возвращает полный список на этот показ.
+        app.tie_show_all = true;
+        assert_eq!(app.filtered().len(), app.choices.len());
+        assert!(
+            app.tie_banner_visible(),
+            "строка ничьи видна и в развёрнутом виде"
+        );
+    }
+
+    #[test]
+    fn tie_same_profile_target_is_not_duplicated_in_filter() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        let demos = demo_browsers();
+        let with_profile = |pattern: &str, exe: &str, profile: &str| {
+            let mut rule = tie_rule(pattern, exe);
+            rule.profile = Some(crate::rules::ProfileRef {
+                profile: profile.to_string(),
+                container: None,
+            });
+            rule
+        };
+        app.config.rules = vec![
+            with_profile("example.com", &demos[0].exe, "Default"),
+            with_profile("*.example.com", &demos[0].exe, "Default"),
+            tie_rule("example.com", &demos[2].exe),
+        ];
+        app.sync_tie_for_url(true);
+        assert_eq!(app.tie_targets.len(), 2, "дубль профиля снят в вариантах");
+        let shown: Vec<&crate::profiles::Choice> = app
+            .filtered()
+            .iter()
+            .map(|&idx| &app.choices[idx])
+            .collect();
+        // Первый браузер: только строка браузера и профиль Default, не остальные.
+        assert!(
+            shown.iter().all(|choice| {
+                choice.browser == 2
+                    || choice.kind == crate::profiles::ChoiceKind::Browser
+                    || choice.profile.as_deref() == Some("Default")
+            }),
+            "чужие профили скрыты: {shown:?}"
+        );
+        assert!(
+            shown.iter().any(|choice| {
+                choice.browser == 0 && choice.profile.as_deref() == Some("Default")
+            }),
+            "вариант-профиль показан один раз"
+        );
+    }
+
+    #[test]
+    fn tie_recomputed_on_f2_commit_and_cleared_without_tie() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        let demos = demo_browsers();
+        app.config.rules = vec![
+            tie_rule("example.com", &demos[0].exe),
+            tie_rule("*.example.com", &demos[2].exe),
+            tie_rule("other.example", &demos[3].exe),
+            tie_rule("*.other.example", &demos[4].exe),
+        ];
+        app.sync_tie_for_url(true);
+        assert!(
+            app.tie_targets
+                .iter()
+                .all(|key| key.browser == 0 || key.browser == 2)
+        );
+        app.start_url_edit(&ctx);
+        assert!(
+            !app.tie_banner_visible(),
+            "на время правки строка ничьи скрыта"
+        );
+        app.url_edit_text = "https://other.example/page".to_string();
+        assert!(app.commit_url_edit(&ctx));
+        assert!(
+            app.tie_targets
+                .iter()
+                .all(|key| key.browser == 3 || key.browser == 4),
+            "фильтр нового адреса: {:?}",
+            app.tie_targets
+        );
+        assert_eq!(
+            app.choices[app.selected].browser, 3,
+            "первый вариант нового адреса"
+        );
+        // Адрес без ничьи: фильтр снят, список полный.
+        app.start_url_edit(&ctx);
+        app.url_edit_text = "https://quiet.example/".to_string();
+        assert!(app.commit_url_edit(&ctx));
+        assert!(app.tie_targets.is_empty());
+        assert_eq!(app.filtered().len(), app.choices.len());
+    }
+
+    #[test]
+    fn tie_incoming_never_launches_directly_and_old_first_keeps_order() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let demos = demo_browsers();
+        // Ничья «Открыть сразу»: принятый адрес не запускает ни цель
+        // (выдуманный exe дал бы ошибку), а показывает варианты.
+        let mut app = test_picker_app();
+        app.config.rules = vec![
+            tie_rule("example.com", &demos[0].exe),
+            tie_rule("*.example.com", &demos[2].exe),
+        ];
+        let closed =
+            app.apply_incoming_message(&ctx, crate::ipc::Incoming::new("https://example.com/tie"));
+        assert!(!closed);
+        assert!(!app.tie_targets.is_empty());
+        assert!(app.error.is_none(), "прямого запуска при ничьей не было");
+        assert_eq!(
+            app.choices[app.selected].browser, 0,
+            "предвыбор первого варианта"
+        );
+        // Старый порядок: фильтр выключен настройкой, ничьи в окне нет.
+        let mut app = test_picker_app();
+        app.config.rules = vec![
+            tie_rule("example.com", &demos[0].exe),
+            tie_rule("*.example.com", &demos[2].exe),
+        ];
+        app.config.ask_on_rule_tie = false;
+        app.sync_tie_for_url(true);
+        assert!(app.tie_targets.is_empty());
+        assert_eq!(app.filtered().len(), app.choices.len());
+    }
+
+    #[test]
+    fn incoming_do_nothing_preselects_without_launch() {
+        // «Не открывать» по IPC в открытом окне — без неожиданного запуска:
+        // окно живо, цель предвыбрана, ошибки запуска нет.
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        let demos = demo_browsers();
+        let mut rule = tie_rule("example.com", &demos[0].exe);
+        rule.action = crate::rules::RuleAction::DoNothing;
+        app.config.rules = vec![rule];
+        let closed = app.apply_incoming_message(
+            &ctx,
+            crate::ipc::Incoming::new("https://example.com/blocked"),
+        );
+        assert!(!closed);
+        assert!(app.error.is_none(), "«Не открывать» ничего не запустило");
+        assert_eq!(app.choices[app.selected].browser, 0);
     }
 
     #[test]

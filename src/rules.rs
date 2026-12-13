@@ -20,6 +20,10 @@
 //! сильнее общего правила, далее — более раннее правило в списке;
 //! выключенные не участвуют, правило с несовпавшим источником не участвует.
 //! Шаблоны без порта/пути/масок сравниваются ровно как раньше.
+//! Равный наивысший ранг с разными целями — ничья
+//! ([`RuleResolution::Tie`], дубли одной цели сняты): вызывающие без
+//! спрашивающей настройки берут первого по порядку, окно выбора —
+//! соперничающие варианты (см. `resolution_for_url_source`).
 
 use serde::{Deserialize, Serialize};
 
@@ -681,20 +685,69 @@ pub fn find_duplicate_rule(
     })
 }
 
-/// Лучшее включённое правило для адреса при известном источнике — единый
-/// резолвер маршрутизации, IPC, тестера и превью запоминания: сначала
-/// специфичность URL (класс exact>domain>zone, порт, путь, метки, точный
-/// хост, буквальность маски), при полном равенстве шаблона — совпавшее
-/// условие по источнику сильнее общего правила, затем раньше в списке.
-/// Шаблоны с портом/путём, не совпавшие с адресом, и правила с условием,
-/// не совпавшим с источником (или источник неизвестен), не участвуют.
-pub fn best_rule_for_target_source<'a>(
+/// Общий ранг совпавшего правила: специфичность URL (`class` exact>domain>
+/// zone, затем заданность/конкретность порта и пути, метки, точный хост и
+/// буквальность маски — тот же порядок, что ключ [`score`]) и совпавшее
+/// условие по источнику. Больший ранг — специфичнее; равные ранги при
+/// разных целях — ничья (см. [`RuleResolution`]). Порядок списка правил
+/// в ранг не входит: он только разрешает ничью у вызывающих, которым
+/// нужно прежнее поведение «первое побеждает» ([`best_rule_for_target_source`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RuleRank {
+    /// Класс шаблона: exact — 3, domain/маска-домен — 2, zone — 1.
+    pub class: u8,
+    /// Заданность/конкретность порта шаблона (0 — порт не задан).
+    pub port: i32,
+    /// Заданность/конкретность пути шаблона (0 — путь не задан).
+    pub path: i32,
+    /// Число меток хоста/суффикса шаблона.
+    pub labels: usize,
+    /// Хост адреса равен суффиксу шаблона точно.
+    pub exact_host: bool,
+    /// Буквальность маски хоста: литеральные символы минус `*`/`?`.
+    pub literal: i64,
+    /// У правила есть условие по источнику и оно совпало с источником входа.
+    pub source_specific: bool,
+}
+
+impl RuleRank {
+    fn from_key(key: (ScoreKey, bool)) -> Self {
+        let ((class, port, path, labels, exact_host, literal), source_specific) = key;
+        RuleRank {
+            class,
+            port,
+            path,
+            labels,
+            exact_host,
+            literal,
+            source_specific,
+        }
+    }
+}
+
+/// Одно совпавшее включённое правило с его общим рангом и позицией в
+/// исходном списке (индекс — тай-брейкер порядка и доказательство для
+/// тестера: при равном ранге раньше в списке то, у кого индекс меньше).
+#[derive(Debug, Clone, Copy)]
+pub struct RankedRule<'a> {
+    pub rule: &'a Rule,
+    pub index: usize,
+    pub rank: RuleRank,
+}
+
+/// Все совпавшие включённые правила адреса при известном источнике,
+/// упорядоченные единым расчётом ранга: сначала больший ранг
+/// (специфичность URL, затем совпадение источника), при равном ранге —
+/// раньше в списке. Выключенные, с несовпавшим источником, с
+/// неразбираемым шаблоном и не совпавшие с адресом не участвуют — ровно
+/// те же исключения, что у [`best_rule_for_target_source`].
+pub fn ranked_rules_for_target_source<'a>(
     target: &Target,
     rules: &'a [Rule],
     source_exe: Option<&str>,
-) -> Option<Match<'a>> {
-    let mut best: Option<((ScoreKey, bool), &Rule)> = None;
-    for rule in rules {
+) -> Vec<RankedRule<'a>> {
+    let mut ranked: Vec<RankedRule<'a>> = Vec::new();
+    for (index, rule) in rules.iter().enumerate() {
         if !rule.enabled {
             continue;
         }
@@ -710,16 +763,148 @@ pub fn best_rule_for_target_source<'a>(
         let Some(found) = score(target, &pattern) else {
             continue;
         };
-        let found = (found, rule_source.is_some());
-        let replace = match best {
-            None => true,
-            Some((current, _)) => found > current,
-        };
-        if replace {
-            best = Some((found, rule));
+        ranked.push(RankedRule {
+            rule,
+            index,
+            rank: RuleRank::from_key((found, rule_source.is_some())),
+        });
+    }
+    ranked.sort_by(|a, b| b.rank.cmp(&a.rank).then_with(|| a.index.cmp(&b.index)));
+    ranked
+}
+
+/// Все совпавшие правила для текста ссылки при известном источнике —
+/// точка входа тестера проверки ссылки и окна выбора (общий расчёт
+/// ранга один: [`ranked_rules_for_target_source`]).
+#[allow(dead_code)] // API тестера проверки ссылки (#11) и тестов; живой путь идёт через resolution_for_url_source
+pub fn ranked_rules_for_url_source<'a>(
+    url: &str,
+    rules: &'a [Rule],
+    source_exe: Option<&str>,
+) -> Vec<RankedRule<'a>> {
+    ranked_rules_for_target_source(&target_of(url), rules, source_exe)
+}
+
+/// Итог единого резолвера с ничьей: несколько правил с одинаковой
+/// наивысшей специфичностью URL и источника, но разными целями
+/// (целевой браузер плюс профиль/контейнер), — ничья, а не молчаливый
+/// первый по порядку. Точка входа тестера (#11) и окна выбора:
+/// [`resolution_for_url_source`].
+#[derive(Debug, Clone)]
+pub enum RuleResolution<'a> {
+    /// Ни одно включённое правило адреса не совпало.
+    None,
+    /// Одно лучше всех по рангу — или высшая группа после снятия дублей
+    /// по цели свелась к одному варианту (тот же браузер, профиль и
+    /// контейнер у нескольких правил не дублируются).
+    Winner(Match<'a>),
+    /// Несколько разных целей при одинаковом наивысшем ранге. Представители
+    /// — по одному на цель (нормализованный exe цели + профиль/контейнер),
+    /// в порядке списка правил; первый — тот же победитель, что у
+    /// [`best_rule_for_url_source`] (прежний порядок), остальные —
+    /// соперничающие варианты равной силы. Действие (`Open`/`ShowPicker`/
+    /// `DoNothing`) в ничью не входит: оно маршрутное свойство правила,
+    /// и вызывающий решает ничью целиком (окно без прямого запуска).
+    Tie(Vec<Match<'a>>),
+}
+
+impl<'a> RuleResolution<'a> {
+    /// Победитель прежнего порядка (первый среди равных) — для маршрутов
+    /// старого поведения и предвыбора в окне; `None` при отсутствии совпадений.
+    pub fn winner_rule(&self) -> Option<&'a Rule> {
+        match self {
+            RuleResolution::None => None,
+            RuleResolution::Winner(hit) => Some(hit.rule),
+            RuleResolution::Tie(reps) => reps.first().map(|hit| hit.rule),
         }
     }
-    best.map(|(_, rule)| Match { rule })
+
+    /// Ничья разных целей при одинаковом наивысшем ранге.
+    pub fn is_tie(&self) -> bool {
+        matches!(self, RuleResolution::Tie(_))
+    }
+
+    /// Представители соперничающих целей ничьи в порядке списка; пусто вне ничьи.
+    pub fn tied_rules(&self) -> &[Match<'a>] {
+        match self {
+            RuleResolution::Tie(reps) => reps,
+            _ => &[],
+        }
+    }
+}
+
+/// Ключ цели правила для снятия дублей ничьи: нормализованный exe цели
+/// плюс выбранный профиль/контейнер как есть. Тот же браузер с другим
+/// профилем или контейнером — другая цель; тот же профиль/контейнер —
+/// одна и та же, даже если шаблоны записаны по-разному (ранги при этом
+/// уже равны — иначе правило не попало в высшую группу).
+fn tie_target_key(rule: &Rule) -> (String, Option<ProfileRef>) {
+    (
+        crate::browsers::normalize_exe(&rule.target),
+        rule.profile.clone(),
+    )
+}
+
+/// Резолвер адреса и источника с ничьей — единый путь маршрутизации,
+/// IPC, тестера и превью запоминания: сначала специфичность URL (класс
+/// exact>domain>zone, порт, путь, метки, точный хост, буквальность
+/// маски), при полном равенстве шаблона — совпавшее условие по
+/// источнику сильнее общего правила. Оставшиеся равные с разными
+/// целями — [`RuleResolution::Tie`] (дубли одной цели сняты); прежний
+/// порядок списка решает только внутри [`RuleResolution::winner_rule`].
+pub fn best_resolution_for_target_source<'a>(
+    target: &Target,
+    rules: &'a [Rule],
+    source_exe: Option<&str>,
+) -> RuleResolution<'a> {
+    let ranked = ranked_rules_for_target_source(target, rules, source_exe);
+    let Some(top) = ranked.first() else {
+        return RuleResolution::None;
+    };
+    let top_rank = top.rank;
+    let mut reps: Vec<Match<'a>> = Vec::new();
+    let mut seen: Vec<(String, Option<ProfileRef>)> = Vec::new();
+    for entry in ranked.iter().filter(|entry| entry.rank == top_rank) {
+        let key = tie_target_key(entry.rule);
+        if !seen.contains(&key) {
+            seen.push(key);
+            reps.push(Match { rule: entry.rule });
+        }
+    }
+    if reps.len() > 1 {
+        RuleResolution::Tie(reps)
+    } else {
+        RuleResolution::Winner(Match { rule: top.rule })
+    }
+}
+
+/// Резолвер для текста ссылки при известном источнике — точка входа
+/// тестера проверки ссылки (#11) и окна выбора при ничьей.
+pub fn resolution_for_url_source<'a>(
+    url: &str,
+    rules: &'a [Rule],
+    source_exe: Option<&str>,
+) -> RuleResolution<'a> {
+    best_resolution_for_target_source(&target_of(url), rules, source_exe)
+}
+
+/// Лучшее включённое правило для адреса при известном источнике — единый
+/// резолвер маршрутизации, IPC, тестера и превью запоминания: сначала
+/// специфичность URL (класс exact>domain>zone, порт, путь, метки, точный
+/// хост, буквальность маски), при полном равенстве шаблона — совпавшее
+/// условие по источнику сильнее общего правила, затем раньше в списке.
+/// Шаблоны с портом/путём, не совпавшие с адресом, и правила с условием,
+/// не совпавшим с источником (или источник неизвестен), не участвуют.
+/// Семантика прежняя (первый среди равных); ничью разных целей видит
+/// [`best_resolution_for_target_source`].
+pub fn best_rule_for_target_source<'a>(
+    target: &Target,
+    rules: &'a [Rule],
+    source_exe: Option<&str>,
+) -> Option<Match<'a>> {
+    ranked_rules_for_target_source(target, rules, source_exe)
+        .first()
+        .map(|entry| Match { rule: entry.rule })
 }
 
 /// Лучшее включённое правило для адреса без известного источника.
@@ -1650,5 +1835,160 @@ mod tests {
             find_duplicate_rule(&rules, None, &pattern, None, Some(r"c:\tools\chat.exe")),
             None
         );
+    }
+
+    fn rule_to(pattern: &str, target: &str) -> Rule {
+        let mut r = rule(pattern);
+        r.target = target.to_string();
+        r
+    }
+
+    #[test]
+    fn resolution_ties_equal_rank_distinct_targets_in_list_order() {
+        // Разная запись одного домена (`example.com` и `*.example.com`) —
+        // один ранг; разные цели — ничья, первый прежний победитель.
+        let rules = [
+            rule_to("example.com", "first"),
+            rule_to("*.example.com", "second"),
+        ];
+        let resolution = resolution_for_url_source("https://example.com/page", &rules, None);
+        assert!(resolution.is_tie());
+        assert_eq!(resolution.winner_rule().unwrap().target, "first");
+        let tied: Vec<&str> = resolution
+            .tied_rules()
+            .iter()
+            .map(|hit| hit.rule.target.as_str())
+            .collect();
+        assert_eq!(tied, ["first", "second"]);
+        // Прежняя точка входа семантику не меняет: первый по порядку.
+        assert_eq!(
+            best_rule_for_url("https://example.com/page", &rules)
+                .unwrap()
+                .rule
+                .target,
+            "first"
+        );
+        // Ранги представителей равны (общий расчёт один на всех).
+        let ranked = ranked_rules_for_url_source("https://example.com/page", &rules, None);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].rank, ranked[1].rank);
+        assert_eq!((ranked[0].index, ranked[1].index), (0, 1));
+    }
+
+    #[test]
+    fn resolution_dedupes_same_target_and_profile_only() {
+        let profile = |name: &str| ProfileRef {
+            profile: name.to_string(),
+            container: None,
+        };
+        // Тот же браузер и профиль у двух равных правил — один вариант.
+        let mut first = rule_to("example.com", "same");
+        first.profile = Some(profile("Profile 1"));
+        let mut second = rule_to("*.example.com", "same");
+        second.profile = Some(profile("Profile 1"));
+        second.action = RuleAction::ShowPicker;
+        let rules = [first, second];
+        let resolution = resolution_for_url_source("https://example.com/", &rules, None);
+        assert!(!resolution.is_tie(), "дубль цели ничьей не даёт");
+        assert_eq!(resolution.winner_rule().unwrap().target, "same");
+        assert_eq!(
+            ranked_rules_for_url_source("https://example.com/", &rules, None).len(),
+            2
+        );
+        // Тот же браузер, другой профиль — уже разные цели.
+        let mut other_profile = rule_to("example.com", "same");
+        other_profile.profile = Some(profile("Profile 2"));
+        let rules = [rules[0].clone(), other_profile];
+        let resolution = resolution_for_url_source("https://example.com/", &rules, None);
+        assert!(resolution.is_tie());
+        assert_eq!(resolution.tied_rules().len(), 2);
+        // Контейнер тоже различает цели.
+        let mut with_container = rules[0].clone();
+        with_container.profile = Some(ProfileRef {
+            profile: "Profile 1".to_string(),
+            container: Some("2".to_string()),
+        });
+        let rules = [rules[0].clone(), with_container];
+        assert!(resolution_for_url_source("https://example.com/", &rules, None).is_tie());
+    }
+
+    #[test]
+    fn resolution_higher_specificity_wins_over_later_equal_group() {
+        // Точный хост позже домена, но классом выше: ничьей нет.
+        let rules = [
+            rule_to("example.com", "domain"),
+            rule_to("=example.com", "exact"),
+        ];
+        let resolution = resolution_for_url_source("https://example.com/", &rules, None);
+        assert!(!resolution.is_tie());
+        assert_eq!(resolution.winner_rule().unwrap().target, "exact");
+        // Порт конкретнее голого домена на том же адресе.
+        let rules = [
+            rule_to("example.com", "bare"),
+            rule_to("example.com:8443", "ported"),
+        ];
+        let resolution = resolution_for_url_source("https://example.com:8443/x", &rules, None);
+        assert_eq!(resolution.winner_rule().unwrap().target, "ported");
+        // Два портовых с разными целями на своём порту — ничья.
+        let rules = [
+            rule_to("example.com:8443", "one"),
+            rule_to("*.example.com:8443", "two"),
+        ];
+        assert!(resolution_for_url_source("https://example.com:8443/x", &rules, None).is_tie());
+        assert!(
+            resolution_for_url_source("https://example.com:9999/x", &rules, None)
+                .winner_rule()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn resolution_source_specificity_breaks_then_ties_at_equal_source() {
+        let generic = rule_to("example.com", "generic");
+        let mut specific = rule_from("example.com", Some(r"c:\tools\mail.exe"));
+        specific.target = "specific".to_string();
+        let rules = [generic.clone(), specific.clone()];
+        // Совпавший источник старше общего при равном URL — не ничья.
+        let resolution =
+            resolution_for_url_source("https://example.com/", &rules, Some(r"c:\tools\mail.exe"));
+        assert!(!resolution.is_tie());
+        assert_eq!(resolution.winner_rule().unwrap().target, "specific");
+        // Чужой источник: источниковое исключено, общее одно.
+        let resolution =
+            resolution_for_url_source("https://example.com/", &rules, Some(r"c:\tools\chat.exe"));
+        assert_eq!(resolution.winner_rule().unwrap().target, "generic");
+        // Два источниковых правила одного источника и URL — ничья.
+        let mut second_specific = specific.clone();
+        second_specific.target = "specific-two".to_string();
+        let rules = [specific, second_specific];
+        let resolution =
+            resolution_for_url_source("https://example.com/", &rules, Some(r"c:\tools\mail.exe"));
+        assert!(resolution.is_tie());
+        assert_eq!(resolution.winner_rule().unwrap().target, "specific");
+    }
+
+    #[test]
+    fn ranked_rules_sort_by_rank_then_index_and_skip_ineligible() {
+        let mut disabled = rule_to("=example.com", "disabled-exact");
+        disabled.enabled = false;
+        let rules = [
+            rule_to("example.com", "domain-first"),
+            disabled,
+            rule_to("not a host", "invalid"),
+            rule_to("*.com", "zone"),
+            rule_to("*.example.com", "domain-second"),
+        ];
+        let ranked = ranked_rules_for_url_source("https://example.com/", &rules, None);
+        let targets: Vec<&str> = ranked
+            .iter()
+            .map(|entry| entry.rule.target.as_str())
+            .collect();
+        // Доменная пара (равный ранг, по индексу), затем зона классом ниже;
+        // выключенный exact и неразбираемый шаблон не участвуют.
+        assert_eq!(targets, ["domain-first", "domain-second", "zone"]);
+        assert_eq!(ranked[0].rank.class, 2);
+        assert_eq!(ranked[2].rank.class, 1);
+        assert!(ranked[0].rank > ranked[2].rank);
+        assert_eq!(ranked[1].index, 4);
     }
 }

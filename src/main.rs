@@ -196,6 +196,50 @@ fn effective_route(action: rules::RuleAction, force_picker: bool) -> UrlRoute {
     }
 }
 
+/// Решение маршрута после единого резолвера (`rules::RuleResolution`):
+/// ничья разных целей при спрашивающей настройке никогда не запускает
+/// напрямую и не подавляет молча — всегда окно выбора (внутри picker
+/// отфильтрует соперничающие варианты); без настройки ничья идёт
+/// прежним порядком (победитель — первое правило высшей группы).
+enum RouteDecision<'a> {
+    NoMatch,
+    Suppress,
+    /// Окно с предвыбором `rule` (при ничьей — первого представителя;
+    /// `tie` — что окно покажет только соперничающие варианты).
+    Picker {
+        rule: &'a rules::Rule,
+        tie: bool,
+    },
+    Direct {
+        rule: &'a rules::Rule,
+    },
+}
+
+fn decide_route<'a>(
+    resolution: &'a rules::RuleResolution<'a>,
+    ask_on_tie: bool,
+    force_picker: bool,
+) -> RouteDecision<'a> {
+    let winner = match resolution.winner_rule() {
+        Some(rule) => rule,
+        None => return RouteDecision::NoMatch,
+    };
+    if resolution.is_tie() && ask_on_tie {
+        return RouteDecision::Picker {
+            rule: winner,
+            tie: true,
+        };
+    }
+    match effective_route(winner.action, force_picker) {
+        UrlRoute::Suppress => RouteDecision::Suppress,
+        UrlRoute::PickerWithPreselect => RouteDecision::Picker {
+            rule: winner,
+            tie: false,
+        },
+        UrlRoute::Direct => RouteDecision::Direct { rule: winner },
+    }
+}
+
 /// Ссылка целиком: singleton захватывается один раз на входе (второй
 /// GUI-запуск уходит в IPC уже существующему экземпляру, как раньше), дальше
 /// — цикл `drive_routes`: один проход маршрута (`route_once`), а из пустого
@@ -243,92 +287,95 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
     let lower = url.to_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
         // Единый резолвер полного адреса и источника (CLI-вход; IPC-путь в
-        // picker идёт тем же вызовом по принятому сообщению).
-        if let Some(hit) =
-            rules::best_rule_for_url_source(&url, &config.rules, prepared.source_exe.as_deref())
-        {
-            match effective_route(hit.rule.action, prepared.force_picker) {
-                UrlRoute::Suppress => return RouteStep::Done(ExitCode::SUCCESS),
-                UrlRoute::PickerWithPreselect => {
-                    let target_norm = hit.rule.target.as_str();
-                    let picked_idx = picked
-                        .iter()
-                        .position(|b| browsers::normalize_exe(&b.exe) == target_norm);
-                    let preselect = picked_idx.and_then(|idx| {
-                        let browser = &picked[idx];
-                        let disc = if hit.rule.profile.is_none()
-                            || config
-                                .custom
-                                .iter()
-                                .any(|c| config::custom_norm(&c.command) == target_norm)
-                        {
-                            profiles::Discovered::default()
-                        } else {
-                            profiles::discover(browser)
-                        };
-                        let prefs = config.profiles_for(target_norm).cloned();
-                        profiles::rule_target_choice(idx, hit.rule, &disc, prefs.as_ref())
-                    });
-                    let (code, retry) = picker::run_picker_with_preselect(
-                        prepared,
-                        picked,
-                        config,
-                        picked_idx.unwrap_or(0),
-                        preselect,
-                        empty_reason,
-                    );
-                    return picker_step(code, retry);
-                }
-                UrlRoute::Direct => {}
-            }
-            let target_norm = hit.rule.target.as_str();
-            if let Some(browser) = full
-                .iter()
-                .find(|b| browsers::normalize_exe(&b.exe) == target_norm)
-            {
-                if browser.exists {
-                    // Свои записи профилей не имеют (P5): правило на свою запись
-                    // с профилем уходит в picker (профиль не найден).
-                    let disc = if config
-                        .custom
-                        .iter()
-                        .any(|c| config::custom_norm(&c.command) == target_norm)
+        // picker идёт тем же вызовом по принятому сообщению). Ничья
+        // разных целей при спрашивающей настройке — окно без прямого
+        // запуска и без подавления (`decide_route`); picker внутри сам
+        // пересчитает ту же ничью и отфильтрует соперничающие варианты.
+        let resolution =
+            rules::resolution_for_url_source(&url, &config.rules, prepared.source_exe.as_deref());
+        match decide_route(&resolution, config.ask_on_rule_tie, prepared.force_picker) {
+            RouteDecision::Suppress => return RouteStep::Done(ExitCode::SUCCESS),
+            RouteDecision::Picker { rule, tie: _tie } => {
+                let target_norm = rule.target.as_str();
+                let picked_idx = picked
+                    .iter()
+                    .position(|b| browsers::normalize_exe(&b.exe) == target_norm);
+                let preselect = picked_idx.and_then(|idx| {
+                    let browser = &picked[idx];
+                    let disc = if rule.profile.is_none()
+                        || config
+                            .custom
+                            .iter()
+                            .any(|c| config::custom_norm(&c.command) == target_norm)
                     {
                         profiles::Discovered::default()
                     } else {
                         profiles::discover(browser)
                     };
                     let prefs = config.profiles_for(target_norm).cloned();
-                    let (status, resolved) =
-                        profiles::resolve_rule(hit.rule, &disc, prefs.as_ref());
-                    if status == profiles::RuleResolve::Launch {
-                        let launch_url = prepared.launch_url().to_string();
-                        let transformed = resolved
-                            .container_name
-                            .as_ref()
-                            .map(|name| profiles::container_url(&launch_url, name));
-                        match browsers::launch_choice(
-                            browser,
-                            &launch_url,
-                            &resolved.args,
-                            transformed.as_deref(),
-                            &browsers::current_env(),
-                        ) {
-                            Ok(_child) => return RouteStep::Done(ExitCode::SUCCESS),
-                            Err(err) => {
-                                eprintln!("switcheroo: rule launch failed: {err}");
+                    profiles::rule_target_choice(idx, rule, &disc, prefs.as_ref())
+                });
+                let (code, retry) = picker::run_picker_with_preselect(
+                    prepared,
+                    picked,
+                    config,
+                    picked_idx.unwrap_or(0),
+                    preselect,
+                    empty_reason,
+                );
+                return picker_step(code, retry);
+            }
+            RouteDecision::Direct { rule } => {
+                let target_norm = rule.target.as_str();
+                if let Some(browser) = full
+                    .iter()
+                    .find(|b| browsers::normalize_exe(&b.exe) == target_norm)
+                {
+                    if browser.exists {
+                        // Свои записи профилей не имеют (P5): правило на свою запись
+                        // с профилем уходит в picker (профиль не найден).
+                        let disc = if config
+                            .custom
+                            .iter()
+                            .any(|c| config::custom_norm(&c.command) == target_norm)
+                        {
+                            profiles::Discovered::default()
+                        } else {
+                            profiles::discover(browser)
+                        };
+                        let prefs = config.profiles_for(target_norm).cloned();
+                        let (status, resolved) =
+                            profiles::resolve_rule(rule, &disc, prefs.as_ref());
+                        if status == profiles::RuleResolve::Launch {
+                            let launch_url = prepared.launch_url().to_string();
+                            let transformed = resolved
+                                .container_name
+                                .as_ref()
+                                .map(|name| profiles::container_url(&launch_url, name));
+                            match browsers::launch_choice(
+                                browser,
+                                &launch_url,
+                                &resolved.args,
+                                transformed.as_deref(),
+                                &browsers::current_env(),
+                            ) {
+                                Ok(_child) => return RouteStep::Done(ExitCode::SUCCESS),
+                                Err(err) => {
+                                    eprintln!("switcheroo: rule launch failed: {err}");
+                                }
                             }
                         }
                     }
+                    let selected = picked
+                        .iter()
+                        .position(|b| browsers::normalize_exe(&b.exe) == target_norm)
+                        .unwrap_or(0);
+                    let (code, retry) =
+                        picker::run_picker(prepared, picked, config, selected, empty_reason);
+                    return picker_step(code, retry);
                 }
-                let selected = picked
-                    .iter()
-                    .position(|b| browsers::normalize_exe(&b.exe) == target_norm)
-                    .unwrap_or(0);
-                let (code, retry) =
-                    picker::run_picker(prepared, picked, config, selected, empty_reason);
-                return picker_step(code, retry);
             }
+            RouteDecision::NoMatch => {}
         }
     }
     let (code, retry) = picker::run_picker(prepared, picked, config, 0, empty_reason);
@@ -563,6 +610,75 @@ mod tests {
         )
         .unwrap();
         assert_eq!(hit.rule.target, "generic");
+    }
+
+    #[test]
+    fn tie_route_asks_instead_of_launch_or_suppress_and_old_first_keeps_order() {
+        use super::{RouteDecision, decide_route};
+        // Ничья двух «Открыть сразу» с разными целями: спрашивающий режим —
+        // окно (не прямой запуск), старый — прямой запуск первого.
+        let mk = |target: &str, action: rules::RuleAction| rules::Rule {
+            pattern: "example.com".to_string(),
+            target: target.to_string(),
+            enabled: true,
+            profile: None,
+            action,
+            source_exe: None,
+        };
+        let rules = [
+            mk("first", rules::RuleAction::Open),
+            mk("second", rules::RuleAction::Open),
+        ];
+        let resolution = rules::resolution_for_url_source("https://example.com/", &rules, None);
+        assert!(resolution.is_tie());
+        match decide_route(&resolution, true, false) {
+            RouteDecision::Picker { rule, tie } => {
+                assert!(tie);
+                assert_eq!(rule.target, "first", "предвыбор — прежний первый");
+            }
+            _ => panic!("ничья при спрашивающем режиме обязана вести в окно"),
+        }
+        // Тот же маршрут с Shift — тоже окно, ничья внутри picker та же.
+        assert!(matches!(
+            decide_route(&resolution, true, true),
+            RouteDecision::Picker { tie: true, .. }
+        ));
+        match decide_route(&resolution, false, false) {
+            RouteDecision::Direct { rule } => assert_eq!(rule.target, "first"),
+            _ => panic!("старый порядок: ничья — прямой запуск первого"),
+        }
+        // Ничья с «Не открывать» в спрашивающем режиме не подавляет
+        // молча и не запускает чужую цель: окно. Старый порядок — по
+        // действию первого (здесь «Не открывать» первым — подавление).
+        let rules = [
+            mk("first", rules::RuleAction::DoNothing),
+            mk("second", rules::RuleAction::Open),
+        ];
+        let resolution = rules::resolution_for_url_source("https://example.com/", &rules, None);
+        assert!(matches!(
+            decide_route(&resolution, true, false),
+            RouteDecision::Picker { tie: true, .. }
+        ));
+        assert!(matches!(
+            decide_route(&resolution, false, false),
+            RouteDecision::Suppress
+        ));
+        // Без ничьей прежняя матрица действий и Shift на месте.
+        let single = [mk("only", rules::RuleAction::DoNothing)];
+        let resolution = rules::resolution_for_url_source("https://example.com/", &single, None);
+        assert!(matches!(
+            decide_route(&resolution, true, false),
+            RouteDecision::Suppress
+        ));
+        assert!(matches!(
+            decide_route(&resolution, true, true),
+            RouteDecision::Picker { tie: false, .. }
+        ));
+        let none = rules::resolution_for_url_source("https://other.example/", &rules, None);
+        assert!(matches!(
+            decide_route(&none, true, false),
+            RouteDecision::NoMatch
+        ));
     }
 
     #[test]

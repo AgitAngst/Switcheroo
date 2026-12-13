@@ -227,6 +227,18 @@ const STRINGS: &[(&str, &str)] = &[
         "Очистка применяется к настоящему адресу внутри оболочки; пока открывается исходная оболочка, очищенная ссылка не обещается и не запускается.",
         "Cleaning applies to the real address inside the wrapper; while the original wrapper opens, the cleaned link is neither promised nor launched.",
     ),
+    (
+        "Откроется: окно выбора — несколько правил совпало ({})",
+        "Will open: the picker window — several rules tie ({})",
+    ),
+    (
+        "Спрашивать при совпадении нескольких правил",
+        "Ask when several rules tie",
+    ),
+    (
+        "Если несколько правил совпали одинаково точно, но ведут в разные браузеры или профили, окно выбора покажет только их варианты; выключено — побеждает первое правило в списке, как раньше.",
+        "When several rules match with equal specificity but lead to different browsers or profiles, the picker shows only their options; when off, the first rule in the list wins, as before.",
+    ),
 ];
 
 fn text(lang: Lang, key: &str) -> &str {
@@ -3641,30 +3653,48 @@ impl SettingsApp {
             Some(self.test_source_exe.clone()),
             false,
         );
-        let hit = crate::rules::best_rule_for_url_source(
+        // Общий резолвер с ничьей (`rules::resolution_for_url_source` —
+        // та же точка входа, что у окна выбора): при спрашивающей
+        // настройке равные разные цели — окно с их вариантами, а не
+        // молчаливый первый; без неё строка прежнего победителя.
+        let resolution = crate::rules::resolution_for_url_source(
             &prepared.cleaned.url,
             &self.config.rules,
             prepared.source_exe.as_deref(),
         );
-        match hit {
+        if self.config.ask_on_rule_tie && resolution.is_tie() {
+            let patterns: Vec<&str> = resolution
+                .tied_rules()
+                .iter()
+                .map(|hit| hit.rule.pattern.as_str())
+                .collect();
+            return fill1(
+                text(
+                    lang,
+                    "Откроется: окно выбора — несколько правил совпало ({})",
+                ),
+                &patterns.join(", "),
+            );
+        }
+        match resolution.winner_rule() {
             None => text(lang, "Откроется: окно выбора").to_string(),
-            Some(found) => {
-                if found.rule.action == crate::rules::RuleAction::DoNothing {
-                    return fill1(text(lang, "Не откроется — правило {}"), &found.rule.pattern);
+            Some(rule) => {
+                if rule.action == crate::rules::RuleAction::DoNothing {
+                    return fill1(text(lang, "Не откроется — правило {}"), &rule.pattern);
                 }
-                match self.find_row(&found.rule.target) {
+                match self.find_row(&rule.target) {
                     Some(browser) if browser.exists => {
-                        if found.rule.action == crate::rules::RuleAction::ShowPicker {
+                        if rule.action == crate::rules::RuleAction::ShowPicker {
                             fill2(
                                 text(lang, "Откроется: окно выбора — правило {}, предвыбран {}"),
-                                &found.rule.pattern,
-                                &self.rule_target_label(found.rule),
+                                &rule.pattern,
+                                &self.rule_target_label(rule),
                             )
                         } else {
                             fill2(
                                 text(lang, "Откроется: {} — правило {}"),
-                                &self.rule_target_label(found.rule),
-                                &found.rule.pattern,
+                                &self.rule_target_label(rule),
+                                &rule.pattern,
                             )
                         }
                     }
@@ -3673,7 +3703,7 @@ impl SettingsApp {
                             lang,
                             "Откроется: окно выбора — правило {}, браузер недоступен",
                         ),
-                        &found.rule.pattern,
+                        &rule.pattern,
                     ),
                 }
             }
@@ -3818,6 +3848,7 @@ impl SettingsApp {
         let mut unwrap_known_links = self.config.unwrap_known_links;
         let mut open_safelinks_directly = self.config.open_safelinks_directly;
         let mut clean_tracking = self.config.clean_tracking;
+        let mut ask_on_rule_tie = self.config.ask_on_rule_tie;
         rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::switch(
@@ -3863,6 +3894,20 @@ impl SettingsApp {
                     "Очистка применяется к настоящему адресу внутри оболочки; пока открывается исходная оболочка, очищенная ссылка не обещается и не запускается.",
                 ),
             );
+            group_divider(ui, p);
+            widgets::switch(
+                ui,
+                &mut ask_on_rule_tie,
+                text(lang, "Спрашивать при совпадении нескольких правил"),
+            );
+            ui.add_space(4.0);
+            widgets::note(
+                ui,
+                text(
+                    lang,
+                    "Если несколько правил совпали одинаково точно, но ведут в разные браузеры или профили, окно выбора покажет только их варианты; выключено — побеждает первое правило в списке, как раньше.",
+                ),
+            );
         });
         let links_changed = (unwrap_known_links, open_safelinks_directly)
             != (
@@ -3899,12 +3944,20 @@ impl SettingsApp {
         });
         let updates_changed = (common.check_updates, common.prerelease) != updates_before;
         let clean_changed = clean_tracking != self.config.clean_tracking;
-        if dirty || appearance_changed || updates_changed || clean_changed || links_changed {
+        let tie_changed = ask_on_rule_tie != self.config.ask_on_rule_tie;
+        if dirty
+            || appearance_changed
+            || updates_changed
+            || clean_changed
+            || links_changed
+            || tie_changed
+        {
             let theme_before = self.config.theme;
             crate::updates::apply_common_settings(&mut self.config, &common);
             self.config.clean_tracking = clean_tracking;
             self.config.unwrap_known_links = unwrap_known_links;
             self.config.open_safelinks_directly = open_safelinks_directly;
+            self.config.ask_on_rule_tie = ask_on_rule_tie;
             if appearance_changed {
                 self.config.theme = theme_cfg;
                 crate::accent::apply_theme(&ctx, theme_cfg);
