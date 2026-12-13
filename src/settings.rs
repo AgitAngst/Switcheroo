@@ -435,6 +435,7 @@ const STRINGS: &[(&str, &str)] = &[
         "Off by default. When on, a local .html/.htm file or file:// address opens the picker, and a folder rule also covers subfolders. The program never registers itself as a file handler; network (UNC) paths and missing files are rejected.",
     ),
     ("Правила для папок", "Folder rules"),
+    ("и подпапки", "and subfolders"),
     ("Правил для папок пока нет", "No folder rules yet"),
     (
         "Правило для папки создаётся из окна выбора: при открытии файла отметьте «Запоминать для этой папки».",
@@ -4516,11 +4517,14 @@ impl SettingsApp {
                 return;
             }
             for (idx, rule) in self.config.file_rules.clone().iter().enumerate() {
-                let mut second = self
+                // Порядок строки: папка (выше), пометка «и подпапки», затем цель —
+                // наследование подпапок видно без открытия правила.
+                let target_name = self
                     .find_row(&rule.target)
                     .cloned_browser()
                     .map(|b| b.name.clone())
                     .unwrap_or_else(|| exe_stem(&rule.target));
+                let mut second = format!("{} · {}", text(lang, "и подпапки"), target_name);
                 if let Some(pr) = &rule.profile {
                     second.push_str(&format!(" · {}", pr.profile));
                     if let Some(container) = &pr.container {
