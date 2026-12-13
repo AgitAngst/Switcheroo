@@ -379,6 +379,8 @@ mod tests {
             action,
             source_exe: None,
             app_window: false,
+            rewrite: None,
+            protocol: None,
         }
     }
 

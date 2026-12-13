@@ -45,6 +45,7 @@ mod source_app;
 mod switcheroo_ui;
 mod updates;
 mod url_clean;
+mod url_rewrite;
 
 use std::env;
 use std::process::ExitCode;
@@ -182,6 +183,8 @@ fn synthetic_rule(target: &str, profile: Option<rules::ProfileRef>) -> rules::Ru
         action: rules::RuleAction::Open,
         source_exe: None,
         app_window: false,
+        rewrite: None,
+        protocol: None,
     }
 }
 
@@ -423,7 +426,7 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
     // настоящего (внутреннего) адреса; резолвер решает по очищенному
     // внутреннему адресу с источником входа, а запускается по умолчанию
     // исходная обёртка побайтно (см. `PreparedUrl` в picker).
-    let prepared = picker::PreparedUrl::prepare(
+    let mut prepared = picker::PreparedUrl::prepare(
         &url,
         &config,
         message.source_exe.clone(),
@@ -446,6 +449,66 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
         // сам отфильтрует соперничающие варианты.
         let resolution =
             rules::resolution_for_url_source(&url, &config.rules, prepared.source_exe.as_deref());
+        // Этап после выбора правила: правило уже выбрано по очищенному
+        // адресу выше; замена/протокол применяются ровно один раз к нему
+        // же и результат заново не маршрутизируется (новый хост другое
+        // правило не выбирает). Спрашивающая ничья этап пропускает —
+        // сначала выбор варианта в окне; «Не открывать» этап не несёт.
+        let staged = if url_rewrite::stage_applies(config.ask_on_rule_tie, resolution.is_tie()) {
+            resolution
+                .winner_rule()
+                .map(|rule| (rule, rules::stage_for_rule(&url, rule)))
+        } else {
+            None
+        };
+        // Прямой протокол — раньше ядра выбора: у приложения по протоколу
+        // нет строки браузера, и ядро по пустому `target` увело бы в окно
+        // «браузер недоступен». Только «Открыть сразу» без Shift; отказ
+        // открытия или негодный этап — окно выбора с подготовленным
+        // адресом, исходный адрес молча не запускается. В журнал — только
+        // причина, сам адрес наружу не уходит.
+        if let Some((rule, outcome)) = &staged
+            && rule.action == rules::RuleAction::Open
+            && !prepared.force_picker
+        {
+            match outcome {
+                url_rewrite::StageOutcome::Protocol { .. } => {
+                    let proto_url = outcome.direct_url().unwrap_or_default().to_string();
+                    return match url_rewrite::open_protocol_url(&proto_url) {
+                        Ok(()) => RouteStep::Done(ExitCode::SUCCESS),
+                        Err(err) => {
+                            eprintln!("switcheroo: protocol launch failed: {err}");
+                            open_picker_step(
+                                prepared,
+                                picked,
+                                full,
+                                config,
+                                None,
+                                None,
+                                empty_reason,
+                            )
+                        }
+                    };
+                }
+                url_rewrite::StageOutcome::Invalid { reason } => {
+                    eprintln!("switcheroo: rule stage failed: {reason:?}");
+                    let preselect = no_match::PreselectTarget {
+                        target: rule.target.clone(),
+                        profile: rule.profile.clone(),
+                    };
+                    return open_picker_step(
+                        prepared,
+                        picked,
+                        full,
+                        config,
+                        Some(preselect),
+                        None,
+                        empty_reason,
+                    );
+                }
+                url_rewrite::StageOutcome::Http { .. } | url_rewrite::StageOutcome::NoStage => {}
+            }
+        }
         // Кандидаты ядра: полный список для прямого запуска (как раньше у
         // правил), видимость — по picker-списку, запущенность — один
         // свежий снимок процессов на этот вход.
@@ -488,7 +551,22 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                 cause,
                 app_window,
             } => {
-                let launch_url = prepared.launch_url().to_string();
+                // Этап правила старше политики обёртки: при годной замене
+                // запускается заменённый адрес, а не исходная обёртка
+                // (обёртка замену бы отменила). Протокол сюда не доходит:
+                // перехвачен выше прямым открытием.
+                let launch_url = match (&staged, cause) {
+                    (
+                        Some((
+                            _,
+                            url_rewrite::StageOutcome::Http {
+                                url: staged_url, ..
+                            },
+                        )),
+                        no_match::DirectCause::Rule,
+                    ) => staged_url.clone(),
+                    _ => prepared.launch_url().to_string(),
+                };
                 match try_direct_launch(&config, &full, &target, &profile, app_window, &launch_url)
                 {
                     Ok(()) => return RouteStep::Done(ExitCode::SUCCESS),
@@ -508,6 +586,13 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                             target: target.clone(),
                             profile: profile.clone(),
                         };
+                        // Повтор из окна выбора идёт тем же заменённым
+                        // адресом, что и неудавшийся прямой запуск.
+                        if cause == no_match::DirectCause::Rule
+                            && let Some((_, outcome)) = &staged
+                        {
+                            prepared.staged_launch = outcome.picker_http_url();
+                        }
                         return open_picker_step(
                             prepared,
                             picked,
@@ -526,6 +611,13 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                 ..
             } => {
                 let app_target = if app_window { preselect.clone() } else { None };
+                // Http-этап совпавшего правила окно выбора запускает
+                // заменённым адресом при любом подтверждённом выборе;
+                // протокольный этап в показ не уходит (браузер такой
+                // адрес не откроет) — показ идёт подготовленным путём.
+                if let Some((_, outcome)) = &staged {
+                    prepared.staged_launch = outcome.picker_http_url();
+                }
                 return open_picker_step(
                     prepared,
                     picked,
@@ -701,6 +793,8 @@ mod tests {
             action: rules::RuleAction::Open,
             source_exe: None,
             app_window: false,
+            rewrite: None,
+            protocol: None,
         };
         let mut specific = generic.clone();
         specific.pattern = "example.com:8443/docs/*".to_string();
@@ -815,6 +909,8 @@ mod tests {
             action: rules::RuleAction::DoNothing,
             source_exe: None,
             app_window: true,
+            rewrite: None,
+            protocol: None,
         };
         assert_eq!(
             decide(Some(&nothing_app)),
@@ -864,6 +960,8 @@ mod tests {
             action,
             source_exe: None,
             app_window: false,
+            rewrite: None,
+            protocol: None,
         };
         let decide = |rules: &[rules::Rule], ask: bool, force: bool| {
             let resolution = rules::resolution_for_url_source("https://example.com/", rules, None);

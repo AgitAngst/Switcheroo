@@ -634,6 +634,8 @@ pub fn upsert_rule(
             action: crate::rules::RuleAction::Open,
             source_exe: None,
             app_window: false,
+            rewrite: None,
+            protocol: None,
         },
     );
 }
@@ -966,6 +968,8 @@ mod tests {
                 action: crate::rules::RuleAction::ShowPicker,
                 source_exe: None,
                 app_window: false,
+                rewrite: None,
+                protocol: None,
             }],
             profiles: vec![BrowserProfiles {
                 browser: normalize_exe(r"C:\Tools\mine.exe"),
@@ -1086,6 +1090,8 @@ mod tests {
                 action: crate::rules::RuleAction::Open,
                 source_exe: None,
                 app_window: false,
+                rewrite: None,
+                protocol: None,
             }],
             ..Default::default()
         };
@@ -1372,6 +1378,8 @@ mod tests {
             action: crate::rules::RuleAction::Open,
             source_exe: None,
             app_window: false,
+            rewrite: None,
+            protocol: None,
         }
     }
 

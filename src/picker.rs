@@ -240,6 +240,12 @@ const STRINGS: &[(&str, &str)] = &[
         "Showing only tied rules",
     ),
     ("Показаны все браузеры", "Showing all browsers"),
+    (
+        "Адрес изменится по правилу",
+        "The address will be changed by a rule",
+    ),
+    ("Открыть исходный адрес", "Open the original address"),
+    ("После правила: {}", "After the rule: {}"),
 ];
 
 /// Id поля поиска picker — по нему Ctrl+F/Ctrl+K передают фокус полю.
@@ -1448,6 +1454,15 @@ pub(crate) struct PreparedUrl {
     pub open_wrapper: bool,
     pub source_exe: Option<String>,
     pub force_picker: bool,
+    /// Этап после выбора правила (`url_rewrite`): http-адрес запуска после
+    /// замены совпавшего правила. Ставит вызывающий (маршрут main, приём
+    /// по IPC) после резолвера; `prepare` сам этап не применяет — правило
+    /// выбирается по `cleaned`, этап идёт после выбора. Заданный этап
+    /// старше политики обёртки и переключателя очистки при запуске;
+    /// правка F2 и переключения в окне его снимают (явный выбор в окне
+    /// побеждает). Протокольный этап сюда не кладётся: окно выбора
+    /// запускает только браузеры, протокол открывается прямым путём.
+    pub staged_launch: Option<String>,
 }
 
 impl PreparedUrl {
@@ -1477,6 +1492,7 @@ impl PreparedUrl {
                 .as_deref()
                 .and_then(crate::source_app::clean_source_exe),
             force_picker,
+            staged_launch: None,
         }
     }
 
@@ -1495,7 +1511,9 @@ impl PreparedUrl {
     /// переключений показа): исходная обёртка побайтно, когда открыта
     /// обёртка, иначе очищенный настоящий адрес.
     pub fn launch_url(&self) -> &str {
-        if self.open_wrapper && self.wrapped.is_some() {
+        if let Some(staged) = &self.staged_launch {
+            staged
+        } else if self.open_wrapper && self.wrapped.is_some() {
             &self.wrapper_raw
         } else {
             &self.cleaned.url
@@ -1571,6 +1589,11 @@ struct PickerApp {
     /// (подпись у шапки или Ctrl+O) — только текущий показ. Прямо на
     /// настоящий адрес уходят только явной настройкой/переключением.
     open_wrapper: bool,
+    /// Http-результат этапа правила (`PreparedUrl::staged_launch`):
+    /// запуск идёт по нему вместо обёртки/очищенного переключателя,
+    /// пока пользователь явным действием в окне (подпись режима, Ctrl+O,
+    /// переключатель «Оригинал», подтверждение F2) этап не снимет.
+    staged_launch: Option<String>,
     /// Исходное приложение этого показа (нормализованный exe переднего окна
     /// при входе; оценка, заголовки не хранятся); `None` — неизвестно.
     /// Подпись слота называет его именем файла, резолвер — тем же единым
@@ -1803,6 +1826,7 @@ impl PickerApp {
             open_wrapper,
             source_exe,
             force_picker,
+            staged_launch,
         } = prepared;
         let url = cleaned.url.clone();
         let original_url = cleaned.changed().then(|| cleaned.original.clone());
@@ -1905,6 +1929,7 @@ impl PickerApp {
             wrapper_url,
             wrapped_outlook,
             open_wrapper,
+            staged_launch,
             source_exe,
             force_picker,
             app_preselect,
@@ -1979,6 +2004,7 @@ impl PickerApp {
             .then_some(prepared.wrapper_raw.clone());
         self.wrapped_outlook = prepared.wrapped_outlook();
         self.open_wrapper = prepared.open_wrapper;
+        self.staged_launch = prepared.staged_launch.clone();
     }
 
     /// Адрес фактического запуска: исходная обёртка побайтно в режиме
@@ -1986,7 +2012,9 @@ impl PickerApp {
     /// до-очистный по «Оригиналу»). Прямо на настоящий адрес уходят только
     /// явной настройкой/переключением показа.
     fn launch_url(&self) -> &str {
-        if self.open_wrapper {
+        if let Some(staged) = &self.staged_launch {
+            staged
+        } else if self.open_wrapper {
             self.wrapper_url
                 .as_deref()
                 .unwrap_or_else(|| self.effective_url())
@@ -1998,6 +2026,13 @@ impl PickerApp {
     /// Переключить адрес запуска между настоящим и исходной обёрткой
     /// (только текущий показ; без обёртки — без действия).
     fn toggle_open_wrapper(&mut self) {
+        // Этап правила снимается явным переключением первым: подпись
+        // режима сообщает про этап, клик/Ctrl+O возвращает запуск к
+        // исходному адресу показа (следующий клик переключает обёртку).
+        if self.staged_launch.is_some() {
+            self.staged_launch = None;
+            return;
+        }
         if self.wrapper_url.is_some() {
             self.open_wrapper = !self.open_wrapper;
         }
@@ -2005,7 +2040,9 @@ impl PickerApp {
 
     /// Подпись текущего режима запуска у шапки.
     fn open_mode_label(&self, lang: Lang) -> String {
-        if !self.open_wrapper {
+        if self.staged_launch.is_some() {
+            text(lang, "Адрес изменится по правилу").to_string()
+        } else if !self.open_wrapper {
             text(lang, "Откроется напрямую").to_string()
         } else if self.wrapped_outlook {
             text(lang, "Откроется через Safe Links").to_string()
@@ -2016,7 +2053,9 @@ impl PickerApp {
 
     /// Подпись противоположного действия (подсказка переключателя).
     fn toggle_action_label(&self, lang: Lang) -> String {
-        if self.open_wrapper {
+        if self.staged_launch.is_some() {
+            text(lang, "Открыть исходный адрес").to_string()
+        } else if self.open_wrapper {
             text(lang, "Открыть напрямую").to_string()
         } else if self.wrapped_outlook {
             text(lang, "Открыть через Safe Links").to_string()
@@ -2224,6 +2263,10 @@ impl PickerApp {
                 self.original_url = None;
                 self.removed_params.clear();
                 self.use_original = false;
+                // Ручная правка F2 — явный адрес целиком: этап прежнего
+                // правила на новый адрес не переносится и повторно не
+                // применяется (конфликт F2×этап разрешён в пользу правки).
+                self.staged_launch = None;
                 self.wrapper_url = None;
                 self.wrapped_outlook = false;
                 self.open_wrapper = false;
@@ -2581,6 +2624,7 @@ impl PickerApp {
             wrapper_url: None,
             wrapped_outlook: false,
             open_wrapper: false,
+            staged_launch: None,
             source_exe: None,
             force_picker: false,
             all_browsers: demo_list.clone(),
@@ -3126,6 +3170,8 @@ impl PickerApp {
                     action: crate::rules::RuleAction::Open,
                     source_exe: None,
                     app_window: false,
+                    rewrite: None,
+                    protocol: None,
                 });
             }
             if item.scene == Scene::Tie {
@@ -4401,6 +4447,7 @@ impl PickerApp {
         self.error = None;
         self.error_retry_privacy = false;
         self.app_preselect = None;
+        self.staged_launch = None;
         self.app_privacy_declined = None;
         // Новый адрес — новый показ по смыслу: прежний успешный запуск и его
         // ошибка сохранения к нему не относятся.
@@ -4435,6 +4482,49 @@ impl PickerApp {
             &self.config.rules,
             self.source_exe.as_deref(),
         );
+        // Этап после выбора правила — тот же, что у CLI-входа: ровно одно
+        // применение к принятому подготовленному адресу, результат заново
+        // не маршрутизируется. Спрашивающая ничья этап пропускает;
+        // протокольный прямой запуск без Shift закрывает показ успехом
+        // (как прямой браузерный ниже), http-этап несёт `staged_launch`
+        // в запуск окна, негодный этап — только строка в журнал без адреса.
+        let staged = if crate::url_rewrite::stage_applies(
+            self.config.ask_on_rule_tie,
+            resolution.is_tie(),
+        ) {
+            resolution
+                .winner_rule()
+                .map(|rule| (rule, crate::rules::stage_for_rule(&url, rule)))
+        } else {
+            None
+        };
+        if let Some((rule, outcome)) = &staged
+            && rule.action == crate::rules::RuleAction::Open
+            && !self.force_picker
+        {
+            match outcome {
+                crate::url_rewrite::StageOutcome::Protocol { .. } => {
+                    let proto_url = outcome.direct_url().unwrap_or_default().to_string();
+                    match crate::url_rewrite::open_protocol_url(&proto_url) {
+                        Ok(()) => {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            return true;
+                        }
+                        Err(err) => {
+                            eprintln!("switcheroo: protocol launch failed: {err}");
+                        }
+                    }
+                }
+                crate::url_rewrite::StageOutcome::Invalid { reason } => {
+                    eprintln!("switcheroo: rule stage failed: {reason:?}");
+                }
+                crate::url_rewrite::StageOutcome::Http { .. }
+                | crate::url_rewrite::StageOutcome::NoStage => {}
+            }
+        }
+        if let Some((_, outcome)) = &staged {
+            self.staged_launch = outcome.picker_http_url();
+        }
         let running_names = crate::running::snapshot_running_names();
         self.running = crate::running::running_flags(
             &self
@@ -4476,6 +4566,8 @@ impl PickerApp {
                     action: crate::rules::RuleAction::Open,
                     source_exe: None,
                     app_window: false,
+                    rewrite: None,
+                    protocol: None,
                 };
                 crate::profiles::resolve_rule(&synthetic, &disc, prefs.as_ref()).0
                     == crate::profiles::RuleResolve::Launch
@@ -4517,6 +4609,8 @@ impl PickerApp {
                         action: crate::rules::RuleAction::Open,
                         source_exe: None,
                         app_window: false,
+                        rewrite: None,
+                        protocol: None,
                     };
                     let (status, resolved) =
                         crate::profiles::resolve_rule(&synthetic, &disc, prefs.as_ref());
@@ -4630,6 +4724,8 @@ impl PickerApp {
                         action: crate::rules::RuleAction::Open,
                         source_exe: None,
                         app_window: false,
+                        rewrite: None,
+                        protocol: None,
                     };
                     let (status, resolved) =
                         crate::profiles::resolve_rule(&synthetic, &disc, prefs.as_ref());
@@ -4820,6 +4916,13 @@ impl eframe::App for PickerApp {
                             text(lang, "Исходная ссылка: {}").replacen("{}", original_inner, 1)
                         );
                     }
+                    if let Some(staged) = &self.staged_launch {
+                        header_tip = format!(
+                            "{}\n{}",
+                            header_tip,
+                            text(lang, "После правила: {}").replacen("{}", staged, 1)
+                        );
+                    }
                     if let Some(wrapper) = &self.wrapper_url {
                         header_tip = format!(
                             "{}\n{}\n{}",
@@ -4942,11 +5045,12 @@ impl eframe::App for PickerApp {
                     // режется многоточием раньше режима — строка не переполняется.
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        let mode_label = if self.wrapper_url.is_some() {
-                            Some(self.open_mode_label(lang))
-                        } else {
-                            None
-                        };
+                        let mode_label =
+                            if self.wrapper_url.is_some() || self.staged_launch.is_some() {
+                                Some(self.open_mode_label(lang))
+                            } else {
+                                None
+                            };
                         let mode_w = mode_label.as_ref().map_or(0.0, |m| {
                             ui.painter()
                                 .layout_no_wrap(
@@ -5787,7 +5891,9 @@ impl eframe::App for PickerApp {
             // Переключение очищенный/до-очистный внутренний адрес: высота окна
             // та же (строка индикатора видна в обоих режимах), только
             // запускаемый адрес. В правке и в режиме обёртки индикатор скрыт
-            // и переключение не применяется.
+            // и переключение не применяется. Явное «Оригинал» снимает и
+            // этап правила: пользователь выбрал до-очистный адрес целиком.
+            self.staged_launch = None;
             self.use_original = !self.use_original;
         }
         if link_toggle_clicked && !self.editing_url {
@@ -6314,6 +6420,7 @@ mod tests {
             wrapper_url: None,
             wrapped_outlook: false,
             open_wrapper: false,
+            staged_launch: None,
             source_exe: None,
             force_picker: false,
             app_preselect: None,
@@ -6399,6 +6506,46 @@ mod tests {
                 .iter()
                 .any(|cmd| matches!(cmd, egui::ViewportCommand::Close))
         })
+    }
+
+    #[test]
+    fn staged_launch_beats_wrapper_and_toggles_and_f2_clear_it() {
+        // Этап правила старше политики обёртки: запуск по заменённому
+        // адресу, подпись режима сообщает про этап. Явное переключение
+        // режима и подтверждение F2 этап снимают (явный выбор побеждает).
+        let ctx = egui::Context::default();
+        let mut app = test_picker_app();
+        app.wrapper_url = Some("https://wrap.example/original".to_string());
+        app.open_wrapper = true;
+        app.staged_launch = Some("https://example.com/new".to_string());
+        assert_eq!(app.launch_url(), "https://example.com/new");
+        assert_eq!(app.open_mode_label(Lang::Ru), "Адрес изменится по правилу");
+        assert_eq!(app.toggle_action_label(Lang::Ru), "Открыть исходный адрес");
+        app.toggle_open_wrapper();
+        assert!(
+            app.staged_launch.is_none(),
+            "первое переключение снимает этап"
+        );
+        assert!(app.open_wrapper, "обёртку первое переключение не трогает");
+        assert_eq!(app.launch_url(), "https://wrap.example/original");
+        app.staged_launch = Some("https://example.com/new".to_string());
+        app.editing_url = true;
+        app.url_edit_text = "https://example.com/other".to_string();
+        assert!(app.commit_url_edit(&ctx));
+        assert!(app.staged_launch.is_none(), "F2-подтверждение снимает этап");
+        assert_eq!(app.launch_url(), "https://example.com/other");
+    }
+
+    #[test]
+    fn prepared_staged_launch_beats_safelinks_wrapper() {
+        // Подготовленный адрес с этапом: корпоративная обёртка побайтно
+        // больше не запускается — этап посчитан по настоящему адресу.
+        let config = crate::config::Settings::default();
+        let mut prepared = PreparedUrl::prepare(DEMO_WRAPPED_URL, &config, None, false);
+        assert!(prepared.wrapped.is_some());
+        assert_eq!(prepared.launch_url(), DEMO_WRAPPED_URL);
+        prepared.staged_launch = Some("https://example.org/rewritten".to_string());
+        assert_eq!(prepared.launch_url(), "https://example.org/rewritten");
     }
 
     #[test]
@@ -6835,6 +6982,8 @@ mod tests {
             action: crate::rules::RuleAction::Open,
             source_exe: source.map(str::to_string),
             app_window: false,
+            rewrite: None,
+            protocol: None,
         }
     }
 
@@ -8148,6 +8297,8 @@ mod tests {
             action: crate::rules::RuleAction::ShowPicker,
             source_exe: None,
             app_window: true,
+            rewrite: None,
+            protocol: None,
         }];
         let closed = app.apply_incoming_message(
             &ctx,
@@ -8212,6 +8363,8 @@ mod tests {
             action: crate::rules::RuleAction::Open,
             source_exe: None,
             app_window: false,
+            rewrite: None,
+            protocol: None,
         }];
         let closed = app.apply_incoming_message(
             &ctx,
@@ -8248,6 +8401,8 @@ mod tests {
             action,
             source_exe: source.map(str::to_string),
             app_window: false,
+            rewrite: None,
+            protocol: None,
         };
         let setup = |app: &mut PickerApp| {
             app.config.rules = vec![
@@ -8312,6 +8467,8 @@ mod tests {
             action: crate::rules::RuleAction::Open,
             source_exe: None,
             app_window: false,
+            rewrite: None,
+            protocol: None,
         }
     }
 
@@ -8653,6 +8810,8 @@ mod tests {
             action: crate::rules::RuleAction::DoNothing,
             source_exe: None,
             app_window: false,
+            rewrite: None,
+            protocol: None,
         }];
         let closed = app.apply_incoming_message(
             &ctx,

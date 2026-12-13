@@ -82,6 +82,21 @@ pub struct Rule {
     /// поведение; `false` в JSON не пишется.
     #[serde(default, skip_serializing_if = "flag_is_false")]
     pub app_window: bool,
+    /// Этап после выбора правила: буквальная замена адреса (`find` →
+    /// `replace` по всему подготовленному адресу), ровно одно применение
+    /// после совпадения правила по исходному хосту (см. `url_rewrite`).
+    /// `None` — этап без замены, как раньше; старые JSON без поля читаются
+    /// так же, пустая замена в файл не пишется.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrite: Option<crate::url_rewrite::Rewrite>,
+    /// Открывать ссылку в приложении по протоколу отдельным видом цели:
+    /// нормализованный префикс (`spotify:`, `zoomus://`, `tg://`); цель-
+    /// браузер (`target`/`profile`) при этом не используется и редактором
+    /// пишется пустой. `None` — прежняя браузерная цель. Валидируется
+    /// этапом в рантайме ([`crate::url_rewrite::validate_protocol_prefix`]):
+    /// битый сохранённый префикс этап отклоняет, а не запускает.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
 }
 
 fn default_enabled() -> bool {
@@ -697,6 +712,28 @@ pub fn rule_source(rule: &Rule) -> Option<String> {
         .and_then(crate::source_app::clean_source_exe)
 }
 
+/// Есть ли у правила этап после выбора (замена или протокол) — для
+/// тестера, редактора и маршрутизации: `true` ещё не значит «применится»
+/// (ничья при спрашивающей настройке и «Не открывать» этап пропускают).
+pub fn rule_has_stage(rule: &Rule) -> bool {
+    rule.rewrite.is_some() || rule.protocol.is_some()
+}
+
+/// Этап правила для подготовленного адреса: ровно одно буквальное
+/// применение замены и/или протокола поверх уже выбранного правила
+/// (правило выбрано резолвером по исходному подготовленному адресу;
+/// результат заново не маршрутизируется — лимит одно применение).
+/// Действие «Не открывать» этап не несёт никогда: явный запрет гасит
+/// запуск до этапа, и под Shift в окне выбора правильная замена не
+/// применяется — исходный адрес никуда не уходит без явного выбора
+/// пользователя уже в окне (см. `picker`).
+pub fn stage_for_rule(url: &str, rule: &Rule) -> crate::url_rewrite::StageOutcome {
+    if rule.action == RuleAction::DoNothing {
+        return crate::url_rewrite::StageOutcome::NoStage;
+    }
+    crate::url_rewrite::stage_url(url, rule.rewrite.as_ref(), rule.protocol.as_deref())
+}
+
 /// Дубликат редактора правила: другое правило (индекс не `exclude`) с тем же
 /// разобранным шаблоном, тем же профилем и тем же условием по источнику.
 /// Сравнение шаблонов — семантическое ([`classify`]): регистр хоста и
@@ -1239,6 +1276,8 @@ mod tests {
             action: RuleAction::Open,
             source_exe: None,
             app_window: false,
+            rewrite: None,
+            protocol: None,
         }
     }
 
@@ -1509,6 +1548,101 @@ mod tests {
         )
         .unwrap();
         assert!(!off.app_window);
+    }
+
+    #[test]
+    fn stage_fields_default_in_old_json_and_roundtrip() {
+        let old: Rule = serde_json::from_str(
+            r#"{"pattern":"example.com","target":"c:\\x\\a.exe","enabled":true}"#,
+        )
+        .unwrap();
+        assert_eq!(old.rewrite, None);
+        assert_eq!(old.protocol, None);
+        assert!(!rule_has_stage(&old));
+        let mut staged = rule("example.com");
+        staged.rewrite = Some(crate::url_rewrite::Rewrite {
+            find: "/old".to_string(),
+            replace: "/new".to_string(),
+        });
+        staged.protocol = Some("spotify:".to_string());
+        let text = serde_json::to_string(&staged).unwrap();
+        assert!(text.contains("\"rewrite\""), "{text}");
+        assert!(text.contains("\"protocol\":\"spotify:\""), "{text}");
+        let loaded: Rule = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded, staged);
+        // Этапа нет — прежний вид файла не меняется.
+        assert!(!serde_json::to_string(&old).unwrap().contains("rewrite"));
+    }
+
+    #[test]
+    fn stage_after_rule_once_by_original_host_no_reroute() {
+        use crate::url_rewrite::StageOutcome;
+        // Spotify: правило выбрано по исходному https-хосту, этап даёт
+        // протокольный адрес; тот же вызов повторно не маршрутизируется.
+        let mut spotify = rule("open.spotify.com");
+        spotify.target = String::new();
+        spotify.protocol = Some("spotify:".to_string());
+        spotify.rewrite = Some(crate::url_rewrite::Rewrite {
+            find: "https://open.spotify.com/".to_string(),
+            replace: "spotify:".to_string(),
+        });
+        let rules = [spotify];
+        let url = "https://open.spotify.com/track/7?si=x";
+        let hit = best_rule_for_url(url, &rules).unwrap();
+        assert_eq!(
+            stage_for_rule(url, hit.rule),
+            StageOutcome::Protocol {
+                url: "spotify:track/7?si=x".to_string(),
+                occurrences: 1,
+            }
+        );
+        // Пинг-понг хозяев: этап A один раз ведёт на B-хост; резолвер
+        // результата выбрал бы B — доказательство, что без повторного
+        // вызова в маршруте (лимит одно применение) цепочка не идёт.
+        let mut a = rule("example.com");
+        a.rewrite = Some(crate::url_rewrite::Rewrite {
+            find: "example.com".to_string(),
+            replace: "other.example".to_string(),
+        });
+        let mut b = rule("other.example");
+        b.rewrite = Some(crate::url_rewrite::Rewrite {
+            find: "other.example".to_string(),
+            replace: "example.com".to_string(),
+        });
+        let pair = [a, b];
+        let url = "https://example.com/x";
+        let hit = best_rule_for_url(url, &pair).unwrap();
+        let staged = stage_for_rule(url, hit.rule);
+        assert_eq!(
+            staged,
+            StageOutcome::Http {
+                url: "https://other.example/x".to_string(),
+                occurrences: 1,
+            }
+        );
+        assert_eq!(
+            best_rule_for_url("https://other.example/x", &pair)
+                .unwrap()
+                .rule
+                .pattern,
+            "other.example",
+            "результат резолвился бы в B при повторной маршрутизации — этап её не делает"
+        );
+        // Явный запрет: «Не открывать» этап не несёт никогда.
+        let mut nothing = rule("example.com");
+        nothing.action = RuleAction::DoNothing;
+        nothing.rewrite = Some(crate::url_rewrite::Rewrite {
+            find: "/old".to_string(),
+            replace: "/new".to_string(),
+        });
+        assert_eq!(
+            stage_for_rule("https://example.com/old", &nothing),
+            StageOutcome::NoStage
+        );
+        assert!(
+            rule_has_stage(&nothing),
+            "сохранённый этап у запрета виден тестеру"
+        );
     }
 
     #[test]

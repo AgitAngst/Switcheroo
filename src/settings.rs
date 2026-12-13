@@ -153,6 +153,76 @@ const STRINGS: &[(&str, &str)] = &[
         "Without browser panels (--app=link); the profile is kept. Chrome, Chromium, Brave, Vivaldi and Edge only.",
     ),
     ("окно приложения", "app window"),
+    ("Цель", "Target"),
+    ("Приложение по протоколу", "App by protocol"),
+    ("Свой протокол…", "Custom protocol…"),
+    ("Некорректный протокол", "Invalid protocol"),
+    ("Некорректная замена", "Invalid rewrite"),
+    (
+        "Замена адреса после правила",
+        "Address rewrite after the rule",
+    ),
+    ("Найти", "Find"),
+    ("На что заменить", "Replace with"),
+    ("Проверка замены", "Rewrite test"),
+    ("Пример адреса", "Example address"),
+    (
+        "Буквальная замена по всему адресу после выбора правила; регулярные выражения недоступны: нет разрешённой зависимости.",
+        "Literal replacement over the whole address after the rule is chosen; regular expressions are unavailable: no approved dependency.",
+    ),
+    ("Результат: {}", "Result: {}"),
+    ("Замена не сработала: {}", "Rewrite did not apply: {}"),
+    (
+        "«{}» не найдено в адресе",
+        "\"{}\" not found in the address",
+    ),
+    (
+        "Откроется: приложение {} — правило {}",
+        "Will open: the {} app — rule {}",
+    ),
+    (
+        "Откроется: окно выбора — правило {}, замена адреса не сработала",
+        "Will open: the picker window — rule {}, the address rewrite did not apply",
+    ),
+    (
+        "Замена по правилу «{}» → «{}»: {}",
+        "Rewrite by rule \"{}\" → \"{}\": {}",
+    ),
+    (
+        "Замена по правилу: «{}» не найдено",
+        "Rule rewrite: \"{}\" not found",
+    ),
+    ("Приложение по протоколу: {}", "App by protocol: {}"),
+    (
+        "Замена по правилу при ничьей не применяется: сначала выбор варианта.",
+        "The rule rewrite is not applied on a tie: choose an option first.",
+    ),
+    (
+        "Замена не применяется: правило «Не открывать».",
+        "The rewrite is not applied: the rule is “Do not open”.",
+    ),
+    (" (после правила)", " (after the rule)"),
+    ("Найти пусто", "Find is empty"),
+    (
+        "Недопустимые символы в замене",
+        "Invalid characters in the rewrite",
+    ),
+    (
+        "Слишком длинный адрес после замены",
+        "Address too long after the rewrite",
+    ),
+    (
+        "Результат не является http-адресом",
+        "The result is not an http address",
+    ),
+    (
+        "Результат не начинается с протокола приложения",
+        "The result does not start with the app protocol",
+    ),
+    (
+        "Адрес приложения не строится",
+        "The app address cannot be built",
+    ),
     ("Проверка", "Test"),
     ("Откроется: окно выбора", "Will open: the picker window"),
     ("Откроется: {} — правило {}", "Will open: {} — rule {}"),
@@ -448,6 +518,11 @@ fn fill2(template: &str, first: &str, second: &str) -> String {
     template.replacen("{}", first, 1).replacen("{}", second, 1)
 }
 
+/// Подставить три аргумента в шаблон перевода (`{}`, по порядку).
+fn fill3(template: &str, first: &str, second: &str, third: &str) -> String {
+    fill2(template, first, second).replacen("{}", third, 1)
+}
+
 /// Выбранное в настройках сочетание ярлыка буфера; нет поля или оно не
 /// разбирается — предлагаемое сочетание (ярлык при этом сам не создаётся).
 fn stored_clipboard_hotkey(config: &Settings) -> crate::hotkey_shortcut::Hotkey {
@@ -674,6 +749,20 @@ struct RuleEditor {
     /// только для известных поддерживаемых браузеров и не при «Не открывать»
     /// (см. `rule_editor_app_window`).
     app_window: bool,
+    /// Цель правила: 0 — браузер (прежний путь), 1..=3 — пресеты протоколов
+    /// (`url_rewrite::PROTOCOL_PRESETS`), дальше — свой протокол из поля.
+    target_kind: usize,
+    /// Префикс протокола текстом (пресет его заполняет; свой вводится здесь).
+    protocol_custom: String,
+    /// Буквальная замена этапа: найти (пусто — без замены).
+    rewrite_find: String,
+    /// Буквальная замена этапа: на что заменить (может быть пусто —
+    /// удаление вхождения; значимо только при непустом `rewrite_find`).
+    rewrite_replace: String,
+    /// Пример адреса живого теста замены в редакторе.
+    rewrite_test: String,
+    /// Прошлое значение `target_kind` (автозаполнение пресета при выборе).
+    last_target_kind: usize,
     /// Нормализованный exe прошлого выбранного браузера (сброс выборов при смене).
     last_browser: String,
     editing: Option<usize>,
@@ -1433,6 +1522,12 @@ impl SettingsApp {
                     container_choice: 0,
                     action: crate::rules::RuleAction::Open,
                     app_window: false,
+                    target_kind: 0,
+                    protocol_custom: String::new(),
+                    rewrite_find: String::new(),
+                    rewrite_replace: String::new(),
+                    rewrite_test: "https://example.com/old".to_string(),
+                    last_target_kind: 0,
                     last_browser: String::new(),
                     editing: None,
                 });
@@ -1460,6 +1555,7 @@ impl SettingsApp {
                             container_choice = cpos + 1;
                         }
                     }
+                    let target_kind = target_kind_for_protocol(rule.protocol.as_deref());
                     self.rule_editor = Some(RuleEditor {
                         pattern: rule.pattern.clone(),
                         source_exe: rule.source_exe.clone().unwrap_or_default(),
@@ -1468,6 +1564,23 @@ impl SettingsApp {
                         container_choice,
                         action: rule.action,
                         app_window: rule.app_window,
+                        target_kind,
+                        protocol_custom: rule.protocol.clone().unwrap_or_default(),
+                        rewrite_find: rule
+                            .rewrite
+                            .as_ref()
+                            .map_or_else(String::new, |rw| rw.find.clone()),
+                        rewrite_replace: rule
+                            .rewrite
+                            .as_ref()
+                            .map_or_else(String::new, |rw| rw.replace.clone()),
+                        rewrite_test: crate::url_rewrite::PROTOCOL_PRESETS
+                            .get(target_kind.wrapping_sub(1))
+                            .filter(|_| target_kind > 0)
+                            .map_or("https://example.com/old".to_string(), |preset| {
+                                preset.example.to_string()
+                            }),
+                        last_target_kind: target_kind,
                         last_browser: rule.target.clone(),
                         editing: Some(i),
                     });
@@ -1565,6 +1678,12 @@ impl SettingsApp {
                         container_choice: 0,
                         action: crate::rules::RuleAction::Open,
                         app_window: false,
+                        target_kind: 0,
+                        protocol_custom: String::new(),
+                        rewrite_find: String::new(),
+                        rewrite_replace: String::new(),
+                        rewrite_test: "https://example.com/old".to_string(),
+                        last_target_kind: 0,
                         last_browser: String::new(),
                         editing: None,
                     });
@@ -1814,6 +1933,59 @@ struct TestDetailInputs<'a, 'r> {
     test_source_given: bool,
 }
 
+/// Строки объяснения этапа правила в подробностях проверки: применённая
+/// замена результатом, промах вхождения — поиском, отказ — причиной;
+/// «Не открывать» этап не несёт (явный запрет виден своей строкой).
+fn push_test_stage_lines(
+    lines: &mut Vec<TestDetailLine>,
+    lang: Lang,
+    rule: &Rule,
+    outcome: &crate::url_rewrite::StageOutcome,
+) {
+    if !crate::rules::rule_has_stage(rule) {
+        return;
+    }
+    if rule.action == crate::rules::RuleAction::DoNothing {
+        lines.push(TestDetailLine::Line(
+            text(lang, "Замена не применяется: правило «Не открывать».").to_string(),
+        ));
+        return;
+    }
+    match outcome {
+        crate::url_rewrite::StageOutcome::Http { url, occurrences }
+        | crate::url_rewrite::StageOutcome::Protocol { url, occurrences } => {
+            if let Some(rewrite) = &rule.rewrite {
+                if *occurrences > 0 {
+                    lines.push(TestDetailLine::Line(fill3(
+                        text(lang, "Замена по правилу «{}» → «{}»: {}"),
+                        &rewrite.find,
+                        &rewrite.replace,
+                        url,
+                    )));
+                } else {
+                    lines.push(TestDetailLine::Line(fill1(
+                        text(lang, "Замена по правилу: «{}» не найдено"),
+                        &rewrite.find,
+                    )));
+                }
+            }
+            if matches!(outcome, crate::url_rewrite::StageOutcome::Protocol { .. }) {
+                lines.push(TestDetailLine::Line(fill1(
+                    text(lang, "Приложение по протоколу: {}"),
+                    url,
+                )));
+            }
+        }
+        crate::url_rewrite::StageOutcome::Invalid { reason } => {
+            lines.push(TestDetailLine::Line(fill1(
+                text(lang, "Замена не сработала: {}"),
+                &stage_error_label(lang, *reason),
+            )));
+        }
+        crate::url_rewrite::StageOutcome::NoStage => {}
+    }
+}
+
 /// Подробности проверки ссылки по уже подготовленному адресу и общему
 /// расчёту правил: цепочка исходный → распаковка → очистка → адрес запуска,
 /// почему выбран этот итог и вердикт каждого правила. Чистый показ: адрес
@@ -1896,16 +2068,38 @@ where
             prepared.cleaned.url
         )));
     }
-    let launch_suffix = if prepared.open_wrapper && prepared.wrapped.is_some() {
-        text(lang, " (исходная обёртка)")
-    } else if prepared.wrapped.is_some() {
-        text(lang, " (настоящий адрес)")
-    } else {
-        ""
+    // Этап правила в тестере — тот же единственный расчёт, что запуск:
+    // по очищенному адресу победителя; спрашивающая ничья его пропускает.
+    let staged_details =
+        if crate::url_rewrite::stage_applies(ask_on_rule_tie, check.resolution.is_tie()) {
+            check.resolution.winner_rule().map(|rule| {
+                (
+                    rule,
+                    crate::rules::stage_for_rule(&prepared.cleaned.url, rule),
+                )
+            })
+        } else {
+            None
+        };
+    let (launch_shown, launch_suffix) = match &staged_details {
+        Some((_, outcome)) if outcome.direct_url().is_some() => (
+            outcome.direct_url().unwrap().to_string(),
+            text(lang, " (после правила)").to_string(),
+        ),
+        _ => (
+            prepared.launch_url().to_string(),
+            if prepared.open_wrapper && prepared.wrapped.is_some() {
+                text(lang, " (исходная обёртка)").to_string()
+            } else if prepared.wrapped.is_some() {
+                text(lang, " (настоящий адрес)").to_string()
+            } else {
+                String::new()
+            },
+        ),
     };
     lines.push(TestDetailLine::Line(format!(
         "{}{}",
-        fill1(text(lang, "Адрес запуска: {}"), prepared.launch_url()),
+        fill1(text(lang, "Адрес запуска: {}"), &launch_shown),
         launch_suffix
     )));
 
@@ -1957,6 +2151,11 @@ where
                     text(lang, "Браузер правила недоступен — откроется окно выбора.").to_string(),
                 ));
             }
+            // Объяснение этапа: замена видна результатом, промах вхождения
+            // и отказ — причиной; «Не открывать» этап не несёт вовсе.
+            if let Some((_, outcome)) = &staged_details {
+                push_test_stage_lines(&mut lines, lang, rule, outcome);
+            }
         }
         crate::rules::RuleResolution::Tie(reps) => {
             // Ничья #12: представители разных целей при равном наивысшем ранге.
@@ -1978,6 +2177,18 @@ where
                     )
                     .to_string(),
                 ));
+                if reps
+                    .iter()
+                    .any(|hit| crate::rules::rule_has_stage(hit.rule))
+                {
+                    lines.push(TestDetailLine::Line(
+                        text(
+                            lang,
+                            "Замена по правилу при ничьей не применяется: сначала выбор варианта.",
+                        )
+                        .to_string(),
+                    ));
+                }
             } else if let Some(first) = reps.first() {
                 lines.push(TestDetailLine::Line(fill1(
                     text(
@@ -1990,6 +2201,9 @@ where
                         target_label(first.rule)
                     ),
                 )));
+                if let Some((_, outcome)) = &staged_details {
+                    push_test_stage_lines(&mut lines, lang, first.rule, outcome);
+                }
             }
             if let Some(first) = reps.first()
                 && let Some(explanation) = check
@@ -2091,6 +2305,123 @@ fn rule_editor_app_window(
     supported: bool,
 ) -> bool {
     checked && supported && action != crate::rules::RuleAction::DoNothing
+}
+
+/// Индекс вида цели редактора по сохранённому правилу: браузер — 0,
+/// пресет по нормализованному префиксу (без учёта регистра) — его место,
+/// протокол без пресета — после пресетов (свой).
+fn target_kind_for_protocol(protocol: Option<&str>) -> usize {
+    let Some(raw) = protocol else {
+        return 0;
+    };
+    let Ok(prefix) = crate::url_rewrite::validate_protocol_prefix(raw) else {
+        return crate::url_rewrite::PROTOCOL_PRESETS.len() + 1;
+    };
+    crate::url_rewrite::preset_for_prefix(&prefix).map_or(
+        crate::url_rewrite::PROTOCOL_PRESETS.len() + 1,
+        |preset| {
+            crate::url_rewrite::PROTOCOL_PRESETS
+                .iter()
+                .position(|p| p == preset)
+                .map_or(0, |pos| pos + 1)
+        },
+    )
+}
+
+/// Этап, который редактор запишет при сохранении: при «Не открывать» —
+/// ничего (явный запрет гасит запуск до этапа); без непустого «Найти» —
+/// без замены; протокол нормализуется валидацией (битый сюда не попадает:
+/// сохранение блокирует проверка в диалоге).
+fn editor_rule_stage(
+    action: crate::rules::RuleAction,
+    protocol_prefix: Option<&str>,
+    find: &str,
+    replace: &str,
+) -> (Option<String>, Option<crate::url_rewrite::Rewrite>) {
+    if action == crate::rules::RuleAction::DoNothing {
+        return (None, None);
+    }
+    let protocol =
+        protocol_prefix.and_then(|raw| crate::url_rewrite::validate_protocol_prefix(raw).ok());
+    let rewrite = (!find.is_empty()).then(|| crate::url_rewrite::Rewrite {
+        find: find.to_string(),
+        replace: replace.to_string(),
+    });
+    (protocol, rewrite)
+}
+
+/// Действие, которое редактор запишет при сохранении с протоколом:
+/// «Показать выбор» у приложения по протоколу бессмысленно (строки в окне
+/// выбора нет) — понижается до «Открыть сразу», как несохраняемое окно
+/// приложения у неподдерживаемого браузера.
+fn editor_rule_action(
+    action: crate::rules::RuleAction,
+    has_protocol: bool,
+) -> crate::rules::RuleAction {
+    if has_protocol && action == crate::rules::RuleAction::ShowPicker {
+        crate::rules::RuleAction::Open
+    } else {
+        action
+    }
+}
+
+/// Живой тест редактора одним расчётом этапа: адрес примера прогоняется
+/// тем же `stage_url`, что живой запуск; диалог только переводит итог.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StagePreview {
+    Off,
+    Ready(String),
+    NotFound,
+    Invalid(crate::url_rewrite::StageError),
+}
+
+fn editor_stage_preview(
+    sample: &str,
+    action: crate::rules::RuleAction,
+    protocol_prefix: Option<&str>,
+    find: &str,
+    replace: &str,
+) -> StagePreview {
+    if action == crate::rules::RuleAction::DoNothing {
+        return StagePreview::Off;
+    }
+    let rewrite = (!find.is_empty()).then(|| crate::url_rewrite::Rewrite {
+        find: find.to_string(),
+        replace: replace.to_string(),
+    });
+    if rewrite.is_none() && protocol_prefix.is_none() {
+        return StagePreview::Off;
+    }
+    match crate::url_rewrite::stage_url(sample, rewrite.as_ref(), protocol_prefix) {
+        crate::url_rewrite::StageOutcome::NoStage => StagePreview::Off,
+        crate::url_rewrite::StageOutcome::Http { url, occurrences }
+        | crate::url_rewrite::StageOutcome::Protocol { url, occurrences } => {
+            if occurrences == 0 && find.is_empty() {
+                StagePreview::Ready(url)
+            } else if occurrences == 0 {
+                StagePreview::NotFound
+            } else {
+                StagePreview::Ready(url)
+            }
+        }
+        crate::url_rewrite::StageOutcome::Invalid { reason } => StagePreview::Invalid(reason),
+    }
+}
+
+/// Подпись причины отказа этапа для тестера и живого теста редактора.
+fn stage_error_label(lang: Lang, reason: crate::url_rewrite::StageError) -> String {
+    use crate::url_rewrite::StageError;
+    let key = match reason {
+        StageError::EmptyFind => "Найти пусто",
+        StageError::InvalidChars => "Недопустимые символы в замене",
+        StageError::TooLong => "Слишком длинный адрес после замены",
+        StageError::NotHttp => "Результат не является http-адресом",
+        StageError::BadProtocolPrefix => "Некорректный протокол",
+        StageError::ProtocolMismatch => "Результат не начинается с протокола приложения",
+        StageError::BadProtocolUrl => "Адрес приложения не строится",
+        StageError::InvalidInput => "Неверный адрес",
+    };
+    text(lang, key).to_string()
 }
 
 fn join_args(args: &[String]) -> String {
@@ -2765,6 +3096,52 @@ impl SettingsApp {
             options.iter().map(|(i, s)| (*i, s.as_str())).collect();
         let parsed = classify(&editor.pattern);
         let no_browser = editor.choice == 0;
+        // Цель и этап редактора: протокол — отдельный вид цели (пресеты и
+        // свой префикс полем ниже); этап активен не при «Не открывать».
+        // Браузер обязателен при браузерной цели и при «Не открывать»
+        // (протокол там сохранением снимается, см. `editor_rule_stage`).
+        let protocol_mode = editor.target_kind > 0;
+        let protocol_valid = !protocol_mode
+            || crate::url_rewrite::validate_protocol_prefix(&editor.protocol_custom).is_ok();
+        let stage_active = editor.action != crate::rules::RuleAction::DoNothing
+            && (protocol_mode
+                || !editor.rewrite_find.is_empty()
+                || !editor.rewrite_replace.is_empty());
+        let rewrite_problem = stage_active
+            && ((!editor.rewrite_find.is_empty()
+                && crate::url_rewrite::validate_rewrite(&crate::url_rewrite::Rewrite {
+                    find: editor.rewrite_find.clone(),
+                    replace: editor.rewrite_replace.clone(),
+                })
+                .is_err())
+                || (editor.rewrite_find.is_empty() && !editor.rewrite_replace.is_empty()));
+        let save_problem: Option<&str> = if (editor.target_kind == 0
+            || editor.action == crate::rules::RuleAction::DoNothing)
+            && no_browser
+        {
+            Some("Укажите браузер")
+        } else if protocol_mode && !protocol_valid {
+            Some("Некорректный протокол")
+        } else if rewrite_problem {
+            Some("Некорректная замена")
+        } else {
+            None
+        };
+        let target_options: Vec<(usize, String)> = {
+            let mut v = vec![(0usize, text(self.lang, "Браузер").to_string())];
+            for (i, preset) in crate::url_rewrite::PROTOCOL_PRESETS.iter().enumerate() {
+                v.push((i + 1, preset.name.to_string()));
+            }
+            v.push((
+                crate::url_rewrite::PROTOCOL_PRESETS.len() + 1,
+                text(self.lang, "Свой протокол…").to_string(),
+            ));
+            v
+        };
+        let target_option_refs: Vec<(usize, &str)> = target_options
+            .iter()
+            .map(|(i, s)| (*i, s.as_str()))
+            .collect();
         let selected_norm = if editor.choice > 0 {
             self.rows
                 .get(editor.choice - 1)
@@ -2832,12 +3209,17 @@ impl SettingsApp {
         // Нормализованный дубль: тот же разобранный шаблон и профиль у
         // другого правила (себя при редактировании не считаем) — как
         // проверка в редакторе браузера, но семантическая по шаблону.
-        let candidate_profile = rule_editor_profile_ref(
-            disc.as_ref(),
-            container_profile_id.as_deref(),
-            editor.profile_choice,
-            editor.container_choice,
-        );
+        let candidate_profile =
+            if protocol_mode && editor.action != crate::rules::RuleAction::DoNothing {
+                None
+            } else {
+                rule_editor_profile_ref(
+                    disc.as_ref(),
+                    container_profile_id.as_deref(),
+                    editor.profile_choice,
+                    editor.container_choice,
+                )
+            };
         // Источник — третья ось идентичности правила: тот же шаблон с другим
         // источником дублем не считается и сосуществует (приоритет — у
         // совпавшего условия при равном шаблоне, см. rules).
@@ -2870,6 +3252,10 @@ impl SettingsApp {
             // Переключатель окна приложения с заметкой под действием:
             // зазор 8 + строка переключателя + зазор 4 + заметка в две строки.
             + 70.0
+            // Этап после правила: подпись + «Найти» + «На что заменить» +
+            // заметка в две строки + живой тест (подпись, поле, результат).
+            + 215.0
+            + if protocol_mode { 40.0 } else { 0.0 }
             + if profile_options.len() > 1 { 44.0 } else { 0.0 }
             + if container_options.len() > 1 {
                 44.0
@@ -3013,49 +3399,101 @@ impl SettingsApp {
                             }
                         }
                         ui.add_space(8.0);
-                        anvil_ui::chrome::setting_row(ui, text(self.lang, "Браузер"), |ui| {
-                            let sel_resp =
-                                widgets::select(ui, &mut editor.choice, &option_refs, 210.0);
-                            let _ = sel_resp.changed();
-                            if no_browser {
-                                ui.painter().rect(
-                                    sel_resp.rect,
-                                    anvil_ui::theme::radius::CONTROL,
-                                    egui::Color32::TRANSPARENT,
-                                    Stroke::new(1.0, p.danger),
-                                    egui::StrokeKind::Inside,
+                        // Цель правила: браузер (как раньше) или приложение
+                        // по протоколу отдельным видом цели. Выбор пресета
+                        // заполняет префикс, предлагаемую замену и пример
+                        // живого теста — всё остаётся правимым полями ниже.
+                        anvil_ui::chrome::setting_row(ui, text(self.lang, "Цель"), |ui| {
+                                let sel_resp = widgets::select(
+                                    ui,
+                                    &mut editor.target_kind,
+                                    &target_option_refs,
+                                    210.0,
+                                );
+                                if sel_resp.changed()
+                                    && editor.target_kind != editor.last_target_kind
+                                {
+                                    editor.last_target_kind = editor.target_kind;
+                                    if let Some(preset) =
+                                        crate::url_rewrite::PROTOCOL_PRESETS
+                                            .get(editor.target_kind.wrapping_sub(1))
+                                            .filter(|_| editor.target_kind > 0)
+                                    {
+                                        editor.protocol_custom = preset.prefix.to_string();
+                                        editor.rewrite_find = preset.find.to_string();
+                                        editor.rewrite_replace = preset.replace.to_string();
+                                        editor.rewrite_test = preset.example.to_string();
+                                    }
+                                }
+                            },
+                        );
+                        if protocol_mode {
+                            ui.add_space(4.0);
+                            text_field(
+                                ui,
+                                "sw-rule-protocol",
+                                &mut editor.protocol_custom,
+                                true,
+                                !protocol_valid,
+                                "spotify:",
+                            );
+                            ui.add_space(4.0);
+                            if protocol_valid {
+                                widgets::note(
+                                    ui,
+                                    fill1(
+                                        text(self.lang, "Приложение по протоколу: {}"),
+                                        &editor.protocol_custom,
+                                    ),
+                                );
+                            } else {
+                                error_line(ui, p, text(self.lang, "Некорректный протокол"));
+                            }
+                        } else {
+                            anvil_ui::chrome::setting_row(ui, text(self.lang, "Браузер"), |ui| {
+                                let sel_resp =
+                                    widgets::select(ui, &mut editor.choice, &option_refs, 210.0);
+                                let _ = sel_resp.changed();
+                                if no_browser {
+                                    ui.painter().rect(
+                                        sel_resp.rect,
+                                        anvil_ui::theme::radius::CONTROL,
+                                        egui::Color32::TRANSPARENT,
+                                        Stroke::new(1.0, p.danger),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                            });
+                            if profile_options.len() > 1 {
+                                anvil_ui::chrome::setting_row(
+                                    ui,
+                                    text(self.lang, "Профиль"),
+                                    |ui| {
+                                        let _ = widgets::select(
+                                            ui,
+                                            &mut editor.profile_choice,
+                                            &profile_option_refs,
+                                            210.0,
+                                        )
+                                        .changed();
+                                    },
                                 );
                             }
-                        });
-                        if profile_options.len() > 1 {
-                            anvil_ui::chrome::setting_row(
-                                ui,
-                                text(self.lang, "Профиль"),
-                                |ui| {
-                                    let _ = widgets::select(
-                                        ui,
-                                        &mut editor.profile_choice,
-                                        &profile_option_refs,
-                                        210.0,
-                                    )
-                                    .changed();
-                                },
-                            );
-                        }
-                        if container_options.len() > 1 {
-                            anvil_ui::chrome::setting_row(
-                                ui,
-                                text(self.lang, "Контейнер"),
-                                |ui| {
-                                    let _ = widgets::select(
-                                        ui,
-                                        &mut editor.container_choice,
-                                        &container_option_refs,
-                                        210.0,
-                                    )
-                                    .changed();
-                                },
-                            );
+                            if container_options.len() > 1 {
+                                anvil_ui::chrome::setting_row(
+                                    ui,
+                                    text(self.lang, "Контейнер"),
+                                    |ui| {
+                                        let _ = widgets::select(
+                                            ui,
+                                            &mut editor.container_choice,
+                                            &container_option_refs,
+                                            210.0,
+                                        )
+                                        .changed();
+                                    },
+                                );
+                            }
                         }
                         ui.add_space(8.0);
                         ui.label(RichText::new(text(self.lang, "Действие")).color(p.text));
@@ -3087,6 +3525,7 @@ impl SettingsApp {
                         // и не при «Не открывать»; иначе переключатель выключен
                         // и флаг при сохранении сбрасывается тем же условием.
                         let app_ok = app_supported
+                            && !protocol_mode
                             && editor.action != crate::rules::RuleAction::DoNothing;
                         if !app_ok {
                             editor.app_window = false;
@@ -3106,16 +3545,117 @@ impl SettingsApp {
                                 "Без панелей браузера (--app=ссылка); профиль сохраняется. Только для Chrome, Chromium, Brave, Vivaldi и Edge.",
                             ),
                         );
+                        // Этап после правила: замена применяется ровно один
+                        // раз к уже выбранному правилом адресу; при
+                        // «Не открывать» секция выключена и при сохранении
+                        // этап снимается (`editor_rule_stage`). Живой тест —
+                        // тот же расчёт, что запуск.
+                        ui.add_space(8.0);
+                        let stage_ok =
+                            editor.action != crate::rules::RuleAction::DoNothing;
+                        ui.add_enabled_ui(stage_ok, |ui| {
+                            ui.label(RichText::new(
+                                text(self.lang, "Замена адреса после правила"),
+                            )
+                            .color(p.text));
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(text(self.lang, "Найти")).color(p.text));
+                            ui.add_space(4.0);
+                            text_field(
+                                ui,
+                                "sw-rule-rewrite-find",
+                                &mut editor.rewrite_find,
+                                true,
+                                false,
+                                "https://example.com/old",
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(text(self.lang, "На что заменить")).color(p.text),
+                            );
+                            ui.add_space(4.0);
+                            text_field(
+                                ui,
+                                "sw-rule-rewrite-replace",
+                                &mut editor.rewrite_replace,
+                                true,
+                                false,
+                                "https://example.com/new",
+                            );
+                            ui.add_space(4.0);
+                            widgets::note(
+                                ui,
+                                text(
+                                    self.lang,
+                                    "Буквальная замена по всему адресу после выбора правила; регулярные выражения недоступны: нет разрешённой зависимости.",
+                                ),
+                            );
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(text(self.lang, "Проверка замены")).color(p.text),
+                            );
+                            ui.add_space(4.0);
+                            text_field(
+                                ui,
+                                "sw-rule-rewrite-test",
+                                &mut editor.rewrite_test,
+                                true,
+                                false,
+                                "https://example.com/old",
+                            );
+                            ui.add_space(4.0);
+                            let preview = editor_stage_preview(
+                                &editor.rewrite_test,
+                                editor.action,
+                                protocol_mode.then_some(editor.protocol_custom.as_str()),
+                                &editor.rewrite_find,
+                                &editor.rewrite_replace,
+                            );
+                            match preview {
+                                StagePreview::Off => {
+                                    let _ = ui.allocate_exact_size(
+                                        Vec2::new(1.0, 17.0),
+                                        Sense::hover(),
+                                    );
+                                }
+                                StagePreview::Ready(url) => {
+                                    widgets::note(
+                                        ui,
+                                        fill1(text(self.lang, "Результат: {}"), &url),
+                                    );
+                                }
+                                StagePreview::NotFound => {
+                                    error_line(
+                                        ui,
+                                        p,
+                                        &fill1(
+                                            text(self.lang, "«{}» не найдено в адресе"),
+                                            &editor.rewrite_find,
+                                        ),
+                                    );
+                                }
+                                StagePreview::Invalid(reason) => {
+                                    error_line(
+                                        ui,
+                                        p,
+                                        &fill1(
+                                            text(self.lang, "Замена не сработала: {}"),
+                                            &stage_error_label(self.lang, reason),
+                                        ),
+                                    );
+                                }
+                            }
+                        });
                     });
-                // Ошибка выбора браузера закреплена под прокруткой: видна без скролла.
+                // Ошибка выбора цели/этапа закреплена под прокруткой: видна без скролла.
                 ui.add_space(4.0);
-                if no_browser {
-                    error_line(ui, p, text(self.lang, "Укажите браузер"));
+                if let Some(problem) = save_problem {
+                    error_line(ui, p, text(self.lang, problem));
                 } else {
                     let _ = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
                 }
                 ui.add_space(12.0);
-                let enabled = parsed.is_ok() && !no_browser && !duplicate;
+                let enabled = parsed.is_ok() && save_problem.is_none() && !duplicate;
                 let (primary, cancel) = dialog_buttons(
                     ui,
                     ctx,
@@ -3150,29 +3690,53 @@ impl SettingsApp {
             }
         }
         if save {
-            let target_idx = editor.choice - 1;
-            if let Some(row) = self.rows.get(target_idx) {
-                let profile_ref = rule_editor_profile_ref(
-                    disc.as_ref(),
-                    container_profile_id.as_deref(),
-                    editor.profile_choice,
-                    editor.container_choice,
+            let browser_target =
+                editor.target_kind == 0 || editor.action == crate::rules::RuleAction::DoNothing;
+            let row = if browser_target && editor.choice > 0 {
+                self.rows.get(editor.choice - 1)
+            } else {
+                None
+            };
+            // Диалог сохранение при пустой браузерной цели не предлагает;
+            // протокольная цель строки браузера не требует вовсе.
+            if !browser_target || row.is_some() {
+                let (protocol, rewrite) = editor_rule_stage(
+                    editor.action,
+                    (editor.target_kind > 0).then_some(editor.protocol_custom.as_str()),
+                    &editor.rewrite_find,
+                    &editor.rewrite_replace,
                 );
+                let action = editor_rule_action(editor.action, protocol.is_some());
+                let (target, profile_ref, app_window) = match row {
+                    Some(row) => (
+                        normalize_exe(&row.browser.exe),
+                        rule_editor_profile_ref(
+                            disc.as_ref(),
+                            container_profile_id.as_deref(),
+                            editor.profile_choice,
+                            editor.container_choice,
+                        ),
+                        rule_editor_app_window(
+                            editor.app_window,
+                            editor.action,
+                            crate::profiles::app_window_supported(&row.browser.exe, row.custom),
+                        ),
+                    ),
+                    None => (String::new(), None, false),
+                };
                 let rule = Rule {
                     pattern: normalize_pattern_text(&editor.pattern),
-                    target: normalize_exe(&row.browser.exe),
+                    target,
                     enabled: match editor.editing {
                         Some(i) => self.config.rules.get(i).is_none_or(|r| r.enabled),
                         None => true,
                     },
                     profile: profile_ref,
-                    action: editor.action,
+                    action,
                     source_exe: crate::source_app::clean_source_exe(&editor.source_exe),
-                    app_window: rule_editor_app_window(
-                        editor.app_window,
-                        editor.action,
-                        crate::profiles::app_window_supported(&row.browser.exe, row.custom),
-                    ),
+                    app_window,
+                    rewrite,
+                    protocol,
                 };
                 match editor.editing {
                     Some(i) => {
@@ -4566,8 +5130,15 @@ impl SettingsApp {
         }
     }
 
-    /// «Браузер · Профиль · Контейнер» для правила (имя браузера, если цель не найдена — stem exe).
+    /// «Браузер · Профиль · Контейнер» для правила (имя браузера, если цель не найдена — stem exe);
+    /// у правила по протоколу — «Имя (префикс)» пресета или сам префикс.
     fn rule_target_label(&self, rule: &crate::rules::Rule) -> String {
+        if let Some(protocol) = &rule.protocol {
+            return match crate::url_rewrite::preset_for_prefix(protocol) {
+                Some(preset) => format!("{} ({})", preset.name, protocol),
+                None => protocol.clone(),
+            };
+        }
         self.target_label(&rule.target, rule.profile.as_ref())
     }
 
@@ -4670,12 +5241,25 @@ impl SettingsApp {
                     action: crate::rules::RuleAction::Open,
                     source_exe: None,
                     app_window: false,
+                    rewrite: None,
+                    protocol: None,
                 };
                 crate::profiles::resolve_rule(&synthetic, &disc, prefs.as_ref()).0
                     == crate::profiles::RuleResolve::Launch
             },
         );
         let hit = check.resolution.winner_rule();
+        // Этап тестера — тот же единственный расчёт, что запуск (по
+        // очищенному адресу, спрашивающая ничья пропускает): строка итога
+        // обещает протокол/замену только по его неделимому итогу.
+        let staged_hit = if crate::url_rewrite::stage_applies(
+            self.config.ask_on_rule_tie,
+            check.resolution.is_tie(),
+        ) {
+            hit.map(|rule| crate::rules::stage_for_rule(&prepared.cleaned.url, rule))
+        } else {
+            None
+        };
         let summary = match decision {
             crate::no_match::RouteDecision::Suppress => {
                 // Совпадение есть всегда в этой ветке («Не открывать»).
@@ -4692,33 +5276,56 @@ impl SettingsApp {
                 match cause {
                     crate::no_match::DirectCause::Rule => {
                         let pattern = hit.map_or("", |r| r.pattern.as_str());
-                        // Окно приложения обещаем только поддерживаемой
-                        // комбинации — как маршрутизация: известный браузер,
-                        // не своя запись, без контейнера в профиле цели.
-                        // Запасные причины сюда не попадают (`app_window`
-                        // ядра у них всегда `false`).
-                        let app_ok = app_window
-                            && self.find_row(&target).is_some_and(|b| {
-                                crate::profiles::app_window_supported(
-                                    &b.exe,
-                                    self.config
-                                        .custom
-                                        .iter()
-                                        .any(|c| crate::config::custom_norm(&c.command) == target),
-                                )
-                            })
-                            && profile.as_ref().is_none_or(|pr| pr.container.is_none());
-                        if app_ok {
+                        // Этап решает итог раньше окна приложения: протокол
+                        // открывается приложением, негодный этап уходит в
+                        // окно выбора — как живой маршрут.
+                        if let Some(crate::url_rewrite::StageOutcome::Protocol { .. }) = &staged_hit
+                        {
+                            let app_label = hit
+                                .map_or_else(|| label.clone(), |rule| self.rule_target_label(rule));
                             fill2(
+                                text(lang, "Откроется: приложение {} — правило {}"),
+                                &app_label,
+                                pattern,
+                            )
+                        } else if let Some(crate::url_rewrite::StageOutcome::Invalid { .. }) =
+                            &staged_hit
+                        {
+                            fill1(
                                 text(
                                     lang,
-                                    "Откроется: {} — правило {}, отдельным окном приложения",
+                                    "Откроется: окно выбора — правило {}, замена адреса не сработала",
                                 ),
-                                &label,
                                 pattern,
                             )
                         } else {
-                            fill2(text(lang, "Откроется: {} — правило {}"), &label, pattern)
+                            // Окно приложения обещаем только поддерживаемой
+                            // комбинации — как маршрутизация: известный браузер,
+                            // не своя запись, без контейнера в профиле цели.
+                            // Запасные причины сюда не попадают (`app_window`
+                            // ядра у них всегда `false`).
+                            let app_ok = app_window
+                                && self.find_row(&target).is_some_and(|b| {
+                                    crate::profiles::app_window_supported(
+                                        &b.exe,
+                                        self.config.custom.iter().any(|c| {
+                                            crate::config::custom_norm(&c.command) == target
+                                        }),
+                                    )
+                                })
+                                && profile.as_ref().is_none_or(|pr| pr.container.is_none());
+                            if app_ok {
+                                fill2(
+                                    text(
+                                        lang,
+                                        "Откроется: {} — правило {}, отдельным окном приложения",
+                                    ),
+                                    &label,
+                                    pattern,
+                                )
+                            } else {
+                                fill2(text(lang, "Откроется: {} — правило {}"), &label, pattern)
+                            }
                         }
                     }
                     crate::no_match::DirectCause::OnlyRunningBrowser => fill1(
@@ -4739,13 +5346,26 @@ impl SettingsApp {
                 match reason {
                     PickerReason::RuleBrowserUnavailable | PickerReason::RuleProfileUnavailable => {
                         let pattern = hit.map_or("", |r| r.pattern.as_str());
-                        fill1(
-                            text(
-                                lang,
-                                "Откроется: окно выбора — правило {}, браузер недоступен",
-                            ),
-                            pattern,
-                        )
+                        if let Some(crate::url_rewrite::StageOutcome::Protocol { .. }) = &staged_hit
+                        {
+                            // Протокол живому ядру браузерной цели не даёт;
+                            // живой маршрут открывает его раньше ядра.
+                            let app_label =
+                                hit.map_or_else(String::new, |rule| self.rule_target_label(rule));
+                            fill2(
+                                text(lang, "Откроется: приложение {} — правило {}"),
+                                &app_label,
+                                pattern,
+                            )
+                        } else {
+                            fill1(
+                                text(
+                                    lang,
+                                    "Откроется: окно выбора — правило {}, браузер недоступен",
+                                ),
+                                pattern,
+                            )
+                        }
                     }
                     PickerReason::FallbackUnavailable
                     | PickerReason::FallbackProfileUnavailable => {
@@ -4812,6 +5432,14 @@ impl SettingsApp {
                                             )
                                         }
                                     }
+                                    _ if rule.protocol.is_some() => fill2(
+                                        text(
+                                            lang,
+                                            "Откроется: окно выбора — правило {}, предвыбран {}",
+                                        ),
+                                        &rule.pattern,
+                                        &self.rule_target_label(rule),
+                                    ),
                                     _ => fill1(
                                         text(
                                             lang,
@@ -4831,8 +5459,12 @@ impl SettingsApp {
             }
         };
         let browser_available_for = |rule: &Rule| {
-            self.find_row(&rule.target)
-                .is_some_and(|browser| browser.exists)
+            // Протокольной цели браузер не нужен: недоступность браузера
+            // у неё не ошибка, этап объясняет итог своими строками.
+            rule.protocol.is_some()
+                || self
+                    .find_row(&rule.target)
+                    .is_some_and(|browser| browser.exists)
         };
         let details = build_test_details(
             lang,
@@ -5729,6 +6361,8 @@ fn demo_config() -> Settings {
                 action: crate::rules::RuleAction::ShowPicker,
                 source_exe: None,
                 app_window: false,
+                rewrite: None,
+                protocol: None,
             },
             Rule {
                 pattern: "us.youtube.com".to_string(),
@@ -5738,6 +6372,8 @@ fn demo_config() -> Settings {
                 action: crate::rules::RuleAction::DoNothing,
                 source_exe: None,
                 app_window: false,
+                rewrite: None,
+                protocol: None,
             },
             Rule {
                 pattern: "youtube.com".to_string(),
@@ -5747,6 +6383,8 @@ fn demo_config() -> Settings {
                 action: crate::rules::RuleAction::Open,
                 source_exe: None,
                 app_window: false,
+                rewrite: None,
+                protocol: None,
             },
             Rule {
                 pattern: "*.com".to_string(),
@@ -5756,6 +6394,8 @@ fn demo_config() -> Settings {
                 action: crate::rules::RuleAction::Open,
                 source_exe: Some(r"c:\tools\mail.exe".to_string()),
                 app_window: false,
+                rewrite: None,
+                protocol: None,
             },
         ],
         profiles: vec![crate::config::BrowserProfiles {
@@ -6216,6 +6856,8 @@ mod tests {
             action,
             source_exe: source.map(str::to_string),
             app_window: false,
+            rewrite: None,
+            protocol: None,
         }
     }
 
@@ -6384,6 +7026,180 @@ mod tests {
             assert!(joined.contains(source_line), "{joined}");
             assert!(joined.contains("*.com"), "{joined}");
         }
+    }
+
+    #[test]
+    fn editor_stage_save_preview_and_kind_rules() {
+        use crate::rules::RuleAction;
+        // «Не открывать» снимает этап при сохранении целиком.
+        assert_eq!(
+            editor_rule_stage(RuleAction::DoNothing, Some("spotify:"), "/old", "/new"),
+            (None, None)
+        );
+        // Без непустого «Найти» замены нет; префикс нормализуется.
+        assert_eq!(
+            editor_rule_stage(RuleAction::Open, Some("Spotify:"), "", ""),
+            (Some("spotify:".to_string()), None)
+        );
+        assert_eq!(
+            editor_rule_stage(RuleAction::Open, None, "/old", "/new").1,
+            Some(crate::url_rewrite::Rewrite {
+                find: "/old".to_string(),
+                replace: "/new".to_string(),
+            })
+        );
+        // Протокол с «Показать выбор» понижается до прямого открытия.
+        assert_eq!(
+            editor_rule_action(RuleAction::ShowPicker, true),
+            RuleAction::Open
+        );
+        assert_eq!(
+            editor_rule_action(RuleAction::ShowPicker, false),
+            RuleAction::ShowPicker
+        );
+        // Виды цели по префиксу: пресеты по порядку, свой — после них.
+        assert_eq!(target_kind_for_protocol(Some("spotify:")), 1);
+        assert_eq!(target_kind_for_protocol(Some("zoomus://")), 2);
+        assert_eq!(target_kind_for_protocol(Some("TG://")), 3);
+        assert_eq!(
+            target_kind_for_protocol(Some("custom:")),
+            crate::url_rewrite::PROTOCOL_PRESETS.len() + 1
+        );
+        assert_eq!(target_kind_for_protocol(None), 0);
+        // Живой тест — тот же расчёт, что запуск.
+        assert_eq!(
+            editor_stage_preview(
+                "https://example.com/old",
+                RuleAction::Open,
+                None,
+                "/old",
+                "/new"
+            ),
+            StagePreview::Ready("https://example.com/new".to_string())
+        );
+        assert_eq!(
+            editor_stage_preview(
+                "https://example.com/a",
+                RuleAction::Open,
+                None,
+                "/absent",
+                "/new"
+            ),
+            StagePreview::NotFound
+        );
+        assert_eq!(
+            editor_stage_preview(
+                "https://open.spotify.com/track/7",
+                RuleAction::Open,
+                Some("spotify:"),
+                "https://open.spotify.com/",
+                "spotify:"
+            ),
+            StagePreview::Ready("spotify:track/7".to_string())
+        );
+        assert_eq!(
+            editor_stage_preview(
+                "https://example.com/old",
+                RuleAction::DoNothing,
+                None,
+                "/old",
+                "/new"
+            ),
+            StagePreview::Off
+        );
+    }
+
+    #[test]
+    fn test_details_explain_rewrite_protocol_and_tie_stage() {
+        use crate::rules::RuleAction;
+        let details_for = |config: &Settings, raw: &str| {
+            let prepared = crate::picker::PreparedUrl::prepare(raw, config, None, false);
+            let check = crate::rules::check_rules(
+                &crate::rules::target_of(&prepared.cleaned.url),
+                &config.rules,
+                prepared.source_exe.as_deref(),
+            );
+            let lines = build_test_details(
+                Lang::Ru,
+                config,
+                TestDetailInputs {
+                    raw_entered: raw,
+                    prepared: &prepared,
+                    check: &check,
+                    test_source_given: false,
+                },
+                &|rule: &Rule| rule.target.clone(),
+                &|_: &Rule| true,
+            );
+            lines
+                .iter()
+                .map(|line| line.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        // Браузерная замена: цепочка показывает заменённый адрес запуска.
+        let mut rw_rule = test_plain_rule("example.com", RuleAction::Open, None);
+        rw_rule.rewrite = Some(crate::url_rewrite::Rewrite {
+            find: "/old".to_string(),
+            replace: "/new".to_string(),
+        });
+        let config = Settings {
+            rules: vec![rw_rule],
+            ..Settings::default()
+        };
+        let joined = details_for(&config, "https://example.com/old");
+        assert!(
+            joined.contains("Замена по правилу «/old» → «/new»: https://example.com/new"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("Адрес запуска: https://example.com/new (после правила)"),
+            "{joined}"
+        );
+        // Протокол: запуск — адрес приложения, отдельной строкой.
+        let mut proto = test_plain_rule("open.spotify.com", RuleAction::Open, None);
+        proto.target = String::new();
+        proto.protocol = Some("spotify:".to_string());
+        proto.rewrite = Some(crate::url_rewrite::Rewrite {
+            find: "https://open.spotify.com/".to_string(),
+            replace: "spotify:".to_string(),
+        });
+        let config = Settings {
+            rules: vec![proto],
+            ..Settings::default()
+        };
+        let joined = details_for(&config, "https://open.spotify.com/track/7");
+        assert!(
+            joined.contains("Приложение по протоколу: spotify:track/7"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("Адрес запуска: spotify:track/7 (после правила)"),
+            "{joined}"
+        );
+        // Спрашивающая ничья: этап пропущен, тестер объясняет почему.
+        let mut first = test_plain_rule("example.com", RuleAction::Open, None);
+        first.rewrite = Some(crate::url_rewrite::Rewrite {
+            find: "/old".to_string(),
+            replace: "/new".to_string(),
+        });
+        let second = test_plain_rule("example.com", RuleAction::Open, None);
+        let mut second = second;
+        second.target = "other".to_string();
+        let config = Settings {
+            rules: vec![first, second],
+            ..Settings::default()
+        };
+        assert!(config.ask_on_rule_tie);
+        let joined = details_for(&config, "https://example.com/old");
+        assert!(
+            joined.contains("Замена по правилу при ничьей не применяется: сначала выбор варианта."),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("Адрес запуска: https://example.com/old"),
+            "ничья этап не применяет: {joined}"
+        );
     }
 
     #[test]
