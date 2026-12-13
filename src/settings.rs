@@ -194,9 +194,14 @@ const STRINGS: &[(&str, &str)] = &[
         "Браузер правила недоступен — откроется окно выбора.",
         "The rule's browser is unavailable — the picker will open.",
     ),
+    ("Ничья равной силы: {}", "Equal-strength tie: {}"),
     (
-        "Равноценные совпадения: {} — при полном равенстве выбрано более раннее правило.",
-        "Equivalent matches: {} — at a full tie the earlier rule wins.",
+        "Спрашивать при совпадении нескольких правил: включено — откроется окно выбора только с вариантами ничьи; «Показать все» вернёт полный список.",
+        "Ask on matching rules: on — the picker opens with only the tied options; “Show all” restores the full list.",
+    ),
+    (
+        "Спрашивать при совпадении нескольких правил: выключено — побеждает первое правило в списке: {}",
+        "Ask on matching rules: off — the first rule in the list wins: {}",
     ),
     ("Приоритет: {}", "Priority: {}"),
     ("класс: {}", "class: {}"),
@@ -218,8 +223,16 @@ const STRINGS: &[(&str, &str)] = &[
         "matched, but weaker than the chosen one ({})",
     ),
     (
-        "совпало равноценно — выбрано более раннее правило",
-        "matched equally — the earlier rule was chosen",
+        "совпало равноценно — та же цель раньше в списке",
+        "matched equally — the same target earlier in the list",
+    ),
+    (
+        "ничья равной силы — вариант в окне выбора",
+        "equal-strength tie — an option in the picker",
+    ),
+    (
+        "ничья равной силы — решает порядок списка",
+        "equal-strength tie — list order decides",
     ),
     ("выключено", "off"),
     ("источник не совпал", "source did not match"),
@@ -306,6 +319,18 @@ const STRINGS: &[(&str, &str)] = &[
     (
         "Очистка применяется к настоящему адресу внутри оболочки; пока открывается исходная оболочка, очищенная ссылка не обещается и не запускается.",
         "Cleaning applies to the real address inside the wrapper; while the original wrapper opens, the cleaned link is neither promised nor launched.",
+    ),
+    (
+        "Откроется: окно выбора — несколько правил совпало ({})",
+        "Will open: the picker window — several rules tie ({})",
+    ),
+    (
+        "Спрашивать при совпадении нескольких правил",
+        "Ask when several rules tie",
+    ),
+    (
+        "Если несколько правил совпали одинаково точно, но ведут в разные браузеры или профили, окно выбора покажет только их варианты; выключено — побеждает первое правило в списке, как раньше.",
+        "When several rules match with equal specificity but lead to different browsers or profiles, the picker shows only their options; when off, the first rule in the list wins, as before.",
     ),
 ];
 
@@ -1327,13 +1352,21 @@ fn test_verdict_text(
     lang: Lang,
     explanation: &crate::rules::RuleExplanation<'_>,
     test_source_given: bool,
+    ask_on_rule_tie: bool,
 ) -> String {
     use crate::rules::{PriorityAxis, RuleVerdict};
     match explanation.verdict {
         RuleVerdict::Winner => text(lang, "совпало — выбрано").to_string(),
+        RuleVerdict::Tied => {
+            if ask_on_rule_tie {
+                text(lang, "ничья равной силы — вариант в окне выбора").to_string()
+            } else {
+                text(lang, "ничья равной силы — решает порядок списка").to_string()
+            }
+        }
         RuleVerdict::Matched => match explanation.lost_by {
             Some(PriorityAxis::Order) => {
-                text(lang, "совпало равноценно — выбрано более раннее правило").to_string()
+                text(lang, "совпало равноценно — та же цель раньше в списке").to_string()
             }
             Some(axis) => fill1(
                 text(lang, "совпало, но слабее выбранного ({})"),
@@ -1356,16 +1389,32 @@ fn test_verdict_text(
     }
 }
 
-/// Одна строка результата проверки (прежние тексты без изменений) по итогам
-/// общего расчёта правил: выбранное правило, его действие и доступность
-/// браузера цели решают подпись; запуска здесь нет.
+/// Одна строка результата проверки по итогам общего расчёта с ничьей
+/// ([`crate::rules::RuleResolution`]): ничья при спрашивающей настройке —
+/// прежняя строка #12 со списком шаблонов; иначе прежние тексты по
+/// победителю прежнего порядка. Запуска здесь нет.
 fn test_summary(
     lang: Lang,
-    winner: Option<&Rule>,
+    resolution: &crate::rules::RuleResolution<'_>,
+    ask_on_rule_tie: bool,
     browser_available: bool,
     target_label: &str,
 ) -> String {
-    match winner {
+    if ask_on_rule_tie && resolution.is_tie() {
+        let patterns: Vec<&str> = resolution
+            .tied_rules()
+            .iter()
+            .map(|hit| hit.rule.pattern.as_str())
+            .collect();
+        return fill1(
+            text(
+                lang,
+                "Откроется: окно выбора — несколько правил совпало ({})",
+            ),
+            &patterns.join(", "),
+        );
+    }
+    match resolution.winner_rule() {
         None => text(lang, "Откроется: окно выбора").to_string(),
         Some(rule) if rule.action == crate::rules::RuleAction::DoNothing => {
             fill1(text(lang, "Не откроется — правило {}"), &rule.pattern)
@@ -1395,7 +1444,7 @@ fn test_summary(
 struct TestDetailInputs<'a, 'r> {
     raw_entered: &'a str,
     prepared: &'a crate::picker::PreparedUrl,
-    resolution: &'a crate::rules::RuleResolution<'r>,
+    check: &'a crate::rules::RuleCheck<'r>,
     test_source_given: bool,
 }
 
@@ -1417,9 +1466,10 @@ where
     let TestDetailInputs {
         raw_entered,
         prepared,
-        resolution,
+        check,
         test_source_given,
     } = inputs;
+    let ask_on_rule_tie = config.ask_on_rule_tie;
     let mut lines = vec![TestDetailLine::Header(
         text(lang, "Цепочка адреса").to_string(),
     )];
@@ -1496,13 +1546,17 @@ where
     lines.push(TestDetailLine::Header(
         text(lang, "Почему выбран этот результат").to_string(),
     ));
-    match resolution.winner {
-        None => lines.push(TestDetailLine::Line(
+    match &check.resolution {
+        crate::rules::RuleResolution::None => lines.push(TestDetailLine::Line(
             text(lang, "Совпавших правил нет — откроется окно выбора.").to_string(),
         )),
-        Some(index) => {
-            let rule = &config.rules[index];
-            let explanation = &resolution.explanations[index];
+        crate::rules::RuleResolution::Winner(hit) => {
+            let rule = hit.rule;
+            let explanation = check
+                .explanations
+                .iter()
+                .find(|e| std::ptr::eq(e.rule, rule))
+                .expect("победитель есть среди объяснений");
             let action_label = match rule.action {
                 crate::rules::RuleAction::Open => text(lang, "Открыть сразу"),
                 crate::rules::RuleAction::ShowPicker => text(lang, "Показать выбор"),
@@ -1537,25 +1591,61 @@ where
                     text(lang, "Браузер правила недоступен — откроется окно выбора.").to_string(),
                 ));
             }
-            if !resolution.equivalent.is_empty() {
-                let patterns: Vec<String> = resolution
-                    .equivalent
-                    .iter()
-                    .map(|&i| config.rules[i].pattern.clone())
-                    .collect();
+        }
+        crate::rules::RuleResolution::Tie(reps) => {
+            // Ничья #12: представители разных целей при равном наивысшем ранге.
+            // Тестер только показывает спор и следствие настройки — выбор
+            // остаётся за общим резолвером и окном выбора.
+            let dispute: Vec<String> = reps
+                .iter()
+                .map(|hit| format!("{} → {}", hit.rule.pattern, target_label(hit.rule)))
+                .collect();
+            lines.push(TestDetailLine::Line(fill1(
+                text(lang, "Ничья равной силы: {}"),
+                &dispute.join("; "),
+            )));
+            if ask_on_rule_tie {
+                lines.push(TestDetailLine::Line(
+                    text(
+                        lang,
+                        "Спрашивать при совпадении нескольких правил: включено — откроется окно выбора только с вариантами ничьи; «Показать все» вернёт полный список.",
+                    )
+                    .to_string(),
+                ));
+            } else if let Some(first) = reps.first() {
                 lines.push(TestDetailLine::Line(fill1(
                     text(
                         lang,
-                        "Равноценные совпадения: {} — при полном равенстве выбрано более раннее правило.",
+                        "Спрашивать при совпадении нескольких правил: выключено — побеждает первое правило в списке: {}",
                     ),
-                    &patterns.join(", "),
+                    &format!(
+                        "{} → {}",
+                        first.rule.pattern,
+                        target_label(first.rule)
+                    ),
+                )));
+            }
+            if let Some(first) = reps.first()
+                && let Some(explanation) = check
+                    .explanations
+                    .iter()
+                    .find(|e| std::ptr::eq(e.rule, first.rule))
+                && let Some(priority) = &explanation.priority
+            {
+                lines.push(TestDetailLine::Line(format!(
+                    "{}; {}",
+                    fill1(
+                        text(lang, "Приоритет: {}"),
+                        &test_priority_fragment(lang, priority),
+                    ),
+                    test_source_fragment(lang, explanation.source_condition.as_deref()),
                 )));
             }
         }
     }
 
     lines.push(TestDetailLine::Header(text(lang, "Правила").to_string()));
-    for explanation in &resolution.explanations {
+    for explanation in &check.explanations {
         let rule = explanation.rule;
         let mut tail = test_source_fragment(lang, explanation.source_condition.as_deref());
         if let Some(priority) = &explanation.priority {
@@ -1566,7 +1656,7 @@ where
             explanation.index + 1,
             rule.pattern,
             target_label(rule),
-            test_verdict_text(lang, explanation, test_source_given),
+            test_verdict_text(lang, explanation, test_source_given, ask_on_rule_tie),
             tail,
         )));
     }
@@ -4075,7 +4165,8 @@ impl SettingsApp {
     /// Проверка ссылки одним расчётом: строка результата и подробности под
     /// ней. Проверка — тот же единый путь подготовки, что живой вход:
     /// известная обёртка распутывается, внутренний адрес чистится, общий
-    /// расчёт правил (`resolve_rules` — тот же, что у маршрутизации) решает
+    /// расчёт правил с ничьей (`check_url_source` поверх общего резолвера —
+    /// тот же, что у маршрутизации и окна выбора) решает
     /// с источником тестера (пусто — неизвестный, правил с условием не
     /// видно). Кнопка «Открыть» уходит маршруту с исходным адресом и
     /// подготовит его заново; сама проверка ничего не запускает.
@@ -4102,24 +4193,32 @@ impl SettingsApp {
             Some(self.test_source_exe.clone()),
             false,
         );
-        let resolution = crate::rules::resolve_rules(
-            &crate::rules::target_of(&prepared.cleaned.url),
+        // Общий расчёт с ничьей (`rules::check_url_source` поверх
+        // `resolution_for_url_source`/`ranked_rules_*` — та же точка входа,
+        // что у окна выбора): спрашивающая настройка показывает ничью
+        // прежней строкой #12, выключенная — прежнего победителя по порядку;
+        // подробности ниже — вердикты того же расчёта.
+        let check = crate::rules::check_url_source(
+            &prepared.cleaned.url,
             &self.config.rules,
             prepared.source_exe.as_deref(),
         );
-        let (winner, browser_available, winner_label) = match resolution.winner {
-            Some(index) => {
-                let rule = &self.config.rules[index];
-                (
-                    Some(rule),
-                    self.find_row(&rule.target)
-                        .is_some_and(|browser| browser.exists),
-                    self.rule_target_label(rule),
-                )
-            }
-            None => (None, false, String::new()),
+        let winner = check.resolution.winner_rule();
+        let (browser_available, winner_label) = match winner {
+            Some(rule) => (
+                self.find_row(&rule.target)
+                    .is_some_and(|browser| browser.exists),
+                self.rule_target_label(rule),
+            ),
+            None => (false, String::new()),
         };
-        let summary = test_summary(lang, winner, browser_available, &winner_label);
+        let summary = test_summary(
+            lang,
+            &check.resolution,
+            self.config.ask_on_rule_tie,
+            browser_available,
+            &winner_label,
+        );
         let browser_available_for = |rule: &Rule| {
             self.find_row(&rule.target)
                 .is_some_and(|browser| browser.exists)
@@ -4130,7 +4229,7 @@ impl SettingsApp {
             TestDetailInputs {
                 raw_entered: self.test_url.trim(),
                 prepared: &prepared,
-                resolution: &resolution,
+                check: &check,
                 test_source_given: prepared.source_exe.is_some(),
             },
             &|rule: &Rule| self.rule_target_label(rule),
@@ -4277,6 +4376,7 @@ impl SettingsApp {
         let mut unwrap_known_links = self.config.unwrap_known_links;
         let mut open_safelinks_directly = self.config.open_safelinks_directly;
         let mut clean_tracking = self.config.clean_tracking;
+        let mut ask_on_rule_tie = self.config.ask_on_rule_tie;
         rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::switch(
@@ -4322,6 +4422,20 @@ impl SettingsApp {
                     "Очистка применяется к настоящему адресу внутри оболочки; пока открывается исходная оболочка, очищенная ссылка не обещается и не запускается.",
                 ),
             );
+            group_divider(ui, p);
+            widgets::switch(
+                ui,
+                &mut ask_on_rule_tie,
+                text(lang, "Спрашивать при совпадении нескольких правил"),
+            );
+            ui.add_space(4.0);
+            widgets::note(
+                ui,
+                text(
+                    lang,
+                    "Если несколько правил совпали одинаково точно, но ведут в разные браузеры или профили, окно выбора покажет только их варианты; выключено — побеждает первое правило в списке, как раньше.",
+                ),
+            );
         });
         let links_changed = (unwrap_known_links, open_safelinks_directly)
             != (
@@ -4358,12 +4472,20 @@ impl SettingsApp {
         });
         let updates_changed = (common.check_updates, common.prerelease) != updates_before;
         let clean_changed = clean_tracking != self.config.clean_tracking;
-        if dirty || appearance_changed || updates_changed || clean_changed || links_changed {
+        let tie_changed = ask_on_rule_tie != self.config.ask_on_rule_tie;
+        if dirty
+            || appearance_changed
+            || updates_changed
+            || clean_changed
+            || links_changed
+            || tie_changed
+        {
             let theme_before = self.config.theme;
             crate::updates::apply_common_settings(&mut self.config, &common);
             self.config.clean_tracking = clean_tracking;
             self.config.unwrap_known_links = unwrap_known_links;
             self.config.open_safelinks_directly = open_safelinks_directly;
+            self.config.ask_on_rule_tie = ask_on_rule_tie;
             if appearance_changed {
                 self.config.theme = theme_cfg;
                 crate::accent::apply_theme(&ctx, theme_cfg);
@@ -4968,42 +5090,95 @@ mod tests {
 
     #[test]
     fn test_summary_keeps_existing_result_strings() {
-        use crate::rules::RuleAction;
+        use crate::rules::{Match, RuleAction, RuleResolution};
         let open = test_plain_rule("example.com", RuleAction::Open, None);
         let picker = test_plain_rule("example.com", RuleAction::ShowPicker, None);
         let nothing = test_plain_rule("example.com", RuleAction::DoNothing, None);
+        let none = RuleResolution::None;
         assert_eq!(
-            test_summary(Lang::Ru, None, false, ""),
+            test_summary(Lang::Ru, &none, true, false, ""),
             "Откроется: окно выбора"
         );
         assert_eq!(
-            test_summary(Lang::En, None, false, ""),
+            test_summary(Lang::En, &none, true, false, ""),
             "Will open: the picker window"
         );
         assert_eq!(
-            test_summary(Lang::Ru, Some(&open), true, "Chrome"),
+            test_summary(
+                Lang::Ru,
+                &RuleResolution::Winner(Match { rule: &open }),
+                true,
+                true,
+                "Chrome"
+            ),
             "Откроется: Chrome — правило example.com"
         );
         assert_eq!(
-            test_summary(Lang::En, Some(&open), true, "Chrome"),
+            test_summary(
+                Lang::En,
+                &RuleResolution::Winner(Match { rule: &open }),
+                true,
+                true,
+                "Chrome"
+            ),
             "Will open: Chrome — rule example.com"
         );
         assert_eq!(
-            test_summary(Lang::Ru, Some(&picker), true, "Chrome"),
+            test_summary(
+                Lang::Ru,
+                &RuleResolution::Winner(Match { rule: &picker }),
+                true,
+                true,
+                "Chrome"
+            ),
             "Откроется: окно выбора — правило example.com, предвыбран Chrome"
         );
         assert_eq!(
-            test_summary(Lang::Ru, Some(&nothing), true, "Chrome"),
+            test_summary(
+                Lang::Ru,
+                &RuleResolution::Winner(Match { rule: &nothing }),
+                true,
+                true,
+                "Chrome"
+            ),
             "Не откроется — правило example.com"
         );
         assert_eq!(
-            test_summary(Lang::En, Some(&open), false, "Chrome"),
+            test_summary(
+                Lang::En,
+                &RuleResolution::Winner(Match { rule: &open }),
+                true,
+                false,
+                "Chrome"
+            ),
             "Will open: the picker window — rule example.com, browser unavailable"
         );
         // «Не открывать» недоступность браузера не меняет.
         assert_eq!(
-            test_summary(Lang::Ru, Some(&nothing), false, "Chrome"),
+            test_summary(
+                Lang::Ru,
+                &RuleResolution::Winner(Match { rule: &nothing }),
+                true,
+                false,
+                "Chrome"
+            ),
             "Не откроется — правило example.com"
+        );
+        // Ничья #12: при спрашивающей настройке — окно со списком шаблонов
+        // спорящих правил; при выключенной — прежний победитель по порядку.
+        let other = test_plain_rule("*.example.com", RuleAction::Open, None);
+        let tie = RuleResolution::Tie(vec![Match { rule: &open }, Match { rule: &other }]);
+        assert_eq!(
+            test_summary(Lang::Ru, &tie, true, true, "Chrome"),
+            "Откроется: окно выбора — несколько правил совпало (example.com, *.example.com)"
+        );
+        assert_eq!(
+            test_summary(Lang::En, &tie, true, true, "Chrome"),
+            "Will open: the picker window — several rules tie (example.com, *.example.com)"
+        );
+        assert_eq!(
+            test_summary(Lang::Ru, &tie, false, true, "Chrome"),
+            "Откроется: Chrome — правило example.com"
         );
     }
 
@@ -5024,18 +5199,13 @@ mod tests {
             None,
             false,
         );
-        let resolution = crate::rules::resolve_rules(
+        let check = crate::rules::check_rules(
             &crate::rules::target_of(&prepared.cleaned.url),
             &config.rules,
             prepared.source_exe.as_deref(),
         );
         assert_eq!(
-            test_summary(
-                Lang::Ru,
-                Some(&config.rules[resolution.winner.unwrap()]),
-                true,
-                "chrome"
-            ),
+            test_summary(Lang::Ru, &check.resolution, true, true, "chrome"),
             "Откроется: chrome — правило =ru.youtube.com"
         );
         for (lang, chosen, matched, weaker, source_line) in [
@@ -5060,7 +5230,7 @@ mod tests {
                 TestDetailInputs {
                     raw_entered: "https://ru.youtube.com/watch",
                     prepared: &prepared,
-                    resolution: &resolution,
+                    check: &check,
                     test_source_given: false,
                 },
                 &|rule: &Rule| rule.target.clone(),
@@ -5115,7 +5285,7 @@ mod tests {
         assert!(prepared.wrapped.is_some());
         assert!(prepared.open_wrapper);
         assert_eq!(prepared.launch_url(), wrapper.as_str());
-        let resolution = crate::rules::resolve_rules(
+        let check = crate::rules::check_rules(
             &crate::rules::target_of(&prepared.cleaned.url),
             &config.rules,
             prepared.source_exe.as_deref(),
@@ -5126,7 +5296,7 @@ mod tests {
             TestDetailInputs {
                 raw_entered: &wrapper,
                 prepared: &prepared,
-                resolution: &resolution,
+                check: &check,
                 test_source_given: false,
             },
             &|rule: &Rule| rule.target.clone(),
@@ -5160,19 +5330,22 @@ mod tests {
         };
         let prepared =
             crate::picker::PreparedUrl::prepare("https://other.org/page", &config, None, false);
-        let resolution = crate::rules::resolve_rules(
+        let check = crate::rules::check_rules(
             &crate::rules::target_of(&prepared.cleaned.url),
             &config.rules,
             prepared.source_exe.as_deref(),
         );
-        assert_eq!(resolution.winner, None);
+        assert!(matches!(
+            check.resolution,
+            crate::rules::RuleResolution::None
+        ));
         let lines = build_test_details(
             Lang::Ru,
             &config,
             TestDetailInputs {
                 raw_entered: "https://other.org/page",
                 prepared: &prepared,
-                resolution: &resolution,
+                check: &check,
                 test_source_given: false,
             },
             &|rule: &Rule| rule.target.clone(),
@@ -5188,6 +5361,151 @@ mod tests {
             "{joined}"
         );
         assert!(joined.contains("хост не совпал"), "{joined}");
+    }
+
+    #[test]
+    fn test_details_tie_ask_on_and_off() {
+        use crate::rules::RuleAction;
+        let mut first = test_plain_rule("example.com", RuleAction::Open, None);
+        first.target = "chrome.exe".to_string();
+        let mut second = test_plain_rule("*.example.com", RuleAction::Open, None);
+        second.target = "firefox.exe".to_string();
+        for (ask, tie_line, verdict) in [
+            (
+                true,
+                "Спрашивать при совпадении нескольких правил: включено — откроется окно выбора только с вариантами ничьи; «Показать все» вернёт полный список.",
+                "ничья равной силы — вариант в окне выбора",
+            ),
+            (
+                false,
+                "Спрашивать при совпадении нескольких правил: выключено — побеждает первое правило в списке: example.com → chrome.exe",
+                "ничья равной силы — решает порядок списка",
+            ),
+        ] {
+            let config = Settings {
+                ask_on_rule_tie: ask,
+                rules: vec![first.clone(), second.clone()],
+                ..Settings::default()
+            };
+            let prepared = crate::picker::PreparedUrl::prepare(
+                "https://example.com/page",
+                &config,
+                None,
+                false,
+            );
+            let check = crate::rules::check_rules(
+                &crate::rules::target_of(&prepared.cleaned.url),
+                &config.rules,
+                prepared.source_exe.as_deref(),
+            );
+            assert!(check.resolution.is_tie());
+            let lines = build_test_details(
+                Lang::Ru,
+                &config,
+                TestDetailInputs {
+                    raw_entered: "https://example.com/page",
+                    prepared: &prepared,
+                    check: &check,
+                    test_source_given: false,
+                },
+                &|rule: &Rule| rule.target.clone(),
+                &|_: &Rule| true,
+            );
+            let joined: String = lines
+                .iter()
+                .map(|line| line.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                joined.contains(
+                    "Ничья равной силы: example.com → chrome.exe; *.example.com → firefox.exe"
+                ),
+                "{joined}"
+            );
+            assert!(joined.contains(tie_line), "{joined}");
+            assert!(joined.contains(verdict), "{joined}");
+            let summary = test_summary(Lang::Ru, &check.resolution, ask, true, "chrome.exe");
+            if ask {
+                assert_eq!(
+                    summary,
+                    "Откроется: окно выбора — несколько правил совпало (example.com, *.example.com)"
+                );
+            } else {
+                // Выключенная настройка: тестер объясняет порядок — побеждает
+                // первое правило в списке прежней строкой результата.
+                assert_eq!(summary, "Откроется: chrome.exe — правило example.com");
+            }
+        }
+    }
+
+    #[test]
+    fn test_details_tie_with_source_and_port() {
+        use crate::rules::RuleAction;
+        let mut generic = test_plain_rule("example.org:3000/docs/*", RuleAction::Open, None);
+        generic.target = "generic.exe".to_string();
+        let mut sourced1 = test_plain_rule(
+            "example.org:3000/docs/*",
+            RuleAction::Open,
+            Some(r"c:\tools\mail.exe"),
+        );
+        sourced1.target = "s1.exe".to_string();
+        let mut sourced2 = test_plain_rule(
+            "example.org:3000/docs/*",
+            RuleAction::Open,
+            Some(r"c:\tools\mail.exe"),
+        );
+        sourced2.target = "s2.exe".to_string();
+        let config = Settings {
+            rules: vec![generic, sourced1, sourced2],
+            ..Settings::default()
+        };
+        let prepared = crate::picker::PreparedUrl::prepare(
+            "https://example.org:3000/docs/a",
+            &config,
+            Some(r"c:\tools\mail.exe".to_string()),
+            false,
+        );
+        let check = crate::rules::check_rules(
+            &crate::rules::target_of(&prepared.cleaned.url),
+            &config.rules,
+            prepared.source_exe.as_deref(),
+        );
+        assert!(check.resolution.is_tie());
+        assert_eq!(
+            check.explanations[0].lost_by,
+            Some(crate::rules::PriorityAxis::Source)
+        );
+        let lines = build_test_details(
+            Lang::Ru,
+            &config,
+            TestDetailInputs {
+                raw_entered: "https://example.org:3000/docs/a",
+                prepared: &prepared,
+                check: &check,
+                test_source_given: true,
+            },
+            &|rule: &Rule| rule.target.clone(),
+            &|_: &Rule| true,
+        );
+        let joined: String = lines
+            .iter()
+            .map(|line| line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined.contains(
+                "Ничья равной силы: example.org:3000/docs/* → s1.exe; example.org:3000/docs/* → s2.exe"
+            ),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("совпало, но слабее выбранного (условие источника)"),
+            "{joined}"
+        );
+        assert_eq!(
+            test_summary(Lang::Ru, &check.resolution, true, true, "s1.exe"),
+            "Откроется: окно выбора — несколько правил совпало (example.org:3000/docs/*, example.org:3000/docs/*)"
+        );
     }
 
     #[test]
