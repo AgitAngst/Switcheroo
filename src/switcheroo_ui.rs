@@ -594,23 +594,6 @@ pub(crate) fn expanded_panel<R>(
         .show(ui, f)
 }
 
-/// Закладка-плитка карточки запоминания: контур ленты своим painter-кодом.
-fn bookmark_glyph(ui: &egui::Ui, centre: egui::Pos2, size: f32, color: egui::Color32) {
-    let w = size * 0.62;
-    let h = size;
-    let x0 = centre.x - w / 2.0;
-    let y0 = centre.y - h / 2.0;
-    let pts = vec![
-        egui::pos2(x0, y0),
-        egui::pos2(x0 + w, y0),
-        egui::pos2(x0 + w, y0 + h),
-        egui::pos2(centre.x, y0 + h * 0.72),
-        egui::pos2(x0, y0 + h),
-    ];
-    ui.painter()
-        .add(egui::Shape::closed_line(pts, Stroke::new(2.0, color)));
-}
-
 /// Середину строки заменить многоточием под бюджет ширины (замер — вызывающим
 /// по конкретному шрифту): сначала пробуется строка целиком, затем пары
 /// символов с краёв снимаются до влезания или минимального вида с трёх
@@ -657,167 +640,119 @@ pub(crate) fn remember_card(
     warning: Option<&str>,
     folder_mode: bool,
 ) -> bool {
-    let frame_resp = egui::Frame::new()
-        .fill(p.card)
-        .stroke(Stroke::new(1.0, surface_border(p)))
-        .corner_radius(CornerRadius::same(radius::CARD))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                // Плитка закладки 44px: мягкий акцентный фон, контур ленты
-                // акцентом — тот же тон, что у акцентных пилюль настроек.
-                let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(tile, CornerRadius::same(radius::CARD), p.soft(p.accent));
-                bookmark_glyph(ui, tile.center(), 22.0, p.accent_text);
-                ui.add_space(10.0);
-                ui.vertical(|ui| {
-                    // Текстовый столбец ограничен: подпись переносится, а не
-                    // уезжает под тумблер (иначе длинная RU-подпись режется краем).
-                    let text_budget = (ui.available_width() - 58.0).max(80.0);
-                    ui.set_width(text_budget);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(
-                        RichText::new(text(
-                            lang,
-                            if folder_mode {
-                                "Запоминать для этой папки"
-                            } else {
-                                "Запоминать для этого сайта"
-                            },
-                        ))
+    // Карточка, пилюля с HC-ручкой и закладка-пиктограмма — из набора
+    // (`fields_ext`): здесь только содержимое (плитка, тексты, превью,
+    // предупреждение); рамка, тумблер и клик по всей поверхности — там.
+    let title = text(
+        lang,
+        if folder_mode {
+            "Запоминать для этой папки"
+        } else {
+            "Запоминать для этого сайта"
+        },
+    );
+    anvil_ui::fields_ext::switch_card(
+        ui,
+        ui.make_persistent_id("picker-remember-card"),
+        remember,
+        title,
+        |ui| {
+            anvil_ui::fields_ext::bookmark_tile(ui, 44.0);
+            ui.add_space(10.0);
+            ui.vertical(|ui| {
+                // Текстовый столбец ограничен: подпись переносится, а не
+                // уезжает под тумблер (иначе длинная RU-подпись режется краем).
+                let text_budget = (ui.available_width() - 58.0).max(80.0);
+                ui.set_width(text_budget);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(
+                    RichText::new(title)
                         .font(anvil_ui::semibold(15.0))
                         .color(p.text),
-                    );
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(text(
-                            lang,
-                            if folder_mode {
-                                "Ваш выбор будет запомнен для файлов из этой папки и подпапок"
-                            } else {
-                                "Ваш выбор будет запомнен для следующих визитов"
-                            },
-                        ))
-                        .font(FontId::proportional(12.0))
-                        .color(p.weak),
-                    );
-                    if let Some((host, browser_name)) = preview {
-                        ui.add_space(4.0);
-                        let tmpl = text(lang, "Создастся правило: {} → {}");
-                        let mut parts = tmpl.split("{}");
-                        let prefix = parts.next().unwrap_or("").to_string();
-                        let mid = parts.next().unwrap_or(" → ").to_string();
-                        let (rect, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 16.0),
-                            Sense::hover(),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(text(
+                        lang,
+                        if folder_mode {
+                            "Ваш выбор будет запомнен для файлов из этой папки и подпапок"
+                        } else {
+                            "Ваш выбор будет запомнен для следующих визитов"
+                        },
+                    ))
+                    .font(FontId::proportional(12.0))
+                    .color(p.weak),
+                );
+                if let Some((host, browser_name)) = preview {
+                    ui.add_space(4.0);
+                    let tmpl = text(lang, "Создастся правило: {} → {}");
+                    let mut parts = tmpl.split("{}");
+                    let prefix = parts.next().unwrap_or("").to_string();
+                    let mid = parts.next().unwrap_or(" → ").to_string();
+                    let (rect, _) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 16.0), Sense::hover());
+                    // Субъект превью подгоняется под ширину карточки: длинный
+                    // хост/папка режется серединой, а не уезжает за кромку
+                    // (сегменты рисуются без переноса и без обрезки по rect).
+                    let painter = ui.painter().clone();
+                    let measure = |s: &str, font: &FontId, color: egui::Color32| {
+                        painter
+                            .layout_no_wrap(s.to_string(), font.clone(), color)
+                            .size()
+                            .x
+                    };
+                    let suffix_w = measure(&prefix, &FontId::proportional(12.5), p.weak)
+                        + measure(&mid, &FontId::proportional(12.5), p.weak)
+                        + measure(browser_name, &anvil_ui::semibold(12.5), p.accent_text);
+                    let budget = (rect.width() - suffix_w - 4.0).max(24.0);
+                    let subject = elide_middle_to_budget(host, budget, |s| {
+                        measure(s, &FontId::monospace(12.5), p.accent_text)
+                    });
+                    let mut x = rect.min.x;
+                    let segs = [
+                        (prefix.as_str(), FontId::proportional(12.5), p.weak),
+                        (subject.as_str(), FontId::monospace(12.5), p.accent_text),
+                        (mid.as_str(), FontId::proportional(12.5), p.weak),
+                        (browser_name, anvil_ui::semibold(12.5), p.accent_text),
+                    ];
+                    for (txt, font, color) in segs {
+                        let galley = ui.painter().layout_no_wrap(txt.to_string(), font, color);
+                        ui.painter().galley(
+                            egui::pos2(x, rect.min.y + (16.0 - galley.size().y) / 2.0),
+                            galley.clone(),
+                            color,
                         );
-                        // Субъект превью подгоняется под ширину карточки: длинный
-                        // хост/папка режется серединой, а не уезжает за кромку
-                        // (сегменты рисуются без переноса и без обрезки по rect).
-                        let painter = ui.painter().clone();
-                        let measure = |s: &str, font: &FontId, color: egui::Color32| {
-                            painter
-                                .layout_no_wrap(s.to_string(), font.clone(), color)
-                                .size()
-                                .x
-                        };
-                        let suffix_w = measure(&prefix, &FontId::proportional(12.5), p.weak)
-                            + measure(&mid, &FontId::proportional(12.5), p.weak)
-                            + measure(browser_name, &anvil_ui::semibold(12.5), p.accent_text);
-                        let budget = (rect.width() - suffix_w - 4.0).max(24.0);
-                        let subject = elide_middle_to_budget(host, budget, |s| {
-                            measure(s, &FontId::monospace(12.5), p.accent_text)
-                        });
-                        let mut x = rect.min.x;
-                        let segs = [
-                            (prefix.as_str(), FontId::proportional(12.5), p.weak),
-                            (subject.as_str(), FontId::monospace(12.5), p.accent_text),
-                            (mid.as_str(), FontId::proportional(12.5), p.weak),
-                            (browser_name, anvil_ui::semibold(12.5), p.accent_text),
-                        ];
-                        for (txt, font, color) in segs {
-                            let galley = ui.painter().layout_no_wrap(txt.to_string(), font, color);
-                            ui.painter().galley(
-                                egui::pos2(x, rect.min.y + (16.0 - galley.size().y) / 2.0),
-                                galley.clone(),
-                                color,
-                            );
-                            x += galley.size().x;
-                        }
+                        x += galley.size().x;
                     }
-                    if let Some(warning) = warning {
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            let (icon_rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                            anvil_ui::icons::paint(
-                                ui.painter(),
-                                icon_rect,
-                                anvil_ui::Icon::Warning,
-                                p.danger,
-                            );
-                            ui.add_space(5.0);
-                            // В горизонтальной строке метка иначе не
-                            // переносится и уезжает за край карточки.
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(warning)
-                                        .font(FontId::proportional(12.5))
-                                        .color(p.danger),
-                                )
-                                .wrap_mode(egui::TextWrapMode::Wrap),
-                            );
-                        });
-                    }
-                });
-                // Тумблер у верха строки: предупреждение под превью растит
-                // текстовый столбец, и центрированный тумблер уезжал на него.
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    // Тумблер 38×20 как в эталоне настроек; клик несёт карточка
-                    // целиком, но сам тумблер тоже даёт свою хит-зону.
-                    let (track, _) = ui.allocate_exact_size(Vec2::new(38.0, 20.0), Sense::hover());
-                    let on = *remember;
-                    ui.painter().rect_filled(
-                        track,
-                        CornerRadius::same(10),
-                        if on { p.accent } else { p.border_strong },
-                    );
-                    let knob_x = if on {
-                        track.right() - 7.0
-                    } else {
-                        track.left() + 7.0
-                    };
-                    // В HC палитре трек и ручка совпадают (border_strong == text) —
-                    // ручка берёт фон, иначе выключенный тумблер читается сплошной пилюлей.
-                    let knob_off = if p.border_strong == p.text {
-                        p.bg
-                    } else {
-                        p.card
-                    };
-                    ui.painter().circle_filled(
-                        egui::pos2(knob_x, track.center().y),
-                        7.0,
-                        if on { p.on_accent } else { knob_off },
-                    );
-                });
+                }
+                if let Some(warning) = warning {
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        anvil_ui::icons::paint(
+                            ui.painter(),
+                            icon_rect,
+                            anvil_ui::Icon::Warning,
+                            p.danger,
+                        );
+                        ui.add_space(5.0);
+                        // В горизонтальной строке метка иначе не
+                        // переносится и уезжает за край карточки.
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(warning)
+                                    .font(FontId::proportional(12.5))
+                                    .color(p.danger),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Wrap),
+                        );
+                    });
+                }
             });
-        });
-    let resp = ui.interact(
-        frame_resp.response.rect,
-        ui.make_persistent_id("picker-remember-card"),
-        Sense::click(),
-    );
-    let clicked = resp.clicked();
-    resp.on_hover_cursor(CursorIcon::PointingHand);
-    if clicked {
-        *remember = !*remember;
-        true
-    } else {
-        false
-    }
+        },
+    )
 }
 
 /// Нижняя строка окна: слева «↑ ↓ Выбор · Enter Открыть», справа кнопка
