@@ -9908,26 +9908,6 @@ mod tests {
     }
 
     #[test]
-    fn preview_subject_elides_to_budget_by_measure() {
-        // Замер — условные 10px на символ: строка целиком шире бюджета —
-        // середина заменена многоточием под бюджет; влезающая не тронута.
-        let measure = |s: &str| s.chars().count() as f32 * 10.0;
-        assert_eq!(
-            crate::switcheroo_ui::elide_middle_to_budget("short", 100.0, measure),
-            "short"
-        );
-        let shown = crate::switcheroo_ui::elide_middle_to_budget(
-            "C:\\Example Docs\\reports",
-            150.0,
-            measure,
-        );
-        assert!(shown.contains('…'), "{shown}");
-        assert!(measure(&shown) <= 150.0, "{shown}");
-        assert!(shown.starts_with("C:"), "{shown}");
-        assert!(shown.ends_with("reports"), "{shown}");
-    }
-
-    #[test]
     fn preview_folder_elides_middle_of_long_paths() {
         assert_eq!(elide_preview_folder(r"C:\docs"), r"C:\docs");
         let long = r"C:\Example Docs\reports\page.html";

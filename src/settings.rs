@@ -2653,9 +2653,8 @@ fn group_label(ui: &mut egui::Ui, p: &Palette, text: &str) {
     let _ = group_label_response(ui, p, text);
 }
 
-/// Та же подпись с ответом: её `id` связывает следующее поле через
-/// `Response::labelled_by` — у TextEdit появляется доступное имя, а
-/// ValuePattern и правка остаются у самого поля.
+/// Та же подпись с ответом: её id нужен `labelled_by` у сырых TextEdit,
+/// которым `controls_ext::text_field_named` недоступен.
 fn group_label_response(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
     ui.label(
         RichText::new(text)
@@ -2800,53 +2799,18 @@ fn settings_tabs(ui: &mut egui::Ui, p: &Palette, lang: Lang, tab: &mut usize) {
     anvil_ui::controls_ext::even_tabs(ui, p, tab, &labels, "switcheroo-settings-tab");
 }
 
-/// Поле ввода паттерном набора (`search_field`): рамка `field`, в фокусе — акцент.
-fn text_field(
+/// Поле ввода с доступным именем из набора (`text_field_named`): метка
+/// ставится узлу AccessKit, роль и правка остаются у TextEdit.
+fn text_field_named(
     ui: &mut egui::Ui,
     seed: &str,
     value: &mut String,
     mono: bool,
     error: bool,
     hint: &str,
-) -> egui::Response {
-    anvil_ui::controls_ext::text_field(ui, seed, value, mono, error, hint)
-}
-
-/// Поле ввода с доступным именем: `label` — ответ видимой подписи, к ней
-/// TextEdit привязывается через `labelled_by`. Роль, ValuePattern и правка
-/// остаются у TextEdit — меняется только связь имени.
-fn labelled_text_field(
-    ui: &mut egui::Ui,
-    seed: &str,
-    value: &mut String,
-    mono: bool,
-    error: bool,
-    hint: &str,
-    label: &egui::Response,
-) -> egui::Response {
-    text_field(ui, seed, value, mono, error, hint).labelled_by(label.id)
-}
-
-/// Подпись поля перед вводом; ответ нужен для `labelled_text_field`.
-fn field_label(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
-    ui.label(RichText::new(text).color(p.text))
-}
-
-/// Как `chrome::setting_row`, но возвращает id подписи: следующее за строкой
-/// поле получает её доступным именем, геометрия строки та же.
-fn setting_row_label(
-    ui: &mut egui::Ui,
     label: &str,
-    control: impl FnOnce(&mut egui::Ui),
-) -> egui::Id {
-    let p = Palette::of(ui);
-    ui.horizontal(|ui| {
-        ui.set_min_height(36.0);
-        let label = ui.label(RichText::new(label).color(p.text));
-        ui.with_layout(Layout::right_to_left(Align::Center), control);
-        label.id
-    })
-    .inner
+) -> egui::Response {
+    anvil_ui::controls_ext::text_field_named(ui, seed, value, mono, error, hint, label)
 }
 
 fn error_line(ui: &mut egui::Ui, p: &Palette, message: &str) {
@@ -2947,45 +2911,42 @@ impl SettingsApp {
             },
             |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let name_label = field_label(ui, p, text(self.lang, "Имя"));
+                ui.label(RichText::new(text(self.lang, "Имя")).color(p.text));
                 ui.add_space(4.0);
-                labelled_text_field(
+                text_field_named(
                     ui,
                     "sw-editor-name",
                     &mut editor.name,
                     false,
                     false,
                     "",
-                    &name_label,
+                    text(self.lang, "Имя"),
                 );
                 ui.add_space(8.0);
-                let command_label = ui
-                    .horizontal(|ui| {
-                        let label = field_label(ui, p, text(self.lang, "Команда"));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if widgets::button(
-                                ui,
-                                widgets::Kind::Secondary,
-                                None,
-                                text(self.lang, "Обзор…"),
-                            )
-                            .clicked()
-                            {
-                                browse_clicked = true;
-                            }
-                        });
-                        label
-                    })
-                    .inner;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(text(self.lang, "Команда")).color(p.text));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::button(
+                            ui,
+                            widgets::Kind::Secondary,
+                            None,
+                            text(self.lang, "Обзор…"),
+                        )
+                        .clicked()
+                        {
+                            browse_clicked = true;
+                        }
+                    });
+                });
                 ui.add_space(4.0);
-                labelled_text_field(
+                text_field_named(
                     ui,
                     "sw-editor-command",
                     &mut editor.command,
                     true,
                     error.is_some(),
                     r"C:\Tools\browser.exe",
-                    &command_label,
+                    text(self.lang, "Команда"),
                 );
                 match error {
                     Some(BrowserEditorError::EmptyCommand) => {
@@ -3006,16 +2967,16 @@ impl SettingsApp {
                     }
                 }
                 ui.add_space(8.0);
-                let args_label = field_label(ui, p, text(self.lang, "Аргументы"));
+                ui.label(RichText::new(text(self.lang, "Аргументы")).color(p.text));
                 ui.add_space(4.0);
-                labelled_text_field(
+                text_field_named(
                     ui,
                     "sw-editor-args",
                     &mut editor.args,
                     true,
                     false,
                     "--single-argument %1",
-                    &args_label,
+                    text(self.lang, "Аргументы"),
                 );
                 ui.add_space(4.0);
             },
@@ -3305,17 +3266,17 @@ impl SettingsApp {
             |_| 118.0,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let pattern_label = field_label(ui, p, text(self.lang, "Шаблон"));
+                ui.label(RichText::new(text(self.lang, "Шаблон")).color(p.text));
                 ui.add_space(4.0);
                 let pattern_err = parsed.is_err() || duplicate;
-                labelled_text_field(
+                text_field_named(
                     ui,
                     "sw-rule-pattern",
                     &mut editor.pattern,
                     true,
                     pattern_err,
                     "youtube.com",
-                    &pattern_label,
+                    text(self.lang, "Шаблон"),
                 );
                 ui.add_space(4.0);
                 match &parsed {
@@ -3361,33 +3322,30 @@ impl SettingsApp {
                 // путь или только имя файла — только из него. Выбор
                 // файла — та же нативная кнопка «Обзор…», что у команды
                 // своей записи; ввод текстом равноправен.
-                let source_label = ui
-                    .horizontal(|ui| {
-                        let label = field_label(ui, p, text(self.lang, "Приложение-источник"));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if widgets::button(
-                                ui,
-                                widgets::Kind::Secondary,
-                                None,
-                                text(self.lang, "Обзор…"),
-                            )
-                            .clicked()
-                            {
-                                browse_source_clicked = true;
-                            }
-                        });
-                        label
-                    })
-                    .inner;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(text(self.lang, "Приложение-источник")).color(p.text));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::button(
+                            ui,
+                            widgets::Kind::Secondary,
+                            None,
+                            text(self.lang, "Обзор…"),
+                        )
+                        .clicked()
+                        {
+                            browse_source_clicked = true;
+                        }
+                    });
+                });
                 ui.add_space(4.0);
-                labelled_text_field(
+                text_field_named(
                     ui,
                     "sw-rule-source",
                     &mut editor.source_exe,
                     true,
                     false,
                     r"C:\Tools\app.exe",
-                    &source_label,
+                    text(self.lang, "Приложение-источник"),
                 );
                 ui.add_space(4.0);
                 match crate::source_app::clean_source_exe(&editor.source_exe) {
@@ -3404,7 +3362,7 @@ impl SettingsApp {
                 // по протоколу отдельным видом цели. Выбор пресета
                 // заполняет префикс, предлагаемую замену и пример
                 // живого теста — всё остаётся правимым полями ниже.
-                let goal_label = setting_row_label(ui, text(self.lang, "Цель"), |ui| {
+                anvil_ui::chrome::setting_row(ui, text(self.lang, "Цель"), |ui| {
                     let sel_resp =
                         widgets::select(ui, &mut editor.target_kind, &target_option_refs, 210.0);
                     if sel_resp.changed() && editor.target_kind != editor.last_target_kind {
@@ -3422,15 +3380,15 @@ impl SettingsApp {
                 });
                 if protocol_mode {
                     ui.add_space(4.0);
-                    text_field(
+                    text_field_named(
                         ui,
                         "sw-rule-protocol",
                         &mut editor.protocol_custom,
                         true,
                         !protocol_valid,
                         "spotify:",
-                    )
-                    .labelled_by(goal_label);
+                        text(self.lang, "Цель"),
+                    );
                     ui.add_space(4.0);
                     if protocol_valid {
                         widgets::note(
@@ -3547,29 +3505,30 @@ impl SettingsApp {
                             )
                             .color(p.text));
                             ui.add_space(4.0);
-                            let find_label = field_label(ui, p, text(self.lang, "Найти"));
+                            ui.label(RichText::new(text(self.lang, "Найти")).color(p.text));
                             ui.add_space(4.0);
-                            labelled_text_field(
+                            text_field_named(
                                 ui,
                                 "sw-rule-rewrite-find",
                                 &mut editor.rewrite_find,
                                 true,
                                 false,
                                 "https://example.com/old",
-                                &find_label,
+                                text(self.lang, "Найти"),
                             );
                             ui.add_space(4.0);
-                            let replace_label =
-                                field_label(ui, p, text(self.lang, "На что заменить"));
+                            ui.label(
+                                RichText::new(text(self.lang, "На что заменить")).color(p.text),
+                            );
                             ui.add_space(4.0);
-                            labelled_text_field(
+                            text_field_named(
                                 ui,
                                 "sw-rule-rewrite-replace",
                                 &mut editor.rewrite_replace,
                                 true,
                                 false,
                                 "https://example.com/new",
-                                &replace_label,
+                                text(self.lang, "На что заменить"),
                             );
                             ui.add_space(4.0);
                             widgets::note(
@@ -3580,17 +3539,18 @@ impl SettingsApp {
                                 ),
                             );
                             ui.add_space(8.0);
-                            let rewrite_test_label =
-                                field_label(ui, p, text(self.lang, "Проверка замены"));
+                            ui.label(
+                                RichText::new(text(self.lang, "Проверка замены")).color(p.text),
+                            );
                             ui.add_space(4.0);
-                            labelled_text_field(
+                            text_field_named(
                                 ui,
                                 "sw-rule-rewrite-test",
                                 &mut editor.rewrite_test,
                                 true,
                                 false,
                                 "https://example.com/old",
-                                &rewrite_test_label,
+                                text(self.lang, "Проверка замены"),
                             );
                             ui.add_space(4.0);
                             let preview = editor_stage_preview(
@@ -5081,28 +5041,25 @@ impl SettingsApp {
         // Источник проверки: пусто — неизвестный (правила с условием не
         // совпадают), путь/имя файла — совпадение как в живом входе.
         let mut browse_test_source = false;
-        let test_source_label = ui
-            .horizontal(|ui| {
-                let label = field_label(ui, p, text(lang, "Приложение-источник"));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::button(ui, widgets::Kind::Secondary, None, text(lang, "Обзор…"))
-                        .clicked()
-                    {
-                        browse_test_source = true;
-                    }
-                });
-                label
-            })
-            .inner;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(text(lang, "Приложение-источник")).color(p.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::button(ui, widgets::Kind::Secondary, None, text(lang, "Обзор…"))
+                    .clicked()
+                {
+                    browse_test_source = true;
+                }
+            });
+        });
         ui.add_space(4.0);
-        labelled_text_field(
+        text_field_named(
             ui,
             "sw-test-source",
             &mut self.test_source_exe,
             true,
             false,
             r"C:\Tools\app.exe",
-            &test_source_label,
+            text(lang, "Приложение-источник"),
         );
         ui.add_space(4.0);
         match crate::source_app::clean_source_exe(&self.test_source_exe) {
@@ -8029,15 +7986,15 @@ mod tests {
     }
 
     #[test]
-    fn field_label_links_edit_for_accesskit() {
-        // Регрессия приёмки: Edit в «Правилах» шёл без имени (`names: "" ""`).
-        // `labelled_by` привязывает подпись к TextEdit; роль и ValuePattern
-        // остаются у самого TextEdit.
+    fn named_field_sets_accesskit_label() {
+        // Регрессия приёмки: Edit в «Правилах» шли без имени (`names: "" ""`).
+        // `text_field_named` ставит метку узлу AccessKit, роль TextEdit и
+        // ValuePattern при этом остаются у самого поля.
         let ctx = egui::Context::default();
         crate::accent::install(&ctx, ThemeChoice::Dark);
         ctx.enable_accesskit();
         let mut value = String::new();
-        let mut linked = None;
+        let mut name = None;
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -8045,16 +8002,23 @@ mod tests {
             )),
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |ui| {
-            let p = Palette::of_ctx(ui.ctx());
-            let label = field_label(ui, &p, "Проверка ссылки");
-            let resp =
-                labelled_text_field(ui, "accesskit-field", &mut value, false, false, "", &label);
-            linked = ui
+        let mut out = ctx.run_ui(input, |ui| {
+            let resp = text_field_named(
+                ui,
+                "accesskit-field",
+                &mut value,
+                false,
+                false,
+                "",
+                "Проверка ссылки",
+            );
+            name = ui
                 .ctx()
-                .accesskit_node_builder(resp.id, |node| node.labelled_by().len());
+                .accesskit_node_builder(resp.id, |node| node.label().map(str::to_string))
+                .flatten();
         });
-        assert_eq!(linked, Some(1), "у Edit есть связь с подписью");
+        out.textures_delta.clear();
+        assert_eq!(name.as_deref(), Some("Проверка ссылки"));
     }
 
     #[test]
