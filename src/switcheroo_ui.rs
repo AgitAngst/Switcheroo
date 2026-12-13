@@ -126,36 +126,21 @@ fn header_icon_button(
     enabled: bool,
     id: &str,
 ) -> bool {
-    let resp = ui.interact(rect, ui.make_persistent_id(id), Sense::click());
-    let active = resp.hovered() || resp.has_focus();
-    if active && enabled {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(radius::CONTROL), p.hover);
-    }
-    let glyph = if !enabled {
-        p.faint
-    } else if active {
-        p.text
-    } else {
-        p.weak
-    };
-    anvil_ui::icons::paint(
-        ui.painter(),
-        Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
-        icon,
-        glyph,
-    );
-    widgets::focus_ring(ui, rect, &resp, radius::CONTROL);
-    let resp = resp
-        .on_hover_cursor(if enabled {
-            CursorIcon::PointingHand
-        } else {
-            CursorIcon::Default
-        })
-        .on_hover_text(tip.to_string());
-    let clicked = enabled && (resp.clicked() || keyboard_activated(ui, &resp));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
-    clicked
+    anvil_ui::rows_ext::icon_button_rect(
+        ui,
+        p,
+        &anvil_ui::rows_ext::IconButtonSpec {
+            rect,
+            id: ui.make_persistent_id(id),
+            label,
+            tip,
+            enabled,
+            dimmed: false,
+            selected: None,
+            glyph_size: 16.0,
+            glyph: anvil_ui::rows_ext::Glyph::Icon(icon),
+        },
+    )
 }
 
 /// Шапка: слот favicon 16 (зарезервирован всегда — хост не прыгает при поздней
@@ -327,56 +312,7 @@ pub(crate) fn count_label(lang: Lang, kind: CountKind, n: usize) -> String {
 
 /// Активация кастомной кнопки с клавиатуры: Enter/Space при фокусе.
 pub(crate) fn keyboard_activated(ui: &egui::Ui, resp: &egui::Response) -> bool {
-    resp.has_focus()
-        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space))
-}
-
-/// Силуэт карнавальной маски: цельный, 19×19, с двумя вырезами глаз.
-/// Вырезы рисуются цветом строки — маска лежит на непрозрачной поверхности.
-fn paint_carnival_mask(
-    ui: &egui::Ui,
-    centre: egui::Pos2,
-    size: f32,
-    color: egui::Color32,
-    bg: egui::Color32,
-) {
-    let (cx, cy) = (centre.x, centre.y);
-    let w = size;
-    let h = size * 0.58;
-    // Боковые острия.
-    for side in [-1.0f32, 1.0] {
-        let tip = cx + side * w * 0.50;
-        let base = cx + side * w * 0.38;
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![
-                egui::pos2(base, cy - h * 0.18),
-                egui::pos2(tip, cy - h * 0.05),
-                egui::pos2(base, cy + h * 0.30),
-            ],
-            color,
-            egui::Stroke::NONE,
-        ));
-    }
-    // Полотно маски.
-    ui.painter().add(egui::Shape::ellipse_filled(
-        centre,
-        Vec2::new(w * 0.44, h * 0.5),
-        color,
-    ));
-    // Выемка сверху по центру.
-    ui.painter().add(egui::Shape::ellipse_filled(
-        egui::pos2(cx, cy - h * 0.48),
-        Vec2::new(w * 0.10, h * 0.12),
-        bg,
-    ));
-    // Два выреза глаз.
-    for side in [-1.0f32, 1.0] {
-        ui.painter().add(egui::Shape::ellipse_filled(
-            egui::pos2(cx + side * w * 0.18, cy),
-            Vec2::new(w * 0.10, h * 0.16),
-            bg,
-        ));
-    }
+    anvil_ui::rows_ext::keyboard_activated(ui, resp)
 }
 
 /// Маска строки: нет, рабочая кнопка приватного запуска или приглушённая
@@ -414,71 +350,31 @@ pub(crate) fn row_rail(
     row_idx: usize,
 ) -> RowRail {
     use crate::picker::{CHEV_ZONE_W, DIGIT_ZONE_W, MASK_ZONE_W, RAIL_GAP, SCROLLBAR_RESERVE};
-    let right = row_rect.right() - SCROLLBAR_RESERVE;
-    let chev = Rect::from_min_size(
-        egui::pos2(right - CHEV_ZONE_W, row_rect.top()),
-        Vec2::new(CHEV_ZONE_W, row_rect.height()),
-    );
-    let mask_slot = Rect::from_min_size(
-        egui::pos2(chev.left() - RAIL_GAP - MASK_ZONE_W, row_rect.top()),
-        Vec2::new(MASK_ZONE_W, row_rect.height()),
-    );
-    let digit_rect = Rect::from_min_size(
-        egui::pos2(mask_slot.left() - RAIL_GAP - DIGIT_ZONE_W, row_rect.top()),
-        Vec2::new(DIGIT_ZONE_W, row_rect.height()),
-    );
+    use anvil_ui::rows_ext::{DigitMark, ExpandMark, Glyph, RailAction, RailGeometry, RailIds};
     // Только цифра; доступная подпись — «Клавиша N — имя».
-    if let Some(n) = digit {
-        ui.painter().text(
-            digit_rect.center(),
-            Align2::CENTER_CENTER,
-            n.to_string(),
-            FontId::monospace(13.0),
-            p.weak,
-        );
-        let label = text(lang, "Клавиша {} — {}")
+    let digit_mark = digit.map(|n| DigitMark {
+        value: n,
+        label: text(lang, "Клавиша {} — {}")
             .replacen("{}", &n.to_string(), 1)
-            .replacen("{}", name, 1);
-        ui.interact(
-            digit_rect,
-            ui.make_persistent_id(("switcheroo-digit", row_idx)),
-            Sense::hover(),
-        )
-        .on_hover_text(&label)
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label.clone()));
-    }
+            .replacen("{}", name, 1),
+    });
     // Маска: хит-зона 32, значок 19; клик — приватный запуск без выбора режима.
     // Приглушённая маска комбинации не обещает: подсказка и доступное имя —
     // само ограничение, курсор обычный.
-    let mask_btn = Rect::from_center_size(mask_slot.center(), Vec2::splat(MASK_ZONE_W));
-    let mut private_clicked = false;
-    if mask_kind != MaskKind::Hidden {
-        let blocked = mask_kind == MaskKind::Blocked;
-        let resp = ui.interact(
-            mask_btn,
-            ui.make_persistent_id(("switcheroo-mask", row_idx)),
-            Sense::click(),
-        );
-        let active = resp.hovered() || resp.has_focus();
-        if active {
-            ui.painter()
-                .rect_filled(mask_btn, CornerRadius::same(radius::CONTROL), p.hover);
-        }
-        let glyph = if blocked {
-            if active { p.weak } else { p.faint }
-        } else if active {
-            p.text
-        } else {
-            p.weak
+    let paint_mask_glyph =
+        |painter: &egui::Painter, glyph_rect: Rect, color: egui::Color32, active: bool| {
+            anvil_ui::rows_ext::paint_mask(
+                painter,
+                glyph_rect.center(),
+                glyph_rect.width().min(glyph_rect.height()),
+                color,
+                if active { p.hover } else { mask_bg },
+            );
         };
-        paint_carnival_mask(
-            ui,
-            mask_btn.center(),
-            19.0,
-            glyph,
-            if active { p.hover } else { mask_bg },
-        );
-        widgets::focus_ring(ui, mask_btn, &resp, radius::CONTROL);
+    let action = if mask_kind == MaskKind::Hidden {
+        None
+    } else {
+        let blocked = mask_kind == MaskKind::Blocked;
         let (base, tip) = if blocked {
             (mask_tip.to_string(), mask_tip.to_string())
         } else {
@@ -489,56 +385,47 @@ pub(crate) fn row_rail(
             };
             (base, tip)
         };
-        let resp = if blocked {
-            resp.on_hover_text(tip)
-        } else {
-            resp.on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(tip)
-        };
-        private_clicked = resp.clicked() || keyboard_activated(ui, &resp);
-        resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, base.clone())
-        });
-    }
-    // Шеврон: кнопка 28 в своём слоте; без раскрываемой группы слот пуст.
-    let chev_btn = Rect::from_center_size(chev.center(), Vec2::splat(CHEV_ZONE_W));
-    let chevron_clicked = if let Some(is_expanded) = chevron {
-        let resp = ui.interact(
-            chev_btn,
-            ui.make_persistent_id(("switcheroo-chevron", row_idx)),
-            Sense::click(),
-        );
-        let active = resp.hovered() || resp.has_focus();
-        if active {
-            ui.painter()
-                .rect_filled(chev_btn, CornerRadius::same(radius::CONTROL), p.hover);
-        }
-        let icon = if is_expanded {
-            Icon::ChevronUp
-        } else {
-            Icon::ArrowDown
-        };
-        anvil_ui::icons::paint(
-            ui.painter(),
-            Rect::from_center_size(chev_btn.center(), Vec2::splat(16.0)),
-            icon,
-            if active { p.text } else { p.weak },
-        );
-        widgets::focus_ring(ui, chev_btn, &resp, radius::CONTROL);
-        let resp = resp
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(chevron_label);
-        resp.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Button, true, is_expanded, chevron_label)
-        });
-        resp.clicked() || keyboard_activated(ui, &resp)
-    } else {
-        false
+        Some(RailAction {
+            enabled: true,
+            dimmed: blocked,
+            label: base,
+            tip,
+            glyph_size: 19.0,
+            glyph: Glyph::Paint(&paint_mask_glyph),
+        })
     };
+    // Шеврон: кнопка 28 в своём слоте; без раскрываемой группы слот пуст.
+    let expand_mark = chevron.map(|expanded| ExpandMark {
+        expanded,
+        label: chevron_label.to_string(),
+    });
+    let geometry = RailGeometry {
+        right_reserve: SCROLLBAR_RESERVE,
+        expand_w: CHEV_ZONE_W,
+        action_w: MASK_ZONE_W,
+        digit_w: DIGIT_ZONE_W,
+        gap: RAIL_GAP,
+        text_gap: 8.0,
+    };
+    let ids = RailIds {
+        digit: ui.make_persistent_id(("switcheroo-digit", row_idx)),
+        action: ui.make_persistent_id(("switcheroo-mask", row_idx)),
+        expand: ui.make_persistent_id(("switcheroo-chevron", row_idx)),
+    };
+    let outcome = anvil_ui::rows_ext::rail(
+        ui,
+        p,
+        &geometry,
+        row_rect,
+        &ids,
+        digit_mark.as_ref(),
+        action.as_ref(),
+        expand_mark.as_ref(),
+    );
     RowRail {
-        text_right: digit_rect.left() - 8.0,
-        chevron_clicked,
-        private_clicked,
+        text_right: outcome.text_right,
+        chevron_clicked: outcome.expand_clicked,
+        private_clicked: outcome.action_clicked,
     }
 }
 
@@ -555,60 +442,7 @@ pub(crate) fn two_line_text(
     items: &[(String, egui::Color32)],
     mono: Option<&str>,
 ) -> Rect {
-    let name_w = area.width().max(20.0);
-    let fitted = crate::settings::fit_to_width(ui, name, name_font.clone(), name_w);
-    let name_galley = ui.painter().layout_no_wrap(fitted, name_font, name_color);
-    let second_h = 16.0;
-    let has_second = !items.is_empty() || mono.is_some_and(|m| !m.is_empty());
-    let total = name_galley.size().y + if has_second { 2.0 + second_h } else { 0.0 };
-    let top = area.center().y - total / 2.0;
-    let name_pos = egui::pos2(area.left(), top);
-    ui.painter()
-        .galley(name_pos, name_galley.clone(), name_color);
-    let name_rect = Rect::from_min_size(name_pos, name_galley.size());
-    if !has_second {
-        return name_rect;
-    }
-    let y = top + name_galley.size().y + 2.0;
-    let mut x = area.left();
-    let mut mono_left = area.right();
-    if let Some(mono) = mono.filter(|m| !m.is_empty()) {
-        let mono_font = FontId::monospace(12.5);
-        let max_w = 150.0_f32.min((area.right() - x - 12.0).max(0.0));
-        if max_w >= 20.0 {
-            let fitted = crate::settings::fit_to_width(ui, mono, mono_font.clone(), max_w);
-            let galley = ui.painter().layout_no_wrap(fitted, mono_font, p.weak);
-            let left = area.right() - galley.size().x;
-            ui.painter().galley(
-                egui::pos2(left, y + (16.0 - galley.size().y) / 2.0),
-                galley.clone(),
-                p.weak,
-            );
-            mono_left = left - 12.0;
-        }
-    }
-    for (label, color) in items {
-        let font = FontId::proportional(12.5);
-        let text_w = ui
-            .painter()
-            .layout_no_wrap(label.clone(), font.clone(), *color)
-            .size()
-            .x;
-        let item_w = 11.0 + text_w;
-        if x + item_w > mono_left.min(area.right()) {
-            break;
-        }
-        ui.painter()
-            .circle_filled(egui::pos2(x + 2.5, y + 8.0), 2.5, *color);
-        let galley = ui.painter().layout_no_wrap(label.clone(), font, *color);
-        ui.painter().galley(
-            egui::pos2(x + 11.0, y + (16.0 - galley.size().y) / 2.0),
-            galley,
-            *color,
-        );
-        x += item_w + 10.0;
-    }
-    name_rect
+    anvil_ui::rows_ext::two_line_text(ui, p, area, name, name_font, name_color, items, mono)
 }
 
 /// Данные карточки браузера (picker собирает из живого состояния).
@@ -645,48 +479,26 @@ pub(crate) fn browser_card(
     let density = data.density;
     // Строка не берёт фокус клавиатуры: Tab ведёт к кнопкам маски/шеврона и
     // помощи, стрелки — по списку.
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), density.browser_h),
-        Sense::CLICK,
-    );
-    let base = if data.selected {
-        p.raised
-    } else if response.hovered() {
-        p.hover
-    } else {
-        p.card
-    };
-    let highlight = rect.shrink2(Vec2::new(1.0, 1.0));
+    let mut row_spec =
+        anvil_ui::rows_ext::ListRowSpec::allocated(density.browser_h, data.name, data.selected);
     if data.grouped {
-        if data.selected || response.hovered() {
-            ui.painter()
-                .rect_filled(highlight, CornerRadius::same(radius::CONTROL), base);
-        }
+        row_spec.inset = 1.0;
+        row_spec.stripe_center_offset = 4.0;
     } else {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(radius::CARD), base);
-        ui.painter().rect_stroke(
-            rect.shrink(0.5),
-            CornerRadius::same(radius::CARD),
-            Stroke::new(
-                1.0,
-                if data.selected {
-                    p.border_strong
-                } else {
-                    surface_border(p)
-                },
-            ),
-            StrokeKind::Inside,
-        );
+        row_spec.corner = radius::CARD;
+        row_spec.always_fill = true;
+        row_spec.stroke = Some(if data.selected {
+            p.border_strong
+        } else {
+            surface_border(p)
+        });
+        row_spec.stripe_center_offset = 4.0;
     }
-    if data.selected {
-        let stripe = Rect::from_center_size(
-            egui::pos2(highlight.left() + 3.0, rect.center().y),
-            Vec2::new(3.0, 28.0),
-        );
-        ui.painter()
-            .rect_filled(stripe, CornerRadius::same(2), p.accent);
-    }
+    let anvil_ui::rows_ext::ListRowOutcome {
+        response,
+        background: base,
+    } = anvil_ui::rows_ext::list_row(ui, p, &row_spec);
+    let rect = response.rect;
     let cy = rect.center().y;
     let slot = Rect::from_center_size(
         egui::pos2(rect.left() + 12.0 + density.icon_slot / 2.0, cy),
@@ -759,14 +571,6 @@ pub(crate) fn browser_card(
         Sense::hover(),
     )
     .on_hover_text(data.name.to_string());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            true,
-            data.selected,
-            data.name,
-        )
-    });
     let card_clicked = response.clicked();
     response.on_hover_cursor(CursorIcon::PointingHand);
     if folder_clicked {

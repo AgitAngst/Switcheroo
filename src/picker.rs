@@ -4287,13 +4287,17 @@ impl PickerApp {
         is_container: bool,
         density: RowDensity,
     ) {
-        let response = widgets::list_row(
+        let response = anvil_ui::rows_ext::list_row(
             ui,
-            ui.make_persistent_id(("switcheroo-profile-row", idx)),
-            selected,
-            density.subrow_h,
-            name,
-        );
+            p,
+            &anvil_ui::rows_ext::ListRowSpec::explicit(
+                ui.make_persistent_id(("switcheroo-profile-row", idx)),
+                density.subrow_h,
+                name,
+                selected,
+            ),
+        )
+        .response;
         if selected && scroll_into_view {
             response.scroll_to_me(Some(Align::Center));
         }
