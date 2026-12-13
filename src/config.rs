@@ -268,6 +268,16 @@ pub struct Settings {
     /// по умолчанию для 0.7.0); явный `false` сохраняется и отключает.
     #[serde(default = "default_ask_on_rule_tie")]
     pub ask_on_rule_tie: bool,
+    /// Вести необязательный журнал решений рядом с этим файлом
+    /// (`journal.jsonl`, см. `journal.rs`); по умолчанию выключено, старый
+    /// файл без поля читается выключенным, выключенное значение в файл не
+    /// пишется (прежний формат у нетронутых настроек не меняется).
+    #[serde(default, skip_serializing_if = "journal_is_off")]
+    pub journal_enabled: bool,
+}
+
+fn journal_is_off(enabled: &bool) -> bool {
+    !*enabled
 }
 fn default_ask_on_rule_tie() -> bool {
     true
@@ -312,6 +322,7 @@ impl Default for Settings {
             no_match_fallback: None,
             clipboard_hotkey: None,
             ask_on_rule_tie: true,
+            journal_enabled: false,
         }
     }
 }
@@ -1053,6 +1064,27 @@ mod tests {
         // Без выбора поле в файл не пишется (прежний вид файла не меняется).
         let plain = serde_json::to_string(&Settings::default()).unwrap();
         assert!(!plain.contains("clipboard_hotkey"));
+    }
+
+    #[test]
+    fn journal_enabled_defaults_off_and_roundtrips() {
+        // Старый файл без поля — журнал выключен, как при свежем старте:
+        // необязательный журнал не включается сам.
+        let old: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert!(!old.journal_enabled);
+        assert!(!Settings::default().journal_enabled);
+        let on = Settings {
+            journal_enabled: true,
+            ..Settings::default()
+        };
+        let text = serde_json::to_string(&on).unwrap();
+        assert!(text.contains("\"journal_enabled\":true"));
+        let loaded: Settings = serde_json::from_str(&text).unwrap();
+        assert!(loaded.journal_enabled);
+        assert_eq!(loaded, on);
+        // Выключенное значение в файл не пишется (прежний вид не меняется).
+        let plain = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(!plain.contains("journal_enabled"));
     }
 
     #[test]

@@ -1153,7 +1153,8 @@ pub(crate) struct ShotItem {
     pub(crate) lang: Lang,
     pub(crate) theme: ShotTheme,
     pub(crate) path: PathBuf,
-    /// Начальная вкладка сцены настроек: 0 — браузеры, 1 — правила, 2 — настройки.
+    /// Начальная вкладка сцены настроек: 0 — браузеры, 1 — правила,
+    /// 2 — настройки, 3 — журнал.
     pub(crate) tab: usize,
     /// Открытый диалог сцены настроек: 0 — нет, 1 — редактор браузера, 2 — редактор правила, 3 — «О программе».
     pub(crate) dialog: u8,
@@ -1201,7 +1202,7 @@ impl Shots {
 
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
-    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie] [--tab browsers|rules|program] [--scroll-bottom] [--scroll-frac 0..1] [--min-height]
+    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie] [--tab browsers|rules|program|journal] [--scroll-bottom] [--scroll-frac 0..1] [--min-height]
     /// [--dialog editor|rule|about] [--remember] [--favicon] [--test-details] [--scale 1.0|1.25|1.5]
     /// [--density large|compact]`.
     /// [--density large|compact]`.
@@ -1226,6 +1227,7 @@ impl Shots {
         let tab = match value("--tab").as_deref() {
             Some("rules") => 1,
             Some("program") => 2,
+            Some("journal") => 3,
             _ => 0,
         };
         let dialog = match value("--dialog").as_deref() {
@@ -1580,6 +1582,10 @@ struct PickerApp {
     /// адрес не запускается напрямую, а показывает окно с предвыбором
     /// (см. `apply_incoming_message`).
     force_picker: bool,
+    /// Откуда адрес текущего показа для журнала решений (#14): первичный
+    /// маршрут задаёт свой источник, принятый по IPC адрес перекрывает
+    /// его на `ipc` целиком (как контекст source/Shift).
+    journal_origin: crate::journal::Source,
     /// Цель правила с окном приложения в этом показе (`None` — запуск
     /// целиком обычный). Задаётся маршрутом предвыбора («Показать выбор»,
     /// Shift поверх прямого правила, принятый по IPC адрес) только для
@@ -1789,6 +1795,7 @@ impl PickerApp {
         mru: crate::mru::MruState,
         empty_reason: Option<PickerEmptyReason>,
         outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::Incoming>>>,
+        journal_origin: crate::journal::Source,
     ) -> PickerApp {
         let lang = config.language.to_kit();
         crate::accent::install_with_appearance(&cc.egui_ctx, config.theme, config.font_scale_pct());
@@ -1907,6 +1914,7 @@ impl PickerApp {
             open_wrapper,
             source_exe,
             force_picker,
+            journal_origin,
             app_preselect,
             app_privacy_declined: None,
             browsers,
@@ -2583,6 +2591,7 @@ impl PickerApp {
             open_wrapper: false,
             source_exe: None,
             force_picker: false,
+            journal_origin: crate::journal::Source::Cli,
             all_browsers: demo_list.clone(),
             app_preselect: None,
             app_privacy_declined: None,
@@ -2668,6 +2677,50 @@ impl PickerApp {
                 .to_string(),
             ),
         }
+    }
+
+    /// Запись журнала решения этого показа (#14): только при включённом
+    /// журнале и не в снимках; адреса уже санитизируются в `journal`
+    /// (`scheme://host` до/после подготовки). Приватные и оконные запуски
+    /// вызывающие сюда не передают вовсе.
+    fn journal_record(
+        &self,
+        url_before_raw: &str,
+        decision: &str,
+        rule_pattern: Option<&str>,
+        target_exe: Option<&str>,
+        result: &str,
+    ) {
+        if !self.config.journal_enabled || self.shots.is_some() {
+            return;
+        }
+        crate::journal::record(&crate::journal::JournalEntry::now(
+            self.journal_origin,
+            url_before_raw,
+            &self.url,
+            decision,
+            rule_pattern,
+            target_exe,
+            result,
+        ));
+    }
+
+    /// Запись выбора пользователя (`confirm_with`): до подготовки — обёртка
+    /// либо до-очистный внутренний адрес этого показа; после правки адреса
+    /// (F2) до-значение уже новый адрес (прежний показ не хранится).
+    fn journal_user_record(&self, target_exe: &str, result: &str) {
+        let before = self
+            .wrapper_url
+            .clone()
+            .or_else(|| self.original_url.clone())
+            .unwrap_or_else(|| self.url.clone());
+        self.journal_record(
+            &before,
+            crate::journal::DECISION_USER,
+            None,
+            Some(target_exe),
+            result,
+        );
     }
 
     fn confirm(&mut self, ctx: &egui::Context, idx: usize) {
@@ -2893,6 +2946,10 @@ impl PickerApp {
         };
         match launch_result {
             Ok(_child) => {
+                // Приватный и оконный запуски в журнал не пишем (#14).
+                if !privacy && !launched_app {
+                    self.journal_user_record(&browser.exe, crate::journal::RESULT_LAUNCHED);
+                }
                 // Браузер открыт: дальше в этом показе запуска не будет
                 // (см. guard в начале `confirm_with`), что бы ни отказало
                 // в сохранении ниже.
@@ -2941,6 +2998,9 @@ impl PickerApp {
                 }
             }
             Err(e) => {
+                if !privacy && !launched_app {
+                    self.journal_user_record(&browser.exe, crate::journal::RESULT_FAILED);
+                }
                 let message = e.to_string();
                 // Окно растёт под блок ошибки, а не сжимает список.
 
@@ -4378,6 +4438,7 @@ impl PickerApp {
         // из сообщения. Контекст, очищенное состояние и обёртка этого
         // адреса заменяют прежние целиком: прежний источник, оригинал и
         // режимы переключателей в новый показ не протекают.
+        let raw_url = message.url.clone();
         let prepared = PreparedUrl::from_message(&message, &self.config);
         self.original_url = prepared
             .cleaned
@@ -4393,6 +4454,8 @@ impl PickerApp {
         self.open_wrapper = prepared.open_wrapper;
         self.source_exe = prepared.source_exe.clone();
         self.force_picker = prepared.force_picker;
+        // Принятый по IPC адрес — источник `ipc` для журнала целиком.
+        self.journal_origin = crate::journal::Source::Ipc;
         let url = prepared.cleaned.url.clone();
         self.url = url.clone();
         self.url_edit_text = url.clone();
@@ -4483,6 +4546,14 @@ impl PickerApp {
         );
         match decision {
             crate::no_match::RouteDecision::Suppress => {
+                let winner = resolution.winner_rule();
+                self.journal_record(
+                    &raw_url,
+                    crate::journal::DECISION_RULE,
+                    winner.map(|rule| rule.pattern.as_str()),
+                    winner.map(|rule| rule.target.as_str()),
+                    crate::journal::RESULT_SUPPRESSED,
+                );
                 // «Не открывать» без Shift: запуск завершён без открытия —
                 // окно закрывается, как завершает маршрут CLI-входа.
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -4567,6 +4638,18 @@ impl PickerApp {
                                 };
                                 match launch_result {
                                     Ok(_child) => {
+                                        if !app_window {
+                                            self.journal_record(
+                                                &raw_url,
+                                                crate::journal::direct_decision_label(cause),
+                                                (cause == crate::no_match::DirectCause::Rule)
+                                                    .then(|| resolution.winner_rule())
+                                                    .flatten()
+                                                    .map(|rule| rule.pattern.as_str()),
+                                                Some(target.as_str()),
+                                                crate::journal::RESULT_LAUNCHED,
+                                            );
+                                        }
                                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                         return true;
                                     }
@@ -4581,6 +4664,18 @@ impl PickerApp {
                                             }
                                         };
                                         eprintln!("switcheroo: {what} launch failed: {err}");
+                                        if !app_window {
+                                            self.journal_record(
+                                                &raw_url,
+                                                crate::journal::direct_decision_label(cause),
+                                                (cause == crate::no_match::DirectCause::Rule)
+                                                    .then(|| resolution.winner_rule())
+                                                    .flatten()
+                                                    .map(|rule| rule.pattern.as_str()),
+                                                Some(target.as_str()),
+                                                crate::journal::RESULT_FAILED,
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -4603,8 +4698,30 @@ impl PickerApp {
             crate::no_match::RouteDecision::Picker {
                 preselect,
                 app_window,
-                ..
+                reason,
             } => {
+                let label = crate::journal::picker_decision_label(
+                    reason,
+                    resolution.winner_rule().is_some(),
+                    self.config.no_match,
+                );
+                let rule_pattern = if label == crate::journal::DECISION_RULE_TIE {
+                    resolution
+                        .tied_rules()
+                        .first()
+                        .map(|hit| hit.rule.pattern.as_str())
+                } else if label == crate::journal::DECISION_RULE {
+                    resolution.winner_rule().map(|rule| rule.pattern.as_str())
+                } else {
+                    None
+                };
+                self.journal_record(
+                    &raw_url,
+                    label,
+                    rule_pattern,
+                    preselect.as_ref().map(|pre| pre.target.as_str()),
+                    crate::journal::RESULT_PICKER,
+                );
                 preselect_browser = preselect.as_ref().and_then(|pre| {
                     self.browsers
                         .iter()
@@ -5933,6 +6050,7 @@ pub fn run_picker(
     config: crate::config::Settings,
     selected: usize,
     empty_reason: Option<PickerEmptyReason>,
+    journal_origin: crate::journal::Source,
 ) -> (ExitCode, Option<crate::ipc::Incoming>) {
     run_picker_with_preselect(
         prepared,
@@ -5943,6 +6061,7 @@ pub fn run_picker(
         None,
         None,
         empty_reason,
+        journal_origin,
     )
 }
 
@@ -5961,6 +6080,7 @@ pub fn run_picker_with_preselect(
     preselect: Option<crate::profiles::Choice>,
     app_preselect: Option<AppPreselect>,
     empty_reason: Option<PickerEmptyReason>,
+    journal_origin: crate::journal::Source,
 ) -> (ExitCode, Option<crate::ipc::Incoming>) {
     crate::ipc::start_server_once();
     // Высота и MRU — по настоящему (очищенному внутреннему) адресу, как показ
@@ -6092,6 +6212,7 @@ pub fn run_picker_with_preselect(
                 mru_state,
                 empty_reason,
                 outcome_for_app,
+                journal_origin,
             )))
         }),
     ) {
@@ -6316,6 +6437,7 @@ mod tests {
             open_wrapper: false,
             source_exe: None,
             force_picker: false,
+            journal_origin: crate::journal::Source::Cli,
             app_preselect: None,
             app_privacy_declined: None,
             running: vec![false; browsers.len()],
