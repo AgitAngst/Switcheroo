@@ -1,4 +1,4 @@
-//! Окно выбора браузера (eframe + anvil-ui, акцент MAGENTA).
+//! Окно выбора браузера (Windows — anvil-d3d, иначе eframe; anvil-ui, акцент MAGENTA).
 //!
 //! Экран один: заголовок-ссылка, список браузеров, подсказка внизу. Главное
 //! действие — щелчок по строке или Enter; Esc и закрытие окна — отмена без
@@ -1759,6 +1759,12 @@ struct PickerApp {
     running: Vec<bool>,
     /// Закреплено поверх всех окон (F1); только сессия показа, старт — не закреплено.
     pinned: bool,
+    /// Окно D3D (только Windows): размер и закрепление идут прямыми вызовами
+    /// `crate::d3d::Window` вместо `ViewportCommand`, который оболочка
+    /// anvil-d3d игнорирует (кроме Close/Screenshot, те остаются через egui).
+    /// Ставится запуском после конструктора; в тестах — `None`.
+    #[cfg(windows)]
+    window: Option<crate::d3d::Window>,
     /// Текст поиска по видимым выборам; поле видно при `search_active` или непустом тексте.
     search_query: String,
     search_active: bool,
@@ -1790,8 +1796,9 @@ struct PickerApp {
     /// Порядок/предвыбор MRU активны на текущий адрес (нет предвыбора правила).
     mru_active: bool,
     /// Последняя виденная внешняя позиция окна в физических px (кадр за
-    /// кадром только в памяти; на диск — один раз в `on_exit` и только в
-    /// режиме «Последнее положение», снимки сюда не пишут).
+    /// кадром только в памяти; на диск — один раз при выходе (`run_exit`;
+    /// Windows — через `Drop`) и только в режиме «Последнее положение»,
+    /// снимки сюда не пишут).
     last_outer_physical: Option<[i32; 2]>,
     /// Причина пустого списка без доступных браузеров (нет установленных /
     /// все скрыты или удалены); тексты пустого состояния — по ней.
@@ -1910,7 +1917,7 @@ fn escape_action(editing_url: bool, help_open: bool, search_visible: bool) -> Es
 impl PickerApp {
     #[allow(clippy::too_many_arguments)]
     fn new(
-        cc: &eframe::CreationContext<'_>,
+        ctx: &egui::Context,
         prepared: PreparedUrl,
         browsers: Vec<Browser>,
         all_browsers: Vec<Browser>,
@@ -1925,8 +1932,8 @@ impl PickerApp {
         journal_origin: crate::journal::Source,
     ) -> PickerApp {
         let lang = config.language.to_kit();
-        crate::accent::install_with_appearance(&cc.egui_ctx, config.theme, config.font_scale_pct());
-        anvil_ui::lang::set_language(&cc.egui_ctx, lang);
+        crate::accent::install_with_appearance(ctx, config.theme, config.font_scale_pct());
+        anvil_ui::lang::set_language(ctx, lang);
         // Подготовка уже применена вызывающим единым путём (main или IPC-приём
         // ниже): распознавание обёртки, затем очистка внутреннего адреса; здесь
         // только раскладываем итог: внутренний адрес запуска, оригинал и имена.
@@ -2067,6 +2074,8 @@ impl PickerApp {
             expanded_profiles,
             running,
             pinned: false,
+            #[cfg(windows)]
+            window: None,
             editing_url: false,
             url_edit_error: None,
             url_edit_focus_pending: false,
@@ -2656,15 +2665,42 @@ impl PickerApp {
         // создания (440 компактно / 560 крупно); плотность в открытом picker
         // не меняется, но каждый apply_height (поиск, ошибка, раскрытие)
         // шлёт обе стороны заново.
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+        let size = Vec2::new(
             picker_width(self.config.picker_density),
             self.window_height(search_visible),
-        )));
+        );
+        // Windows (anvil-d3d): команда InnerSize оболочкой игнорируется —
+        // размер ставится прямым вызовом сохранённого окна. Границы окна
+        // (min/max) заданы один раз при создании через `crate::d3d::Options`,
+        // эта высота всегда внутри них. Окна нет (тесты) — прежняя команда.
+        #[cfg(windows)]
+        if let Some(window) = &self.window {
+            window.set_inner_size(size, ctx.pixels_per_point());
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+    }
+
+    /// Уровень окна по текущему `pinned` (F1): на Windows — прямой `set_topmost`
+    /// сохранённого окна (команду `WindowLevel` оболочка anvil-d3d
+    /// игнорирует), иначе прежняя команда viewport.
+    fn apply_window_level(&self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if let Some(window) = &self.window {
+            window.set_topmost(self.pinned);
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.pinned {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        }));
     }
 
     /// Запомнить фактическую внешнюю позицию окна (физические px) на этот
-    /// показ: только поле в памяти, без записи на диск — запись один раз в
-    /// `on_exit`. Снимки реальные настройки не трогают.
+    /// показ: только поле в памяти, без записи на диск — запись один раз
+    /// при выходе (`run_exit`; Windows — через `Drop`). Снимки реальные
+    /// настройки не трогают.
     fn capture_outer_position(&mut self, ctx: &egui::Context) {
         if self.shots.is_some() {
             return;
@@ -2684,10 +2720,10 @@ impl PickerApp {
     /// Масштаб — `--scale` запуска (размер снимкового окна в `from_args`
     /// уже умножен на него, окно создаётся при факторе 1.0); реальные
     /// поверхности снимков не касаются (голый `install`, не appearance).
-    fn shots(cc: &eframe::CreationContext<'_>, shots: Shots) -> PickerApp {
-        crate::accent::install(&cc.egui_ctx, ThemeChoice::Dark);
-        cc.egui_ctx.set_zoom_factor(shots.scale);
-        anvil_ui::motion::set_reduced(&cc.egui_ctx, true);
+    fn shots(ctx: &egui::Context, shots: Shots) -> PickerApp {
+        crate::accent::install(ctx, ThemeChoice::Dark);
+        ctx.set_zoom_factor(shots.scale);
+        anvil_ui::motion::set_reduced(ctx, true);
         let help_open = matches!(
             shots.scene(),
             Scene::Help | Scene::HelpSmall | Scene::HelpMin
@@ -2714,12 +2750,7 @@ impl PickerApp {
         let running = vec![false; demo_list.len()];
         // Демо-аватар у первого профиля Example: смешанный слот (фото/инициалы) на снимках.
         let mut avatars = crate::profile_icons::AvatarCache::default();
-        avatars.seed_synthetic(
-            &cc.egui_ctx,
-            &demo_list[0].exe,
-            "Default",
-            [64, 140, 220, 255],
-        );
+        avatars.seed_synthetic(ctx, &demo_list[0].exe, "Default", [64, 140, 220, 255]);
         if shots.favicon {
             // `--favicon`: выдуманная иконка сайта в кэш (без сети на снимках).
             let mut rgba = vec![0u8; 32 * 32 * 4];
@@ -2732,7 +2763,7 @@ impl PickerApp {
                 };
                 rgba[i * 4..i * 4 + 4].copy_from_slice(&c);
             }
-            crate::favicon::seed_shot_texture(&cc.egui_ctx, demo_url, rgba);
+            crate::favicon::seed_shot_texture(ctx, demo_url, rgba);
         }
         // Сцена `cleaned`: выдуманный очищенный адрес с оригиналом и именами —
         // строка индикатора под шапкой как в живом окне после очистки.
@@ -2807,6 +2838,8 @@ impl PickerApp {
             shots: Some(shots),
             running,
             pinned: false,
+            #[cfg(windows)]
+            window: None,
             search_query: String::new(),
             search_active: false,
             editing_url: false,
@@ -3741,11 +3774,7 @@ impl PickerApp {
         if f1 {
             // Закрепление только на сессию показа; старт окна — не закреплено.
             self.pinned = !self.pinned;
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.pinned {
-                egui::WindowLevel::AlwaysOnTop
-            } else {
-                egui::WindowLevel::Normal
-            }));
+            self.apply_window_level(ctx);
             return;
         }
         if copy {
@@ -5279,8 +5308,12 @@ impl PickerApp {
     }
 }
 
-impl eframe::App for PickerApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl PickerApp {
+    /// Общий logic кадра для обеих платформ: снимки — шаг снимков, иначе
+    /// позиция окна, принятые по IPC адреса и клавиши. eframe зовёт его из
+    /// `App::logic`, оболочка anvil-d3d — из своего `Content::ui` до отрисовки
+    /// (у `Content` отдельного logic нет), порядок кадра тот же.
+    fn run_logic(&mut self, ctx: &egui::Context) {
         if self.shots.is_some() {
             let _ = self.shoot_step(ctx);
         } else {
@@ -5301,7 +5334,9 @@ impl eframe::App for PickerApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Общий ui кадра для обеих платформ (тело прежнего `App::ui` без
+    /// параметра frame, который тело не использовало).
+    fn run_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.capture_outer_position(&ctx);
         let p = Palette::of_ctx(&ctx);
@@ -6481,7 +6516,10 @@ impl eframe::App for PickerApp {
         }
     }
 
-    fn on_exit(&mut self) {
+    /// Общий выход для обеих платформ (тело прежнего `App::on_exit`):
+    /// eframe (не-Windows) зовёт его из `on_exit`, на Windows anvil-d3d
+    /// такого хука не даёт — тот же код один раз выполняет `Drop` ниже.
+    fn run_exit(&mut self) {
         // Режим «Последнее положение»: единственный момент записи — закрытие
         // окна (успешный запуск, Esc, крестик — все идут сюда; прямой запуск
         // по принятому адресу — тоже). Файл перечитывается внутри записи,
@@ -6497,9 +6535,50 @@ impl eframe::App for PickerApp {
             eprintln!("switcheroo: could not save picker position: {err}");
         }
     }
+}
+
+#[cfg(not(windows))]
+impl eframe::App for PickerApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.run_logic(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.run_ui(ui);
+    }
+
+    fn on_exit(&mut self) {
+        self.run_exit();
+    }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         anvil_ui::chrome::clear_color(visuals, crate::accent::MAGENTA)
+    }
+}
+
+/// Windows: тот же `PickerApp` как содержимое окна anvil-d3d. Отдельного
+/// logic у `Content` нет — общий `run_logic` идёт первым в кадре, как
+/// `App::logic` перед `App::ui` у eframe; выход — через `Drop` ниже.
+#[cfg(windows)]
+impl anvil_d3d::Content for PickerApp {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.run_logic(&ctx);
+        self.run_ui(ui);
+    }
+
+    fn clear(&self, ctx: &egui::Context) -> egui::Color32 {
+        Palette::of_ctx(ctx).bg
+    }
+}
+
+/// Windows: сохранение позиции при выходе — ровно один раз, когда оболочка
+/// anvil-d3d дропает содержимое после цикла (записи в `run_exit` сами
+/// сторожит: снимки и режим не-«Последнее положение» не пишут).
+#[cfg(windows)]
+impl Drop for PickerApp {
+    fn drop(&mut self) {
+        self.run_exit();
     }
 }
 
@@ -6643,32 +6722,31 @@ pub fn run_picker_with_preselect(
     // (см. `accent::builder_size`); после зума в окне те же точки, что при
     // 100%, только пиксели крупнее (дефект D-A аудита HC/масштаба). База —
     // ширина по плотности (440/560) × высота плотности.
-    let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Switcheroo")
-            .with_inner_size(crate::accent::builder_size([width, initial_height], zoom))
-            .with_min_inner_size(crate::accent::builder_size([width, 180.0], zoom))
-            .with_max_inner_size(crate::accent::builder_size([width, 720.0], zoom))
-            .with_resizable(true),
-        centered: position.is_none(),
-        persist_window: false,
-        ..Default::default()
-    };
-    if let Some(position) = position {
-        options.viewport = options.viewport.with_position(position);
-    }
-    if let Some(icon) = window_icon_data() {
-        options.viewport = options.viewport.with_icon(icon);
-    }
     let outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::Incoming>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
     let outcome_for_app = outcome.clone();
-    match eframe::run_native(
-        "Switcheroo",
-        options,
-        Box::new(move |cc| {
-            Ok(Box::new(PickerApp::new(
-                cc,
+    #[cfg(windows)]
+    let result = {
+        // Те же значения, что у прежнего ViewportBuilder ниже: размер и
+        // границы — база × zoom (`accent::builder_size`), позиция логическая
+        // из `cursor_placement`, центр средствами бэкенда — только без неё.
+        let size = crate::accent::builder_size([width, initial_height], zoom);
+        let min_size = crate::accent::builder_size([width, 180.0], zoom);
+        let max_size = crate::accent::builder_size([width, 720.0], zoom);
+        let options = crate::d3d::Options {
+            title: "Switcheroo".to_string(),
+            size: egui::vec2(size[0], size[1]),
+            min: Some(egui::vec2(min_size[0], min_size[1])),
+            max: Some(egui::vec2(max_size[0], max_size[1])),
+            position: position.map(|[x, y]| egui::pos2(x, y)),
+            centered: position.is_none(),
+            resizable: true,
+            screenshot: false,
+            icon: window_icon_data(),
+        };
+        match crate::d3d::run(options, move |ctx, window| {
+            let mut app = PickerApp::new(
+                ctx,
                 prepared,
                 browsers,
                 all_browsers,
@@ -6681,15 +6759,65 @@ pub fn run_picker_with_preselect(
                 empty_reason,
                 outcome_for_app,
                 journal_origin,
-            )))
-        }),
-    ) {
-        Ok(()) => (ExitCode::SUCCESS, outcome.lock().unwrap().take()),
-        Err(err) => {
-            eprintln!("switcheroo: {err}");
-            (ExitCode::from(1), None)
+            );
+            app.window = Some(window);
+            Box::new(app) as Box<dyn anvil_d3d::Content>
+        }) {
+            Ok(()) => (ExitCode::SUCCESS, outcome.lock().unwrap().take()),
+            Err(err) => {
+                eprintln!("switcheroo: {err}");
+                (ExitCode::from(1), None)
+            }
         }
-    }
+    };
+    #[cfg(not(windows))]
+    let result = {
+        let mut options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title("Switcheroo")
+                .with_inner_size(crate::accent::builder_size([width, initial_height], zoom))
+                .with_min_inner_size(crate::accent::builder_size([width, 180.0], zoom))
+                .with_max_inner_size(crate::accent::builder_size([width, 720.0], zoom))
+                .with_resizable(true),
+            centered: position.is_none(),
+            persist_window: false,
+            ..Default::default()
+        };
+        if let Some(position) = position {
+            options.viewport = options.viewport.with_position(position);
+        }
+        if let Some(icon) = window_icon_data() {
+            options.viewport = options.viewport.with_icon(icon);
+        }
+        match eframe::run_native(
+            "Switcheroo",
+            options,
+            Box::new(move |cc| {
+                Ok(Box::new(PickerApp::new(
+                    &cc.egui_ctx,
+                    prepared,
+                    browsers,
+                    all_browsers,
+                    config,
+                    selected,
+                    discovered,
+                    preselect,
+                    app_preselect,
+                    mru_state,
+                    empty_reason,
+                    outcome_for_app,
+                    journal_origin,
+                )))
+            }),
+        ) {
+            Ok(()) => (ExitCode::SUCCESS, outcome.lock().unwrap().take()),
+            Err(err) => {
+                eprintln!("switcheroo: {err}");
+                (ExitCode::from(1), None)
+            }
+        }
+    };
+    result
 }
 
 /// Запуск окна для снимков `--screenshot` (выдуманные браузеры).
@@ -6698,36 +6826,74 @@ pub fn run_screenshots(shots: Shots) -> ExitCode {
     if shots.scene() == Scene::Settings {
         return crate::settings::run_screenshots(shots);
     }
-    let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Switcheroo screenshots")
-            .with_inner_size(shots.size)
-            .with_position([-4000.0, -4000.0])
-            .with_taskbar(false)
-            .with_resizable(false),
-        persist_window: false,
-        persistence_path: Some(shots.persist_path.clone()),
-        ..Default::default()
+    #[cfg(windows)]
+    let result = {
+        // Те же значения, что у прежнего ViewportBuilder ниже: окно за
+        // экраном ([-4000, -4000] логических), без панели задач и без
+        // изменения размера; `screenshot` — пометка оболочки D3D для снимков.
+        let failed = shots.failed.clone();
+        let size = shots.size;
+        let options = crate::d3d::Options {
+            title: "Switcheroo screenshots".to_string(),
+            size: egui::vec2(size[0], size[1]),
+            min: None,
+            max: None,
+            position: Some(egui::pos2(-4000.0, -4000.0)),
+            centered: false,
+            resizable: false,
+            screenshot: true,
+            icon: window_icon_data(),
+        };
+        match crate::d3d::run(options, move |ctx, window| {
+            let mut app = PickerApp::shots(ctx, shots);
+            app.window = Some(window);
+            Box::new(app) as Box<dyn anvil_d3d::Content>
+        }) {
+            Ok(()) if failed.load(std::sync::atomic::Ordering::Relaxed) => {
+                eprintln!("switcheroo: a screenshot could not be written");
+                ExitCode::from(1)
+            }
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("switcheroo: {err}");
+                ExitCode::from(1)
+            }
+        }
     };
-    if let Some(icon) = window_icon_data() {
-        options.viewport = options.viewport.with_icon(icon);
-    }
-    let failed = shots.failed.clone();
-    match eframe::run_native(
-        "Switcheroo screenshots",
-        options,
-        Box::new(move |cc| Ok(Box::new(PickerApp::shots(cc, shots)))),
-    ) {
-        Ok(()) if failed.load(std::sync::atomic::Ordering::Relaxed) => {
-            eprintln!("switcheroo: a screenshot could not be written");
-            ExitCode::from(1)
+    #[cfg(not(windows))]
+    let result = {
+        let mut options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title("Switcheroo screenshots")
+                .with_inner_size(shots.size)
+                .with_position([-4000.0, -4000.0])
+                .with_taskbar(false)
+                .with_resizable(false),
+            persist_window: false,
+            persistence_path: Some(shots.persist_path.clone()),
+            ..Default::default()
+        };
+        if let Some(icon) = window_icon_data() {
+            options.viewport = options.viewport.with_icon(icon);
         }
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("switcheroo: {err}");
-            ExitCode::from(1)
+        let failed = shots.failed.clone();
+        match eframe::run_native(
+            "Switcheroo screenshots",
+            options,
+            Box::new(move |cc| Ok(Box::new(PickerApp::shots(&cc.egui_ctx, shots)))),
+        ) {
+            Ok(()) if failed.load(std::sync::atomic::Ordering::Relaxed) => {
+                eprintln!("switcheroo: a screenshot could not be written");
+                ExitCode::from(1)
+            }
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("switcheroo: {err}");
+                ExitCode::from(1)
+            }
         }
-    }
+    };
+    result
 }
 
 #[cfg(test)]
@@ -6929,6 +7095,8 @@ mod tests {
             expanded_browsers,
             expanded_profiles,
             pinned: false,
+            #[cfg(windows)]
+            window: None,
             search_query: String::new(),
             search_active: false,
             editing_url: false,
