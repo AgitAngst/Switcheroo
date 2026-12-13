@@ -8,10 +8,10 @@ use crate::picker::Shots;
 use crate::rules::{
     Hint, PatternError, Rule, classify, hint as pattern_hint, host_of, normalize_pattern_text,
 };
-use anvil_ui::{Icon, Lang, Palette, ThemeChoice, Tone, widgets};
+use anvil_ui::{Icon, Lang, Palette, ThemeChoice, Tone, dialogs_ext, widgets};
 use eframe::egui::{
-    self, Align, Align2, CornerRadius, CursorIcon, FontId, Key, Layout, Margin, Modal, RichText,
-    Sense, Stroke, TextEdit, Vec2,
+    self, Align, Align2, CornerRadius, CursorIcon, FontId, Key, Layout, Margin, RichText, Sense,
+    Stroke, TextEdit, Vec2,
 };
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -2934,32 +2934,6 @@ fn settings_tabs(ui: &mut egui::Ui, p: &Palette, lang: Lang, tab: &mut usize) {
     }
 }
 
-/// Кадр диалогов — та же спокойная поверхность, что у picker и групп вкладок:
-/// заливка `card`, кромка `surface_border`, радиус карточки, отступ 14 со всех
-/// сторон (заголовок — пояснение — группа полей — единый футер кнопок).
-fn modal_frame(ctx: &egui::Context) -> egui::Frame {
-    let p = Palette::of_ctx(ctx);
-    egui::Frame::new()
-        .fill(p.card)
-        .stroke(Stroke::new(1.0, crate::switcheroo_ui::surface_border(&p)))
-        .corner_radius(anvil_ui::theme::radius::CARD)
-        .shadow(ctx.global_style().visuals.window_shadow)
-        .inner_margin(Margin::same(14))
-}
-
-/// Высота прокручиваемой группы полей диалога: на обычной высоте окна —
-/// замерная `desired`, на минимальной (300) диалог укладывается в окно —
-/// шапка и закреплённый футер остаются на месте, поля прокручиваются.
-/// `outside` — всё вне прокрутки (шапка, пояснение, закреплённые строки,
-/// футер и поля кадра), минимум 56 px на саму прокрутку. `viewport_h` —
-/// высота окна, снятая ДО `Modal` (внутри модалки `content_rect` уже
-/// ограничен её собственной прокруткой и сжимается кадр за кадром).
-fn dialog_scroll_h(viewport_h: f32, desired: f32, outside: f32) -> f32 {
-    // 6 px запаса над и под диалогом, чтобы кромка не касалась краёв окна.
-    let avail = viewport_h - 12.0 - outside;
-    desired.min(avail).max(56.0)
-}
-
 /// Поле ввода паттерном набора (`search_field`): рамка `field`, в фокусе — акцент.
 fn text_field(
     ui: &mut egui::Ui,
@@ -3022,36 +2996,6 @@ fn warning_line(ui: &mut egui::Ui, p: &Palette, message: &str) {
     });
 }
 
-/// Ряд кнопок диалога: главная справа, «Отмена» левее (паттерн `widgets::confirm`).
-fn dialog_buttons(
-    ui: &mut egui::Ui,
-    ctx: &egui::Context,
-    primary_label: &str,
-    primary_enabled: bool,
-    primary_kind: widgets::Kind,
-) -> (bool, bool) {
-    let mut primary = false;
-    let mut cancel = false;
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.add_enabled_ui(primary_enabled, |ui| {
-            if widgets::button(ui, primary_kind, None, primary_label).clicked() {
-                primary = true;
-            }
-        });
-        if widgets::button(
-            ui,
-            widgets::Kind::Secondary,
-            None,
-            anvil_ui::lang::tr(ctx, "Отмена"),
-        )
-        .clicked()
-        {
-            cancel = true;
-        }
-    });
-    (primary, cancel)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BrowserEditorError {
     EmptyCommand,
@@ -3097,135 +3041,116 @@ impl SettingsApp {
         let mut open = true;
         let mut save = false;
         let mut browse_clicked = false;
-        let viewport_h = ctx.content_rect().height();
-        let modal = Modal::new(egui::Id::new("switcheroo-browser-editor"))
-            .frame(modal_frame(ctx))
-            .backdrop_color(egui::Color32::from_black_alpha(if p.dark {
-                150
+        let primary_label = text(
+            self.lang,
+            if editor.editing.is_some() {
+                "Сохранить"
             } else {
-                90
-            }))
-            .show(ctx, |ui| {
-                ui.set_width(DIALOG_CONTENT_W);
-                // Межвиджетный вертикальный спейсинг обнулён: все зазоры диалога —
-                // явные `add_space` выше, иначе расчёт высоты прокрутки врёт.
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(&title)
-                            .font(anvil_ui::semibold(17.0))
-                            .color(p.text),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::icon_button(ui, Icon::Close, anvil_ui::lang::tr(ctx, "Закрыть"))
-                            .clicked()
-                        {
-                            open = false;
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-                // Группа полей прокручивается между шапкой и закреплёнными
-                // пояснением/футером: на минимальной высоте окна диалог
-                // укладывается в окно, кнопки остаются на месте.
-                let note_text = text(
-                    self.lang,
-                    "%1 подставит ссылку; без него ссылка добавится последним аргументом.",
-                );
+                "Добавить"
+            },
+        )
+        .to_string();
+        let note_text = text(
+            self.lang,
+            "%1 подставит ссылку; без него ссылка добавится последним аргументом.",
+        )
+        .to_string();
+        // Группа полей прокручивается между шапкой и закреплёнными
+        // пояснением/футером: на минимальной высоте окна диалог
+        // укладывается в окно, кнопки остаются на месте. Желаемая высота —
+        // замер контента полей без межвиджетного спейсинга (обнулён в диалоге):
+        // ниже поле «Аргументы» клиппилось.
+        let outcome = dialogs_ext::dialog(
+            ctx,
+            dialogs_ext::DialogSpec {
+                id: "switcheroo-browser-editor",
+                title: Some(&title),
+                content_width: DIALOG_CONTENT_W,
+                desired_scroll_h: 204.0,
+                scroll_offset: 0.0,
+            },
+            |ui| {
                 let note_h = ui
                     .painter()
                     .layout(
-                        note_text.to_string(),
+                        note_text.clone(),
                         FontId::proportional(13.0),
                         p.weak,
                         DIALOG_CONTENT_W,
                     )
                     .size()
                     .y;
-                let outside = 30.0 + 8.0 + 4.0 + note_h + 8.0 + 12.0 + 30.0 + 28.0;
-                // Желаемая высота — замер контента полей без межвиджетного
-                // спейсинга (обнулён выше): ниже поле «Аргументы» клиппилось.
-                let scroll_h = dialog_scroll_h(viewport_h, 204.0, outside);
-                egui::ScrollArea::vertical()
-                    .max_height(scroll_h)
-                    .min_scrolled_height(scroll_h)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new(text(self.lang, "Имя")).color(p.text));
-                        ui.add_space(4.0);
-                        text_field(ui, "sw-editor-name", &mut editor.name, false, false, "");
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(text(self.lang, "Команда")).color(p.text));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if widgets::button(
-                                    ui,
-                                    widgets::Kind::Secondary,
-                                    None,
-                                    text(self.lang, "Обзор…"),
-                                )
-                                .clicked()
-                                {
-                                    browse_clicked = true;
-                                }
-                            });
-                        });
-                        ui.add_space(4.0);
-                        text_field(
-                            ui,
-                            "sw-editor-command",
-                            &mut editor.command,
-                            true,
-                            error.is_some(),
-                            r"C:\Tools\browser.exe",
-                        );
-                        match error {
-                            Some(BrowserEditorError::EmptyCommand) => {
-                                ui.add_space(4.0);
-                                error_line(ui, p, text(self.lang, "Укажите команду"));
-                            }
-                            Some(BrowserEditorError::Duplicate) => {
-                                ui.add_space(4.0);
-                                error_line(ui, p, text(self.lang, "Такая запись уже есть"));
-                            }
-                            None if path_missing => {
-                                ui.add_space(4.0);
-                                warning_line(ui, p, text(self.lang, "Путь не найден"));
-                            }
-                            None => {
-                                ui.add_space(4.0);
-                                let _ =
-                                    ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
-                            }
-                        }
-                        ui.add_space(8.0);
-                        ui.label(RichText::new(text(self.lang, "Аргументы")).color(p.text));
-                        ui.add_space(4.0);
-                        text_field(
-                            ui,
-                            "sw-editor-args",
-                            &mut editor.args,
-                            true,
-                            false,
-                            "--single-argument %1",
-                        );
-                        ui.add_space(4.0);
-                    });
+                30.0 + 8.0 + 4.0 + note_h + 8.0 + 12.0 + 30.0 + 28.0
+            },
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(RichText::new(text(self.lang, "Имя")).color(p.text));
                 ui.add_space(4.0);
-                widgets::note(ui, note_text);
+                text_field(ui, "sw-editor-name", &mut editor.name, false, false, "");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(text(self.lang, "Команда")).color(p.text));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::button(
+                            ui,
+                            widgets::Kind::Secondary,
+                            None,
+                            text(self.lang, "Обзор…"),
+                        )
+                        .clicked()
+                        {
+                            browse_clicked = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                text_field(
+                    ui,
+                    "sw-editor-command",
+                    &mut editor.command,
+                    true,
+                    error.is_some(),
+                    r"C:\Tools\browser.exe",
+                );
+                match error {
+                    Some(BrowserEditorError::EmptyCommand) => {
+                        ui.add_space(4.0);
+                        error_line(ui, p, text(self.lang, "Укажите команду"));
+                    }
+                    Some(BrowserEditorError::Duplicate) => {
+                        ui.add_space(4.0);
+                        error_line(ui, p, text(self.lang, "Такая запись уже есть"));
+                    }
+                    None if path_missing => {
+                        ui.add_space(4.0);
+                        warning_line(ui, p, text(self.lang, "Путь не найден"));
+                    }
+                    None => {
+                        ui.add_space(4.0);
+                        let _ = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+                    }
+                }
+                ui.add_space(8.0);
+                ui.label(RichText::new(text(self.lang, "Аргументы")).color(p.text));
+                ui.add_space(4.0);
+                text_field(
+                    ui,
+                    "sw-editor-args",
+                    &mut editor.args,
+                    true,
+                    false,
+                    "--single-argument %1",
+                );
+                ui.add_space(4.0);
+            },
+            |ui| {
+                ui.add_space(4.0);
+                widgets::note(ui, note_text.as_str());
                 ui.add_space(12.0);
-                let (primary, cancel) = dialog_buttons(
+                let (primary, cancel) = dialogs_ext::dialog_buttons(
                     ui,
                     ctx,
-                    text(
-                        self.lang,
-                        if editor.editing.is_some() {
-                            "Сохранить"
-                        } else {
-                            "Добавить"
-                        },
-                    ),
+                    &primary_label,
                     error.is_none(),
                     widgets::Kind::Primary,
                 );
@@ -3236,8 +3161,9 @@ impl SettingsApp {
                 if cancel {
                     open = false;
                 }
-            });
-        if modal.should_close() {
+            },
+        );
+        if outcome.closed {
             open = false;
         }
         if browse_clicked && self.shots.is_none() {
@@ -3463,7 +3389,8 @@ impl SettingsApp {
             } else {
                 0.0
             };
-        let rule_scroll_h = dialog_scroll_h(ctx.content_rect().height(), rule_content_h, 118.0);
+        let rule_scroll_h =
+            dialogs_ext::dialog_scroll_h(ctx.content_rect().height(), rule_content_h, 118.0);
         // Снимки редактора с прокруткой (`--scroll-frac`/`--scroll-bottom`):
         // та же доля, что у тела вкладки, — только кадры снимков, живой вид
         // прокрутку не трогает.
@@ -3477,297 +3404,262 @@ impl SettingsApp {
         let mut open = true;
         let mut save = false;
         let mut browse_source_clicked = false;
-        let modal = Modal::new(egui::Id::new("switcheroo-rule-editor"))
-            .frame(modal_frame(ctx))
-            .backdrop_color(egui::Color32::from_black_alpha(if p.dark {
-                150
+        let primary_label = text(
+            self.lang,
+            if editor.editing.is_some() {
+                "Сохранить"
             } else {
-                90
-            }))
-            .show(ctx, |ui| {
-                ui.set_width(DIALOG_CONTENT_W);
-                // Межвиджетный вертикальный спейсинг обнулён (см. редактор браузера).
+                "Добавить"
+            },
+        )
+        .to_string();
+        // Одна группа полей между шапкой и закреплённым футером —
+        // как в редакторе браузера: шаблон, выборы и действие едут
+        // в одной прокрутке; на минимальной высоте окна диалог
+        // укладывается в окно (высота — `dialogs_ext::dialog_scroll_h`).
+        let outcome = dialogs_ext::dialog(
+            ctx,
+            dialogs_ext::DialogSpec {
+                id: "switcheroo-rule-editor",
+                title: Some(&title),
+                content_width: DIALOG_CONTENT_W,
+                desired_scroll_h: rule_content_h,
+                scroll_offset: shot_dialog_offset,
+            },
+            |_| 118.0,
+            |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(RichText::new(text(self.lang, "Шаблон")).color(p.text));
+                ui.add_space(4.0);
+                let pattern_err = parsed.is_err() || duplicate;
+                text_field(
+                    ui,
+                    "sw-rule-pattern",
+                    &mut editor.pattern,
+                    true,
+                    pattern_err,
+                    "youtube.com",
+                );
+                ui.add_space(4.0);
+                match &parsed {
+                    Err(PatternError::Empty) => {
+                        error_line(ui, p, text(self.lang, "Укажите шаблон"))
+                    }
+                    Err(PatternError::Invalid) => {
+                        error_line(ui, p, text(self.lang, "Некорректный шаблон"))
+                    }
+                    Ok(_) if duplicate => {
+                        error_line(ui, p, text(self.lang, "Такая запись уже есть"))
+                    }
+                    Ok(pattern) => {
+                        // Подсказка по хосту плюс заданные порт и путь:
+                        // «Только этот хост · порт 3000 · путь /docs/*».
+                        let mut label = match pattern_hint(pattern) {
+                            Hint::ExactHost => text(self.lang, "Только этот хост").to_string(),
+                            Hint::DomainAllSubdomains => {
+                                text(self.lang, "Домен и все поддомены").to_string()
+                            }
+                            Hint::Zone(suffix) => {
+                                fill1(text(self.lang, "Любой хост в зоне .{}"), &suffix)
+                            }
+                            Hint::MaskHost => text(self.lang, "Маска хоста").to_string(),
+                        };
+                        if let Some(port) = pattern.port() {
+                            label.push_str(&format!(
+                                " · {}",
+                                fill1(text(self.lang, "порт {}"), port)
+                            ));
+                        }
+                        if let Some(path) = pattern.path() {
+                            label.push_str(&format!(
+                                " · {}",
+                                fill1(text(self.lang, "путь {}"), path)
+                            ));
+                        }
+                        widgets::note(ui, &label);
+                    }
+                }
+                ui.add_space(8.0);
+                // Условие по исходному приложению: пусто — любое;
+                // путь или только имя файла — только из него. Выбор
+                // файла — та же нативная кнопка «Обзор…», что у команды
+                // своей записи; ввод текстом равноправен.
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(&title)
-                            .font(anvil_ui::semibold(17.0))
-                            .color(p.text),
-                    );
+                    ui.label(RichText::new(text(self.lang, "Приложение-источник")).color(p.text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::icon_button(ui, Icon::Close, anvil_ui::lang::tr(ctx, "Закрыть"))
-                            .clicked()
+                        if widgets::button(
+                            ui,
+                            widgets::Kind::Secondary,
+                            None,
+                            text(self.lang, "Обзор…"),
+                        )
+                        .clicked()
                         {
-                            open = false;
+                            browse_source_clicked = true;
                         }
                     });
                 });
-                ui.add_space(8.0);
-                // Одна группа полей между шапкой и закреплённым футером —
-                // как в редакторе браузера: шаблон, выборы и действие едут
-                // в одной прокрутке; на минимальной высоте окна диалог
-                // укладывается в окно (высота — `dialog_scroll_h`).
-                let mut rule_scroll = egui::ScrollArea::vertical()
-                    .max_height(rule_scroll_h)
-                    .min_scrolled_height(rule_scroll_h)
-                    .auto_shrink([false, false]);
-                if shot_dialog_offset > 0.0 {
-                    rule_scroll = rule_scroll.vertical_scroll_offset(shot_dialog_offset);
+                ui.add_space(4.0);
+                text_field(
+                    ui,
+                    "sw-rule-source",
+                    &mut editor.source_exe,
+                    true,
+                    false,
+                    r"C:\Tools\app.exe",
+                );
+                ui.add_space(4.0);
+                match crate::source_app::clean_source_exe(&editor.source_exe) {
+                    None => {
+                        widgets::note(ui, text(self.lang, "Любое приложение"));
+                    }
+                    Some(source) => {
+                        let file = source.rsplit('\\').next().unwrap_or(source.as_str());
+                        widgets::note(ui, fill1(text(self.lang, "Только из приложения {}"), file));
+                    }
                 }
-                rule_scroll.show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new(text(self.lang, "Шаблон")).color(p.text));
-                        ui.add_space(4.0);
-                        let pattern_err = parsed.is_err() || duplicate;
-                        text_field(
-                            ui,
-                            "sw-rule-pattern",
-                            &mut editor.pattern,
-                            true,
-                            pattern_err,
-                            "youtube.com",
-                        );
-                        ui.add_space(4.0);
-                        match &parsed {
-                            Err(PatternError::Empty) => {
-                                error_line(ui, p, text(self.lang, "Укажите шаблон"))
-                            }
-                            Err(PatternError::Invalid) => {
-                                error_line(ui, p, text(self.lang, "Некорректный шаблон"))
-                            }
-                            Ok(_) if duplicate => {
-                                error_line(ui, p, text(self.lang, "Такая запись уже есть"))
-                            }
-                            Ok(pattern) => {
-                                // Подсказка по хосту плюс заданные порт и путь:
-                                // «Только этот хост · порт 3000 · путь /docs/*».
-                                let mut label = match pattern_hint(pattern) {
-                                    Hint::ExactHost => {
-                                        text(self.lang, "Только этот хост").to_string()
-                                    }
-                                    Hint::DomainAllSubdomains => {
-                                        text(self.lang, "Домен и все поддомены").to_string()
-                                    }
-                                    Hint::Zone(suffix) => {
-                                        fill1(text(self.lang, "Любой хост в зоне .{}"), &suffix)
-                                    }
-                                    Hint::MaskHost => text(self.lang, "Маска хоста").to_string(),
-                                };
-                                if let Some(port) = pattern.port() {
-                                    label.push_str(&format!(
-                                        " · {}",
-                                        fill1(text(self.lang, "порт {}"), port)
-                                    ));
-                                }
-                                if let Some(path) = pattern.path() {
-                                    label.push_str(&format!(
-                                        " · {}",
-                                        fill1(text(self.lang, "путь {}"), path)
-                                    ));
-                                }
-                                widgets::note(ui, &label);
-                            }
+                ui.add_space(8.0);
+                // Цель правила: браузер (как раньше) или приложение
+                // по протоколу отдельным видом цели. Выбор пресета
+                // заполняет префикс, предлагаемую замену и пример
+                // живого теста — всё остаётся правимым полями ниже.
+                anvil_ui::chrome::setting_row(ui, text(self.lang, "Цель"), |ui| {
+                    let sel_resp =
+                        widgets::select(ui, &mut editor.target_kind, &target_option_refs, 210.0);
+                    if sel_resp.changed() && editor.target_kind != editor.last_target_kind {
+                        editor.last_target_kind = editor.target_kind;
+                        if let Some(preset) = crate::url_rewrite::PROTOCOL_PRESETS
+                            .get(editor.target_kind.wrapping_sub(1))
+                            .filter(|_| editor.target_kind > 0)
+                        {
+                            editor.protocol_custom = preset.prefix.to_string();
+                            editor.rewrite_find = preset.find.to_string();
+                            editor.rewrite_replace = preset.replace.to_string();
+                            editor.rewrite_test = preset.example.to_string();
                         }
-                        ui.add_space(8.0);
-                        // Условие по исходному приложению: пусто — любое;
-                        // путь или только имя файла — только из него. Выбор
-                        // файла — та же нативная кнопка «Обзор…», что у команды
-                        // своей записи; ввод текстом равноправен.
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(text(self.lang, "Приложение-источник")).color(p.text),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if widgets::button(
-                                    ui,
-                                    widgets::Kind::Secondary,
-                                    None,
-                                    text(self.lang, "Обзор…"),
-                                )
-                                .clicked()
-                                {
-                                    browse_source_clicked = true;
-                                }
-                            });
-                        });
-                        ui.add_space(4.0);
-                        text_field(
-                            ui,
-                            "sw-rule-source",
-                            &mut editor.source_exe,
-                            true,
-                            false,
-                            r"C:\Tools\app.exe",
-                        );
-                        ui.add_space(4.0);
-                        match crate::source_app::clean_source_exe(&editor.source_exe) {
-                            None => {
-                                widgets::note(ui, text(self.lang, "Любое приложение"));
-                            }
-                            Some(source) => {
-                                let file = source.rsplit('\\').next().unwrap_or(source.as_str());
-                                widgets::note(
-                                    ui,
-                                    fill1(text(self.lang, "Только из приложения {}"), file),
-                                );
-                            }
-                        }
-                        ui.add_space(8.0);
-                        // Цель правила: браузер (как раньше) или приложение
-                        // по протоколу отдельным видом цели. Выбор пресета
-                        // заполняет префикс, предлагаемую замену и пример
-                        // живого теста — всё остаётся правимым полями ниже.
-                        anvil_ui::chrome::setting_row(ui, text(self.lang, "Цель"), |ui| {
-                                let sel_resp = widgets::select(
-                                    ui,
-                                    &mut editor.target_kind,
-                                    &target_option_refs,
-                                    210.0,
-                                );
-                                if sel_resp.changed()
-                                    && editor.target_kind != editor.last_target_kind
-                                {
-                                    editor.last_target_kind = editor.target_kind;
-                                    if let Some(preset) =
-                                        crate::url_rewrite::PROTOCOL_PRESETS
-                                            .get(editor.target_kind.wrapping_sub(1))
-                                            .filter(|_| editor.target_kind > 0)
-                                    {
-                                        editor.protocol_custom = preset.prefix.to_string();
-                                        editor.rewrite_find = preset.find.to_string();
-                                        editor.rewrite_replace = preset.replace.to_string();
-                                        editor.rewrite_test = preset.example.to_string();
-                                    }
-                                }
-                            },
-                        );
-                        if protocol_mode {
-                            ui.add_space(4.0);
-                            text_field(
-                                ui,
-                                "sw-rule-protocol",
-                                &mut editor.protocol_custom,
-                                true,
-                                !protocol_valid,
-                                "spotify:",
-                            );
-                            ui.add_space(4.0);
-                            if protocol_valid {
-                                widgets::note(
-                                    ui,
-                                    fill1(
-                                        text(self.lang, "Приложение по протоколу: {}"),
-                                        &editor.protocol_custom,
-                                    ),
-                                );
-                            } else {
-                                error_line(ui, p, text(self.lang, "Некорректный протокол"));
-                            }
-                        } else {
-                            anvil_ui::chrome::setting_row(ui, text(self.lang, "Браузер"), |ui| {
-                                let sel_resp =
-                                    widgets::select(ui, &mut editor.choice, &option_refs, 210.0);
-                                let _ = sel_resp.changed();
-                                if no_browser {
-                                    ui.painter().rect(
-                                        sel_resp.rect,
-                                        anvil_ui::theme::radius::CONTROL,
-                                        egui::Color32::TRANSPARENT,
-                                        Stroke::new(1.0, p.danger),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                }
-                            });
-                            if profile_options.len() > 1 {
-                                anvil_ui::chrome::setting_row(
-                                    ui,
-                                    text(self.lang, "Профиль"),
-                                    |ui| {
-                                        let _ = widgets::select(
-                                            ui,
-                                            &mut editor.profile_choice,
-                                            &profile_option_refs,
-                                            210.0,
-                                        )
-                                        .changed();
-                                    },
-                                );
-                            }
-                            if container_options.len() > 1 {
-                                anvil_ui::chrome::setting_row(
-                                    ui,
-                                    text(self.lang, "Контейнер"),
-                                    |ui| {
-                                        let _ = widgets::select(
-                                            ui,
-                                            &mut editor.container_choice,
-                                            &container_option_refs,
-                                            210.0,
-                                        )
-                                        .changed();
-                                    },
-                                );
-                            }
-                        }
-                        ui.add_space(8.0);
-                        ui.label(RichText::new(text(self.lang, "Действие")).color(p.text));
-                        ui.add_space(4.0);
-                        let _ = widgets::segmented_full(
-                            ui,
-                            &mut editor.action,
-                            &[
-                                (
-                                    crate::rules::RuleAction::Open,
-                                    None,
-                                    text(self.lang, "Открыть сразу"),
-                                ),
-                                (
-                                    crate::rules::RuleAction::ShowPicker,
-                                    None,
-                                    text(self.lang, "Показать выбор"),
-                                ),
-                                (
-                                    crate::rules::RuleAction::DoNothing,
-                                    None,
-                                    text(self.lang, "Не открывать"),
-                                ),
-                            ],
-                        );
-                        ui.add_space(8.0);
-                        // Окно приложения — режим запуска цели, не действие:
-                        // доступно только известным поддерживаемым браузерам
-                        // и не при «Не открывать»; иначе переключатель выключен
-                        // и флаг при сохранении сбрасывается тем же условием.
-                        let app_ok = app_supported
-                            && !protocol_mode
-                            && editor.action != crate::rules::RuleAction::DoNothing;
-                        if !app_ok {
-                            editor.app_window = false;
-                        }
-                        ui.add_enabled_ui(app_ok, |ui| {
-                            widgets::switch(
-                                ui,
-                                &mut editor.app_window,
-                                text(self.lang, "Открывать отдельным окном приложения"),
-                            );
-                        });
-                        ui.add_space(4.0);
+                    }
+                });
+                if protocol_mode {
+                    ui.add_space(4.0);
+                    text_field(
+                        ui,
+                        "sw-rule-protocol",
+                        &mut editor.protocol_custom,
+                        true,
+                        !protocol_valid,
+                        "spotify:",
+                    );
+                    ui.add_space(4.0);
+                    if protocol_valid {
                         widgets::note(
                             ui,
-                            text(
-                                self.lang,
-                                "Без панелей браузера (--app=ссылка); профиль сохраняется. Только для Chrome, Chromium, Brave, Vivaldi и Edge.",
+                            fill1(
+                                text(self.lang, "Приложение по протоколу: {}"),
+                                &editor.protocol_custom,
                             ),
                         );
-                        // Этап после правила: замена применяется ровно один
-                        // раз к уже выбранному правилом адресу; при
-                        // «Не открывать» секция выключена и при сохранении
-                        // этап снимается (`editor_rule_stage`). Живой тест —
-                        // тот же расчёт, что запуск.
-                        ui.add_space(8.0);
-                        let stage_ok =
-                            editor.action != crate::rules::RuleAction::DoNothing;
-                        ui.add_enabled_ui(stage_ok, |ui| {
+                    } else {
+                        error_line(ui, p, text(self.lang, "Некорректный протокол"));
+                    }
+                } else {
+                    anvil_ui::chrome::setting_row(ui, text(self.lang, "Браузер"), |ui| {
+                        let sel_resp = widgets::select(ui, &mut editor.choice, &option_refs, 210.0);
+                        let _ = sel_resp.changed();
+                        if no_browser {
+                            ui.painter().rect(
+                                sel_resp.rect,
+                                anvil_ui::theme::radius::CONTROL,
+                                egui::Color32::TRANSPARENT,
+                                Stroke::new(1.0, p.danger),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                    });
+                    if profile_options.len() > 1 {
+                        anvil_ui::chrome::setting_row(ui, text(self.lang, "Профиль"), |ui| {
+                            let _ = widgets::select(
+                                ui,
+                                &mut editor.profile_choice,
+                                &profile_option_refs,
+                                210.0,
+                            )
+                            .changed();
+                        });
+                    }
+                    if container_options.len() > 1 {
+                        anvil_ui::chrome::setting_row(
+                            ui,
+                            text(self.lang, "Контейнер"),
+                            |ui| {
+                                let _ = widgets::select(
+                                    ui,
+                                    &mut editor.container_choice,
+                                    &container_option_refs,
+                                    210.0,
+                                )
+                                .changed();
+                            },
+                        );
+                    }
+                }
+                ui.add_space(8.0);
+                ui.label(RichText::new(text(self.lang, "Действие")).color(p.text));
+                ui.add_space(4.0);
+                let _ = widgets::segmented_full(
+                    ui,
+                    &mut editor.action,
+                    &[
+                        (
+                            crate::rules::RuleAction::Open,
+                            None,
+                            text(self.lang, "Открыть сразу"),
+                        ),
+                        (
+                            crate::rules::RuleAction::ShowPicker,
+                            None,
+                            text(self.lang, "Показать выбор"),
+                        ),
+                        (
+                            crate::rules::RuleAction::DoNothing,
+                            None,
+                            text(self.lang, "Не открывать"),
+                        ),
+                    ],
+                );
+                ui.add_space(8.0);
+                // Окно приложения — режим запуска цели, не действие:
+                // доступно только известным поддерживаемым браузерам
+                // и не при «Не открывать»; иначе переключатель выключен
+                // и флаг при сохранении сбрасывается тем же условием.
+                let app_ok = app_supported
+                    && !protocol_mode
+                    && editor.action != crate::rules::RuleAction::DoNothing;
+                if !app_ok {
+                    editor.app_window = false;
+                }
+                ui.add_enabled_ui(app_ok, |ui| {
+                    widgets::switch(
+                        ui,
+                        &mut editor.app_window,
+                        text(self.lang, "Открывать отдельным окном приложения"),
+                    );
+                });
+                ui.add_space(4.0);
+                widgets::note(
+                    ui,
+                    text(
+                        self.lang,
+                        "Без панелей браузера (--app=ссылка); профиль сохраняется. Только для Chrome, Chromium, Brave, Vivaldi и Edge.",
+                    ),
+                );
+                // Этап после правила: замена применяется ровно один
+                // раз к уже выбранному правилом адресу; при
+                // «Не открывать» секция выключена и при сохранении
+                // этап снимается (`editor_rule_stage`). Живой тест —
+                // тот же расчёт, что запуск.
+                ui.add_space(8.0);
+                let stage_ok = editor.action != crate::rules::RuleAction::DoNothing;
+                ui.add_enabled_ui(stage_ok, |ui| {
                             ui.label(RichText::new(
                                 text(self.lang, "Замена адреса после правила"),
                             )
@@ -3860,7 +3752,8 @@ impl SettingsApp {
                                 }
                             }
                         });
-                    });
+            },
+            |ui| {
                 // Ошибка выбора цели/этапа закреплена под прокруткой: видна без скролла.
                 ui.add_space(4.0);
                 if let Some(problem) = save_problem {
@@ -3870,17 +3763,10 @@ impl SettingsApp {
                 }
                 ui.add_space(12.0);
                 let enabled = parsed.is_ok() && save_problem.is_none() && !duplicate;
-                let (primary, cancel) = dialog_buttons(
+                let (primary, cancel) = dialogs_ext::dialog_buttons(
                     ui,
                     ctx,
-                    text(
-                        self.lang,
-                        if editor.editing.is_some() {
-                            "Сохранить"
-                        } else {
-                            "Добавить"
-                        },
-                    ),
+                    &primary_label,
                     enabled,
                     widgets::Kind::Primary,
                 );
@@ -3891,8 +3777,9 @@ impl SettingsApp {
                 if cancel {
                     open = false;
                 }
-            });
-        if modal.should_close() {
+            },
+        );
+        if outcome.closed {
             open = false;
         }
         if browse_source_clicked && self.shots.is_none() {
@@ -3985,72 +3872,53 @@ impl SettingsApp {
         };
         let mut open = true;
         let mut confirmed = false;
-        let modal = Modal::new(egui::Id::new("switcheroo-delete-confirm"))
-            .frame(modal_frame(ctx))
-            .backdrop_color(egui::Color32::from_black_alpha(if p.dark {
-                150
-            } else {
-                90
-            }))
-            .show(ctx, |ui| {
-                ui.set_width(DIALOG_CONTENT_W);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(
-                    RichText::new(&heading)
-                        .font(anvil_ui::semibold(17.0))
-                        .color(p.text),
-                );
-                ui.add_space(8.0);
-                match kind {
-                    DeleteKind::Browser { exe, custom, .. } => {
-                        widgets::mono(ui, exe, Some(p.text));
-                        ui.add_space(4.0);
-                        widgets::note(
-                            ui,
-                            text(
-                                self.lang,
-                                if *custom {
-                                    "Запись будет удалена из списка. Найденные браузеры не затрагиваются."
-                                } else {
-                                    "Браузер будет скрыт из списка до обновления списка."
-                                },
-                            ),
-                        );
-                    }
-                    DeleteKind::Rule { .. } => {
-                        widgets::note(
-                            ui,
-                            text(self.lang, "Правило перестанет открывать сайт сразу в браузере."),
-                        );
-                    }
-                    DeleteKind::FileRule { .. } => {
-                        widgets::note(
-                            ui,
-                            text(
-                                self.lang,
-                                "Правило перестанет открывать файлы из этой папки сразу в браузере.",
-                            ),
-                        );
-                    }
+        let answer = dialogs_ext::confirm(
+            ctx,
+            "switcheroo-delete-confirm",
+            &heading,
+            DIALOG_CONTENT_W,
+            |ui| match kind {
+                DeleteKind::Browser { exe, custom, .. } => {
+                    widgets::mono(ui, exe, Some(p.text));
+                    ui.add_space(4.0);
+                    widgets::note(
+                        ui,
+                        text(
+                            self.lang,
+                            if *custom {
+                                "Запись будет удалена из списка. Найденные браузеры не затрагиваются."
+                            } else {
+                                "Браузер будет скрыт из списка до обновления списка."
+                            },
+                        ),
+                    );
                 }
-                ui.add_space(12.0);
-                let (primary, cancel) = dialog_buttons(
-                    ui,
-                    ctx,
-                    text(self.lang, "Удалить"),
-                    true,
-                    widgets::Kind::Danger,
-                );
-                if primary {
-                    confirmed = true;
-                    open = false;
+                DeleteKind::Rule { .. } => {
+                    widgets::note(
+                        ui,
+                        text(
+                            self.lang,
+                            "Правило перестанет открывать сайт сразу в браузере.",
+                        ),
+                    );
                 }
-                if cancel {
-                    open = false;
+                DeleteKind::FileRule { .. } => {
+                    widgets::note(
+                        ui,
+                        text(
+                            self.lang,
+                            "Правило перестанет открывать файлы из этой папки сразу в браузере.",
+                        ),
+                    );
                 }
-            });
-        if modal.should_close() {
-            open = false;
+            },
+            text(self.lang, "Удалить"),
+            true,
+        );
+        match answer {
+            Some(true) => confirmed = true,
+            Some(false) => open = false,
+            None => {}
         }
         if confirmed {
             match self.delete_confirm.take() {
@@ -4087,7 +3955,7 @@ impl SettingsApp {
     }
 
     /// Подтверждение импорта (опасное) и сброса настроек.
-    fn data_confirm_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+    fn data_confirm_dialog(&mut self, ctx: &egui::Context, _p: &Palette) {
         let Some(kind) = &self.data_confirm else {
             return;
         };
@@ -4114,22 +3982,12 @@ impl SettingsApp {
         let is_clear_journal = matches!(kind, DataConfirm::ClearJournal);
         let mut open = true;
         let mut confirmed = false;
-        let modal = Modal::new(egui::Id::new("switcheroo-data-confirm"))
-            .frame(modal_frame(ctx))
-            .backdrop_color(egui::Color32::from_black_alpha(if p.dark {
-                150
-            } else {
-                90
-            }))
-            .show(ctx, |ui| {
-                ui.set_width(DIALOG_CONTENT_W);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(
-                    RichText::new(&heading)
-                        .font(anvil_ui::semibold(17.0))
-                        .color(p.text),
-                );
-                ui.add_space(8.0);
+        let answer = dialogs_ext::confirm(
+            ctx,
+            "switcheroo-data-confirm",
+            &heading,
+            DIALOG_CONTENT_W,
+            |ui| {
                 if is_import {
                     widgets::note(
                         ui,
@@ -4158,19 +4016,14 @@ impl SettingsApp {
                         ),
                     );
                 }
-                ui.add_space(12.0);
-                let (primary, cancel) =
-                    dialog_buttons(ui, ctx, &primary_label, true, widgets::Kind::Danger);
-                if primary {
-                    confirmed = true;
-                    open = false;
-                }
-                if cancel {
-                    open = false;
-                }
-            });
-        if modal.should_close() {
-            open = false;
+            },
+            &primary_label,
+            true,
+        );
+        match answer {
+            Some(true) => confirmed = true,
+            Some(false) => open = false,
+            None => {}
         }
         if confirmed && matches!(self.data_confirm, Some(DataConfirm::ClearJournal)) {
             self.data_confirm = None;
@@ -4216,7 +4069,7 @@ impl SettingsApp {
         }
     }
 
-    fn about_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+    fn about_dialog(&mut self, ctx: &egui::Context, _p: &Palette) {
         if !self.about_open {
             return;
         }
@@ -4234,103 +4087,33 @@ impl SettingsApp {
             }));
         }
         let program_icon = self.program_icon.as_ref().and_then(|o| o.as_ref());
-        let mut check_clicked = false;
-        let mut open = true;
-        let viewport_h = ctx.content_rect().height();
-        let modal = Modal::new(egui::Id::new("switcheroo-about"))
-            .frame(modal_frame(ctx))
-            .backdrop_color(egui::Color32::from_black_alpha(if p.dark {
-                150
-            } else {
-                90
-            }))
-            .show(ctx, |ui| {
-                ui.set_width(DIALOG_CONTENT_W);
-                // Содержимое прокручивается только на минимальной высоте окна:
-                // на обычной прокрутка сжимается под содержимое (`auto_shrink`),
-                // на 300 диалог укладывается в окно вместо обрезки краёв.
-                let about_h = dialog_scroll_h(viewport_h, 1000.0, 28.0);
-                egui::ScrollArea::vertical()
-                    .max_height(about_h)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(8.0);
-                            match program_icon {
-                                Some(handle) => {
-                                    ui.add(
-                                        egui::Image::new(handle)
-                                            .fit_to_exact_size(Vec2::splat(56.0)),
-                                    );
-                                }
-                                None => {
-                                    anvil_ui::chrome::app_mark(ui, Icon::Window, 56.0);
-                                }
-                            }
-                            ui.add_space(10.0);
-                            ui.label(
-                                RichText::new("Switcheroo")
-                                    .font(anvil_ui::semibold(20.0))
-                                    .color(p.text),
-                            );
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} {}",
-                                    anvil_ui::lang::tr(ctx, "Версия"),
-                                    env!("CARGO_PKG_VERSION")
-                                ))
-                                .size(13.0)
-                                .color(p.weak),
-                            );
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(text(
-                                    self.lang,
-                                    "Выбор браузера для Windows: какой браузер откроет ссылку",
-                                ))
-                                .color(p.text),
-                            );
-                            ui.add_space(12.0);
-                            // Проверка обновлений тем же путём, что авто-проверка при
-                            // открытии настроек; в снимковом запуске сеть не трогаем.
-                            ui.add_enabled_ui(self.shots.is_none(), |ui| {
-                                if widgets::button(
-                                    ui,
-                                    widgets::Kind::Secondary,
-                                    Some(Icon::Refresh),
-                                    anvil_ui::lang::tr(ctx, "Проверить обновления"),
-                                )
-                                .clicked()
-                                {
-                                    check_clicked = true;
-                                }
-                            });
-                            // Строка статуса проверки зарезервирована всегда (как
-                            // строки ошибок полей): её появление не двигает подпись
-                            // «Часть семьи Anvil» под ней.
-                            ui.add_space(4.0);
-                            match anvil_update::ui::about_status(ctx, &self.updater) {
-                                Some(status) => {
-                                    widgets::note(ui, &status);
-                                }
-                                None => {
-                                    let _ = ui
-                                        .allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
-                                }
-                            }
-                            ui.add_space(10.0);
-                            ui.label(
-                                RichText::new(anvil_ui::lang::tr(ctx, "Часть семьи Anvil"))
-                                    .size(12.0)
-                                    .color(p.faint),
-                            );
-                        });
-                    });
-                let _ = &mut open;
-            });
-        if modal.should_close() {
+        let status = anvil_update::ui::about_status(ctx, &self.updater);
+        let tagline = text(
+            self.lang,
+            "Выбор браузера для Windows: какой браузер откроет ссылку",
+        )
+        .to_string();
+        // Проверка обновлений тем же путём, что авто-проверка при
+        // открытии настроек; в снимковом запуске сеть не трогаем.
+        let outcome = dialogs_ext::about(
+            ctx,
+            dialogs_ext::AboutSpec {
+                id: "switcheroo-about",
+                content_width: DIALOG_CONTENT_W,
+                name: "Switcheroo",
+                version: env!("CARGO_PKG_VERSION"),
+                tagline: &tagline,
+                texture: program_icon,
+                fallback_icon: Icon::Window,
+                repository: "",
+                status: status.as_deref(),
+                check_enabled: self.shots.is_none(),
+            },
+        );
+        if outcome.closed {
             self.about_open = false;
         }
+        let check_clicked = outcome.check_clicked;
         if check_clicked && self.shots.is_none() {
             self.check_started = Some(std::time::Instant::now());
             self.check_logged = false;
