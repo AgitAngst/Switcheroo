@@ -184,6 +184,19 @@ const STRINGS: &[(&str, &str)] = &[
         "Приватный запуск недоступен: нет известного флага приватного запуска для этого браузера; ссылка не открыта. Откройте ссылку обычным выбором строки.",
         "Private launch unavailable: there is no known private-launch flag for this browser; the link was not opened. Open the link with a normal row choice.",
     ),
+    (
+        "Очищены параметры: {}",
+        "Removed parameters: {}",
+    ),
+    (
+        "Показана исходная ссылка",
+        "Showing the original link",
+    ),
+    ("Оригинал", "Original"),
+    ("Очищенная", "Cleaned"),
+    ("Показать исходную ссылку", "Show the original link"),
+    ("Показать очищенную ссылку", "Show the cleaned link"),
+    ("Исходная ссылка: {}", "Original link: {}"),
 ];
 
 /// Id поля поиска picker — по нему Ctrl+F/Ctrl+K передают фокус полю.
@@ -234,6 +247,16 @@ pub(crate) fn remember_visible(url: &str, rows: usize) -> bool {
         >= 2
 }
 
+/// Текст строки индикатора очистки: в очищенном виде — что удалено, в
+/// исходном — что показана исходная ссылка.
+fn cleaned_indicator_text(lang: Lang, removed: &[String], use_original: bool) -> String {
+    if use_original {
+        text(lang, "Показана исходная ссылка").to_string()
+    } else {
+        text(lang, "Очищены параметры: {}").replacen("{}", &removed.join(", "), 1)
+    }
+}
+
 /// Тексты пустого состояния без доступных браузеров по причине: нет
 /// установленных — прежний совет; все скрыты/удалены — про настройки.
 /// Поиск без результатов сюда не попадает (там «Ничего не найдено»).
@@ -280,6 +303,10 @@ const PREVIEW_ZONE_H: f32 = 20.0;
 /// две строки по 16 (длинное предупреждение переносится в карточке; окно
 /// следует за высотой точно так же, как за превью).
 const WARNING_ZONE_H: f32 = 34.0;
+/// Строка индикатора очистки трекинг-параметров под шапкой: зазор 4 +
+/// строка 20 (подпись и текстовое действие переключения на оригинал);
+/// видна, только когда очистка действительно что-то удалила.
+const CLEANED_ZONE_H: f32 = 24.0;
 /// Выдуманный текст отказа сохранения для снимков `--save-error` и сцены
 /// `save-error` (только демо-окно; реальный файл снимками не трогается).
 pub(crate) const SHOT_SAVE_ERROR: &str = "The system cannot find the path specified. (os error 3)";
@@ -733,6 +760,9 @@ pub(crate) enum Scene {
     /// Отмеченное запоминание, но существующее точное правило реально
     /// побеждает новое: предупреждение в карточке запоминания.
     RememberWarning,
+    /// Очистка трекинг-параметров применилась: строка индикатора под шапкой
+    /// с удалёнными именами и доступом к исходной ссылке (только снимок).
+    Cleaned,
 }
 
 impl Scene {
@@ -750,6 +780,7 @@ impl Scene {
             "help-min" => Scene::HelpMin,
             "save-error" => Scene::SaveError,
             "remember-warning" => Scene::RememberWarning,
+            "cleaned" => Scene::Cleaned,
             _ => Scene::List,
         }
     }
@@ -769,6 +800,7 @@ impl Scene {
             Scene::HelpMin => "help-min",
             Scene::SaveError => "save-error",
             Scene::RememberWarning => "remember-warning",
+            Scene::Cleaned => "cleaned",
         }
     }
 }
@@ -974,6 +1006,8 @@ impl Shots {
                 width,
                 choices_height(&demo_choices(), true, true, false, density) + WARNING_ZONE_H,
             ],
+            // Как список, плюс строка индикатора очистки под шапкой.
+            Scene::Cleaned => [width, shots_list_h + CLEANED_ZONE_H],
             // Снимок программной вкладки — высотой окна в максимуме: иначе
             // секция «Данные» уезжает под сгиб прокрутки и в снимок не попадает.
             Scene::Settings => [
@@ -1035,7 +1069,17 @@ fn parse_shot_scale(value: Option<&str>) -> f32 {
 }
 
 struct PickerApp {
+    /// Адрес запуска по умолчанию: очищенный, если настройка очистки включена
+    /// и модуль что-то удалил; иначе исходный. Оригинал — `original_url`.
     url: String,
+    /// Исходный адрес до очистки; `Some`, только когда очистка что-то удалила
+    /// (индикатор под шапкой и переключение на него — по этому признаку).
+    original_url: Option<String>,
+    /// Имена удалённых трекинг-параметров в порядке следования в адресе.
+    removed_params: Vec<String>,
+    /// Пользователь переключился на исходную ссылку: запускается и копируется
+    /// она, шапка показывает её путь; строка индикатора остаётся на месте.
+    use_original: bool,
     browsers: Vec<Browser>,
     choices: Vec<crate::profiles::Choice>,
     discovered: std::collections::HashMap<String, crate::profiles::Discovered>,
@@ -1186,7 +1230,7 @@ impl PickerApp {
     #[allow(clippy::too_many_arguments)]
     fn new(
         cc: &eframe::CreationContext<'_>,
-        url: String,
+        cleaned: crate::url_clean::CleanedUrl,
         browsers: Vec<Browser>,
         config: crate::config::Settings,
         selected: usize,
@@ -1199,6 +1243,11 @@ impl PickerApp {
         let lang = config.language.to_kit();
         crate::accent::install_with_appearance(&cc.egui_ctx, config.theme, config.font_scale_pct());
         anvil_ui::lang::set_language(&cc.egui_ctx, lang);
+        // Очистка уже применена вызывающим до маршрутизации (main или IPC-приём
+        // ниже); здесь только раскладываем итог: адрес запуска, оригинал и имена.
+        let url = cleaned.url.clone();
+        let original_url = cleaned.changed().then(|| cleaned.original.clone());
+        let removed_params = cleaned.removed.clone();
         let remember_visible_flag = remember_visible(&url, browsers.len());
         // MRU по хосту ссылки: предвыбор правила («Показать выбор») сильнее и
         // порядок не трогает; без него недавний выбор разворачивает свою
@@ -1259,6 +1308,9 @@ impl PickerApp {
         );
         PickerApp {
             url,
+            original_url,
+            removed_params,
+            use_original: false,
             browsers,
             choices,
             discovered,
@@ -1324,6 +1376,22 @@ impl PickerApp {
         self.clamp_selected_to_filter();
     }
 
+    /// Адрес запуска сейчас: исходный, если пользователь переключился на него
+    /// в строке индикатора, иначе очищенный (или исходный, когда удалять было
+    /// нечего). Шапка, запуск, контейнерная форма и Ctrl+C идут по нему.
+    fn effective_url(&self) -> &str {
+        if self.use_original {
+            self.original_url.as_deref().unwrap_or(&self.url)
+        } else {
+            &self.url
+        }
+    }
+
+    /// Строка индикатора очистки видна, только когда очистка что-то удалила.
+    fn cleaned_indicator_visible(&self) -> bool {
+        self.original_url.is_some()
+    }
+
     /// Строка поиска показывается, только когда есть браузеры и поиск активен
     /// (Ctrl+F/Ctrl+K, фокус) или текст ещё не очищен.
     fn search_visible(&self) -> bool {
@@ -1370,6 +1438,9 @@ impl PickerApp {
         }
         if self.remember_warning_text().is_some() {
             h += WARNING_ZONE_H;
+        }
+        if self.cleaned_indicator_visible() {
+            h += CLEANED_ZONE_H;
         }
         if let Some(message) = &self.save_error {
             h += save_error_block_height(message);
@@ -1527,6 +1598,20 @@ impl PickerApp {
             }
             crate::favicon::seed_shot_texture(&cc.egui_ctx, demo_url, rgba);
         }
+        // Сцена `cleaned`: выдуманный очищенный адрес с оригиналом и именами —
+        // строка индикатора под шапкой как в живом окне после очистки.
+        let (shot_url, shot_original, shot_removed) = if shots.scene() == Scene::Cleaned {
+            (
+                "https://example.com/some/long/path?id=42#section".to_string(),
+                Some(
+                    "https://example.com/some/long/path?utm_source=demo&fbclid=demo123&id=42#section"
+                        .to_string(),
+                ),
+                vec!["utm_source".to_string(), "fbclid".to_string()],
+            )
+        } else {
+            (demo_url.to_string(), None, Vec::new())
+        };
         PickerApp {
             config,
             remember: shots.remember,
@@ -1535,7 +1620,10 @@ impl PickerApp {
             expanded_profiles: demo_expanded_profiles(),
             icons: crate::exe_icons::IconCache::default(),
             avatars,
-            url: demo_url.to_string(),
+            url: shot_url,
+            original_url: shot_original,
+            removed_params: shot_removed,
+            use_original: false,
             browsers: demo_list,
             choices,
             discovered,
@@ -1680,13 +1768,16 @@ impl PickerApp {
             is_custom,
             privacy,
         );
+        // Запускается эффективный адрес: очищенный, если пользователь не
+        // переключился на исходный в строке индикатора.
+        let effective_url = self.effective_url().to_owned();
         let transformed = resolved
             .container_name
             .as_ref()
-            .map(|name| crate::profiles::container_url(&self.url, name));
+            .map(|name| crate::profiles::container_url(&effective_url, name));
         match crate::browsers::launch_choice(
             &browser,
-            &self.url,
+            &effective_url,
             &resolved.args,
             transformed.as_deref(),
             &current_env(),
@@ -1702,7 +1793,7 @@ impl PickerApp {
                 // не настройка). Снимки сюда не доходят, но флаг страхует:
                 // демо-окно реальный файл не трогает.
                 if self.shots.is_none() {
-                    self.mru.mark(&self.url, &norm, &choice);
+                    self.mru.mark(&effective_url, &norm, &choice);
                     if let Err(err) = self.mru.save() {
                         eprintln!("switcheroo: could not save recent choice: {err}");
                     }
@@ -1787,7 +1878,7 @@ impl PickerApp {
         };
         if shots.frame == 0 {
             match item.scene {
-                Scene::List | Scene::Help | Scene::HelpSmall | Scene::HelpMin => {
+                Scene::List | Scene::Cleaned | Scene::Help | Scene::HelpSmall | Scene::HelpMin => {
                     self.browsers = demo_browsers();
                     self.error = None;
                     self.error_retry_privacy = false;
@@ -1848,7 +1939,11 @@ impl PickerApp {
             self.discovered = demo_discovered();
             self.config = demo_picker_config();
             self.config.picker_density = shots.density;
+            if item.scene == Scene::Cleaned {
+                self.config.clean_tracking = true;
+            }
             self.remember = shots.remember;
+            self.use_original = false;
             self.launched = false;
             self.save_error = None;
             self.warning_on = false;
@@ -2109,8 +2204,9 @@ impl PickerApp {
             return;
         }
         if copy {
-            // Молча, без визуального подтверждения (как mortenn CopyUrl).
-            ctx.copy_text(self.url.clone());
+            // Молча, без визуального подтверждения (как mortenn CopyUrl):
+            // копируется адрес, который откроется, — очищенный или исходный.
+            ctx.copy_text(self.effective_url().to_owned());
             return;
         }
         if self.choices.is_empty() {
@@ -2937,6 +3033,14 @@ impl PickerApp {
     /// в run_url — совпало и доступно → прямой запуск и закрытие (`true`),
     /// иначе новый URL с предвыбором браузера правила и пересчётом высоты.
     fn apply_incoming_url(&mut self, ctx: &egui::Context, url: String) -> bool {
+        // Та же очистка до маршрутизации, что у обычного входа: адрес по IPC
+        // чистится здесь (открытый picker маршрутизирует сам), точка стыковки
+        // с #4 — распаковка обёртки перед этой очисткой.
+        let cleaned = crate::url_clean::clean_if_enabled(&url, self.config.clean_tracking);
+        self.original_url = cleaned.changed().then(|| cleaned.original.clone());
+        self.removed_params = cleaned.removed.clone();
+        self.use_original = false;
+        let url = cleaned.url.clone();
         self.url = url.clone();
         self.remember = false;
         self.remember_visible_flag = remember_visible(&url, self.browsers.len());
@@ -3067,6 +3171,7 @@ impl eframe::App for PickerApp {
         let mut action: Option<UiAction> = None;
         let mut search_dirty = false;
         let mut remember_changed = false;
+        let mut cleaned_toggled = false;
         let mut empty_height_dirty = false;
         let mut warning_now = false;
         egui::Frame::new()
@@ -3081,13 +3186,105 @@ impl eframe::App for PickerApp {
                 // Титул: хост полужирным, путь моноширинным следом; полную ссылку
                 // в подсказку вешаем hover-прямоугольником поверх строки заголовка.
                 let line_top = ui.cursor().top();
-                crate::switcheroo_ui::header(ui, &p, &self.url);
+                let shown_url = self.effective_url().to_owned();
+                crate::switcheroo_ui::header(ui, &p, &shown_url);
                 let line = Rect::from_min_max(
                     egui::pos2(ui.cursor().min.x, line_top),
                     egui::pos2(ui.cursor().max.x, ui.cursor().min.y),
                 );
+                // В очищенном виде подсказка шапки дополнена исходной ссылкой —
+                // доступ к оригиналу без переключения запускаемого адреса.
+                let header_tip = if self.use_original || self.original_url.is_none() {
+                    shown_url.clone()
+                } else {
+                    format!(
+                        "{}\n{}",
+                        shown_url,
+                        text(lang, "Исходная ссылка: {}")
+                            .replacen("{}", self.original_url.as_deref().unwrap_or_default(), 1)
+                    )
+                };
                 ui.interact(line, ui.id().with("picker-url"), Sense::hover())
-                    .on_hover_text(self.url.clone());
+                    .on_hover_text(header_tip);
+                // Индикатор очистки: что удалено и действие переключения на
+                // исходную ссылку (и обратно). Высота зоны — CLEANED_ZONE_H;
+                // строка видна в обоих режимах, окно от переключения не прыгает.
+                if let Some(original) = self.original_url.clone() {
+                    ui.add_space(4.0);
+                    let (action_label, action_accessible) = if self.use_original {
+                        (
+                            text(lang, "Очищенная").to_string(),
+                            text(lang, "Показать очищенную ссылку").to_string(),
+                        )
+                    } else {
+                        (
+                            text(lang, "Оригинал").to_string(),
+                            text(lang, "Показать исходную ссылку").to_string(),
+                        )
+                    };
+                    let other_url = if self.use_original {
+                        self.url.clone()
+                    } else {
+                        original.clone()
+                    };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let action_font = anvil_ui::semibold(12.5);
+                        let action_galley = ui.painter().layout_no_wrap(
+                            action_label.clone(),
+                            action_font.clone(),
+                            p.accent_text,
+                        );
+                        let action_w = action_galley.size().x.max(20.0);
+                        let text_w = (ui.available_width() - action_w - 10.0).max(40.0);
+                        let label_text = cleaned_indicator_text(
+                            lang,
+                            &self.removed_params,
+                            self.use_original,
+                        );
+                        let fitted = crate::settings::fit_to_width(
+                            ui,
+                            &label_text,
+                            FontId::proportional(12.5),
+                            text_w,
+                        );
+                        let label_resp = ui.label(
+                            RichText::new(fitted)
+                                .font(FontId::proportional(12.5))
+                                .color(p.weak),
+                        );
+                        label_resp.on_hover_text(other_url.clone());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (rect, response) = ui.allocate_exact_size(
+                                Vec2::new(action_w, 20.0),
+                                Sense::click(),
+                            );
+                            ui.painter().galley(
+                                egui::pos2(
+                                    rect.left(),
+                                    rect.center().y - action_galley.size().y / 2.0,
+                                ),
+                                action_galley,
+                                p.accent_text,
+                            );
+                            let response = response
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(other_url.clone());
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    true,
+                                    action_accessible.clone(),
+                                )
+                            });
+                            if response.clicked()
+                                || crate::switcheroo_ui::keyboard_activated(ui, &response)
+                            {
+                                cleaned_toggled = true;
+                            }
+                        });
+                    });
+                }
                 ui.add_space(4.0);
                 // Слот под титулом: подпись или активное поле поиска (не поверх неё).
                 if self.search_visible() {
@@ -3806,6 +4003,11 @@ impl eframe::App for PickerApp {
             });
 
         self.pending_scroll = false;
+        if cleaned_toggled {
+            // Переключение очищенный/исходный адрес: высота окна та же (строка
+            // индикатора видна в обоих режимах), только запускаемый адрес.
+            self.use_original = !self.use_original;
+        }
         if remember_changed && self.shots.is_none() {
             // Галочка меняет высоту (предпросмотр правила): окно следует за ней.
             let search_visible = self.search_visible();
@@ -3870,7 +4072,13 @@ impl eframe::App for PickerApp {
                 if self.shots.is_none()
                     && let Ok(mut slot) = self.outcome.lock()
                 {
-                    *slot = Some(self.url.clone());
+                    // Повторный маршрут после настроек чистит заново — исходный
+                    // адрес целиком, иначе оригинал потерялся бы в переходе.
+                    *slot = Some(
+                        self.original_url
+                            .clone()
+                            .unwrap_or_else(|| self.url.clone()),
+                    );
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -3907,20 +4115,20 @@ impl eframe::App for PickerApp {
 /// браузеров, ссылку для повторного выбора после настроек (`Some(url)`) —
 /// main ведёт её после окна настроек тому же маршруту в этом же процессе.
 pub fn run_picker(
-    url: String,
+    cleaned: crate::url_clean::CleanedUrl,
     browsers: Vec<Browser>,
     config: crate::config::Settings,
     selected: usize,
     empty_reason: Option<PickerEmptyReason>,
 ) -> (ExitCode, Option<String>) {
-    run_picker_with_preselect(url, browsers, config, selected, None, empty_reason)
+    run_picker_with_preselect(cleaned, browsers, config, selected, None, empty_reason)
 }
 
 /// То же с предвыбором точного выбора правила («Показать выбор»): профиль/
 /// контейнер разворачивается на показ, недоступный выбор откатывается к
 /// строке браузера (`selected` — индекс браузера в `browsers`).
 pub fn run_picker_with_preselect(
-    url: String,
+    cleaned: crate::url_clean::CleanedUrl,
     browsers: Vec<Browser>,
     config: crate::config::Settings,
     selected: usize,
@@ -3928,7 +4136,7 @@ pub fn run_picker_with_preselect(
     empty_reason: Option<PickerEmptyReason>,
 ) -> (ExitCode, Option<String>) {
     crate::ipc::start_server_once();
-    let remember_row = remember_visible(&url, browsers.len());
+    let remember_row = remember_visible(&cleaned.url, browsers.len());
     let custom_norms: std::collections::HashSet<String> = config
         .custom
         .iter()
@@ -3952,7 +4160,7 @@ pub fn run_picker_with_preselect(
     let mru_state = crate::mru::MruState::load();
     let mru_entry = if preselect.is_none() {
         mru_state
-            .entry_for_host(&crate::rules::host_of(&url))
+            .entry_for_host(&crate::rules::host_of(&cleaned.url))
             .cloned()
     } else {
         None
@@ -3979,13 +4187,16 @@ pub fn run_picker_with_preselect(
         None => (built_choices, None),
     };
     let width = picker_width(config.picker_density);
-    let initial_height = choices_height(
+    let mut initial_height = choices_height(
         &initial_choices,
         remember_row,
         false,
         false,
         density_of(config.picker_density),
     );
+    if cleaned.changed() {
+        initial_height += CLEANED_ZONE_H;
+    }
     let zoom = crate::accent::zoom_factor(config.font_scale_pct());
     // Положение окна выбора из настроек (решение владельца 12.12.2026):
     // у курсора — прежнее поведение (11.12.2026), по центру экрана — центр
@@ -4040,7 +4251,7 @@ pub fn run_picker_with_preselect(
         Box::new(move |cc| {
             Ok(Box::new(PickerApp::new(
                 cc,
-                url,
+                cleaned,
                 browsers,
                 config,
                 selected,
@@ -4265,6 +4476,9 @@ mod tests {
         );
         PickerApp {
             url: "https://example.com/".to_string(),
+            original_url: None,
+            removed_params: Vec::new(),
+            use_original: false,
             running: vec![false; browsers.len()],
             browsers,
             choices,
@@ -4395,6 +4609,77 @@ mod tests {
         assert!(!app.help_open, "новый адрес закрывает помощь");
         assert!(!app.search_active, "новый адрес сбрасывает поиск");
         assert_eq!(app.url, "https://other.example/path");
+    }
+
+    #[test]
+    fn incoming_url_is_cleaned_before_routing_when_enabled() {
+        // Вход по IPC в открытый picker чистится тем же модулем, что обычный:
+        // адрес запуска очищен, оригинал и имена удалённых сохранены, режим —
+        // очищенный; при выключенной настройке адрес проходит как есть.
+        let ctx = egui::Context::default();
+        let mut app = test_picker_app();
+        app.config.clean_tracking = true;
+        let launched = app.apply_incoming_url(
+            &ctx,
+            "https://other.example/p?utm_source=x&id=1&fbclid=y".to_string(),
+        );
+        assert!(!launched);
+        assert_eq!(app.url, "https://other.example/p?id=1");
+        assert_eq!(
+            app.original_url.as_deref(),
+            Some("https://other.example/p?utm_source=x&id=1&fbclid=y")
+        );
+        assert_eq!(app.removed_params, ["utm_source", "fbclid"]);
+        assert!(!app.use_original);
+        assert!(app.cleaned_indicator_visible());
+
+        let mut off = test_picker_app();
+        let _ = off.apply_incoming_url(
+            &ctx,
+            "https://other.example/p?utm_source=x&id=1".to_string(),
+        );
+        assert_eq!(off.url, "https://other.example/p?utm_source=x&id=1");
+        assert!(off.original_url.is_none());
+        assert!(!off.cleaned_indicator_visible());
+    }
+
+    #[test]
+    fn effective_url_toggles_between_cleaned_and_original() {
+        let mut app = test_picker_app();
+        app.url = "https://example.com/p?id=1".to_string();
+        app.original_url =
+            Some("https://example.com/p?utm_source=x&id=1".to_string());
+        app.removed_params = vec!["utm_source".to_string()];
+        assert_eq!(app.effective_url(), "https://example.com/p?id=1");
+        app.use_original = true;
+        assert_eq!(
+            app.effective_url(),
+            "https://example.com/p?utm_source=x&id=1"
+        );
+        // Без оригинала переключение эффективного адреса не меняет.
+        app.original_url = None;
+        assert_eq!(app.effective_url(), "https://example.com/p?id=1");
+    }
+
+    #[test]
+    fn cleaned_indicator_text_in_both_languages_and_modes() {
+        let removed = vec!["utm_source".to_string(), "fbclid".to_string()];
+        assert_eq!(
+            cleaned_indicator_text(Lang::Ru, &removed, false),
+            "Очищены параметры: utm_source, fbclid"
+        );
+        assert_eq!(
+            cleaned_indicator_text(Lang::En, &removed, false),
+            "Removed parameters: utm_source, fbclid"
+        );
+        assert_eq!(
+            cleaned_indicator_text(Lang::Ru, &removed, true),
+            "Показана исходная ссылка"
+        );
+        assert_eq!(
+            cleaned_indicator_text(Lang::En, &removed, true),
+            "Showing the original link"
+        );
     }
 
     #[test]

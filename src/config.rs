@@ -196,6 +196,11 @@ pub struct Settings {
     /// Версия, которую пользователь пропустил («Пропустить» в баннере кита).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_version: Option<String>,
+    /// Очищать адреса от трекинг-параметров (`utm_*`, `fbclid`/`gclid` и др.) до
+    /// маршрутизации; по умолчанию выключено, старый файл без поля — выключено.
+    /// Подписанные ссылки очистка не трогает (см. `url_clean.rs`).
+    #[serde(default)]
+    pub clean_tracking: bool,
 }
 
 /// По умолчанию проверки обновлений включены — значение `CommonSettings::default()` кита.
@@ -226,6 +231,7 @@ impl Default for Settings {
             check_updates: default_check_updates(),
             prerelease: false,
             skip_version: None,
+            clean_tracking: false,
         }
     }
 }
@@ -797,6 +803,22 @@ mod tests {
         let loaded = Settings::load_from(&path);
         assert_eq!(loaded, settings);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clean_tracking_defaults_off_and_roundtrips() {
+        // Старый файл без поля — очистка выключена, как при свежем старте.
+        let old: Settings = serde_json::from_str(r#"{"theme":"dark","language":"en"}"#).unwrap();
+        assert!(!old.clean_tracking);
+        assert!(!Settings::default().clean_tracking);
+        // Включённое значение сохраняется и читается обратно.
+        let mut on = Settings::default();
+        on.clean_tracking = true;
+        let text = serde_json::to_string(&on).unwrap();
+        assert!(text.contains("\"clean_tracking\":true"));
+        let loaded: Settings = serde_json::from_str(&text).unwrap();
+        assert!(loaded.clean_tracking);
+        assert_eq!(loaded, on);
     }
 
     #[test]

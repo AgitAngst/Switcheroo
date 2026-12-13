@@ -35,6 +35,7 @@ mod settings;
 mod single_instance;
 mod switcheroo_ui;
 mod updates;
+mod url_clean;
 
 use std::env;
 use std::process::ExitCode;
@@ -198,6 +199,12 @@ fn run_url(url: String) -> ExitCode {
 /// `OpenSettings` — цикл в `run_url` откроет настройки и повторит проход.
 fn route_once(url: String) -> RouteStep {
     let config = config::Settings::load();
+    // Опциональная очистка трекинг-параметров ДО маршрутизации (по умолчанию
+    // выключена; подписанные ссылки модуль не трогает). Точка стыковки с #4:
+    // распаковка обёрток выполняется здесь же, перед этой очисткой, —
+    // чистится уже итоговый адрес после распаковки.
+    let cleaned = url_clean::clean_if_enabled(&url, config.clean_tracking);
+    let url = cleaned.url.clone();
     let found = registry::discover();
     // Причина возможного пустого picker — до отсева скрытых/удалённых.
     let empty_reason = config::picker_empty_reason(&found, &config);
@@ -230,7 +237,7 @@ fn route_once(url: String) -> RouteStep {
                         profiles::rule_target_choice(idx, hit.rule, &disc, prefs.as_ref())
                     });
                     let (code, retry) = picker::run_picker_with_preselect(
-                        url,
+                        cleaned,
                         picked,
                         config,
                         picked_idx.unwrap_or(0),
@@ -284,12 +291,13 @@ fn route_once(url: String) -> RouteStep {
                     .iter()
                     .position(|b| browsers::normalize_exe(&b.exe) == target_norm)
                     .unwrap_or(0);
-                let (code, retry) = picker::run_picker(url, picked, config, selected, empty_reason);
+                let (code, retry) =
+                    picker::run_picker(cleaned, picked, config, selected, empty_reason);
                 return picker_step(code, retry);
             }
         }
     }
-    let (code, retry) = picker::run_picker(url, picked, config, 0, empty_reason);
+    let (code, retry) = picker::run_picker(cleaned, picked, config, 0, empty_reason);
     picker_step(code, retry)
 }
 
