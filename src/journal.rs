@@ -639,6 +639,29 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_file_addresses_leak_no_local_path() {
+        // Пересечение с локальными файлами (#15×#14): путь файла в журнал
+        // не попадает ни в какой форме — ни `file://`-адрес с диском и
+        // папками, ни голый абсолютный Windows-путь. Относительный путь
+        // сюда не доходит по построению: вызывающий маршрута файла пишет
+        // пустые адреса (см. ветку файла в `main::route_once`).
+        for url in [
+            "file:///C:/Users/SecretName/docs/page.html",
+            "file://localhost/C:/Users/SecretName/page.html",
+            r"C:\Users\SecretName\docs\page.html",
+        ] {
+            let clean = sanitize_url(url);
+            assert!(
+                !clean.contains("SecretName") && !clean.contains("docs") && !clean.contains('\\'),
+                "{url:?} -> {clean:?}"
+            );
+        }
+        // Протокольный этап (#13×#14): только схема приложения без остатка.
+        assert_eq!(sanitize_url("spotify:track:4uLU6hMCjMI75M1A2tKUQC"), "spotify");
+        assert_eq!(sanitize_url("zoomus://join.example.net/j/123?pwd=x"), "zoomus://join.example.net");
+    }
+
+    #[test]
     fn entry_never_contains_url_params_or_launch_flags() {
         // Приватность построением: запись не имеет полей под аргументы
         // запуска, а адреса санитизируются при build — ни секретов запроса,
