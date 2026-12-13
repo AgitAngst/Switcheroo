@@ -40,14 +40,18 @@
 use crate::browsers::normalize_exe;
 use std::path::{Path, PathBuf};
 
-/// Аргумент ярлыка: ровно он, ничего больше.
+/// Аргумент ярлыка: ровно он, ничего больше. Читает/пишет только
+/// Windows-путь ярлыка (и тесты) — вне Windows не используется.
+#[allow(dead_code)]
 pub const CLIPBOARD_ARG: &str = "--clipboard";
 /// Имя собственной папки в меню «Пуск» (программы пользователя).
 pub const SHORTCUT_DIR_NAME: &str = "Switcheroo";
 /// Имя файла собственного ярлыка внутри своей папки.
 pub const SHORTCUT_FILE_NAME: &str = "Switcheroo.lnk";
 /// Описание ярлыка (видит поиск меню «Пуск»); фиксированный текст —
-/// язык интерфейса ярлык не переписывает.
+/// язык интерфейса ярлык не переписывает. Используется только записью
+/// ярлыка под Windows — на прочих платформах константа не нужна.
+#[allow(dead_code)]
 pub const SHORTCUT_DESCRIPTION: &str = "Switcheroo: open the clipboard link in a browser";
 
 /// Биты модификаторов слова горячей клавиши ярлыка (HOTKEYF_* из
@@ -95,12 +99,16 @@ impl Hotkey {
     }
 
     /// Слово для `IShellLinkW::SetHotkey`: модификаторы старшим байтом.
+    /// Только Windows-запись ярлыка (и тесты).
+    #[allow(dead_code)]
     pub fn to_word(self) -> u16 {
         ((self.modifiers as u16) << 8) | self.vk as u16
     }
 
     /// Слово ярлыка обратно в сочетание; ноль и недопустимые значения —
     /// `None` (горячей клавиши нет или мы её не поддерживаем).
+    /// Только Windows-чтение ярлыка (и тесты).
+    #[allow(dead_code)]
     pub fn from_word(word: u16) -> Option<Hotkey> {
         if word == 0 {
             return None;
@@ -174,6 +182,8 @@ fn key_name(vk: u8) -> String {
 }
 
 /// Прочитанный ярлык как есть: цель, аргументы и слово горячей клавиши.
+/// Только Windows-чтение ярлыка (и тесты).
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InspectedLink {
     pub target: String,
@@ -182,6 +192,8 @@ pub struct InspectedLink {
 }
 
 /// Состояние собственного пути ярлыка относительно текущего exe.
+/// Вариант `Foreign` рождается только Windows-классификацией (и тестами).
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShortcutStatus {
     /// Файла нет.
@@ -195,6 +207,7 @@ pub enum ShortcutStatus {
     Unreadable(String),
 }
 
+#[allow(dead_code)] // только `is_own_link` (Windows-классификация и тесты)
 fn file_name_of(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
@@ -203,6 +216,8 @@ fn file_name_of(path: &str) -> &str {
 /// `--clipboard`, а цель — текущий exe целиком ИЛИ exe с тем же именем
 /// файла (переезд программы: такой ярлык пересоздаётся на новый путь
 /// кнопкой «Обновить», но чужой файл с другим именем не тронем никогда).
+/// Только Windows-классификация ярлыка (и тесты).
+#[allow(dead_code)]
 pub fn is_own_link(target: &str, arguments: &str, current_exe: &Path) -> bool {
     let args: Vec<&str> = arguments.split_whitespace().collect();
     if args != [CLIPBOARD_ARG] {
@@ -217,6 +232,8 @@ pub fn is_own_link(target: &str, arguments: &str, current_exe: &Path) -> bool {
 }
 
 /// Классифицировать прочитанный ярлык (`None` — файла нет).
+/// Только Windows-чтение ярлыка (и тесты).
+#[allow(dead_code)]
 pub fn classify(link: Option<&InspectedLink>, current_exe: &Path) -> ShortcutStatus {
     match link {
         None => ShortcutStatus::Missing,
@@ -319,18 +336,18 @@ pub fn create_or_update_at(
     #[cfg(windows)]
     {
         create_link_windows(path, exe, hotkey)?;
+        let status = status_at(path, exe);
+        match &status {
+            ShortcutStatus::Ours { hotkey: read_back } if *read_back == Some(hotkey) => Ok(status),
+            _ => Err(format!(
+                "the shortcut was written but reading it back did not confirm it: {status:?}"
+            )),
+        }
     }
     #[cfg(not(windows))]
     {
         let _ = (path, exe, hotkey);
-        return Err("shortcuts are only supported on Windows".to_string());
-    }
-    let status = status_at(path, exe);
-    match &status {
-        ShortcutStatus::Ours { hotkey: read_back } if *read_back == Some(hotkey) => Ok(status),
-        _ => Err(format!(
-            "the shortcut was written but reading it back did not confirm it: {status:?}"
-        )),
+        Err("shortcuts are only supported on Windows".to_string())
     }
 }
 

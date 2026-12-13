@@ -1610,8 +1610,9 @@ mod tests {
         assert_eq!(competitor.target, normalize_exe(r"C:\X\old.exe"));
         let mut order_only = settings.clone();
         order_only.ask_on_rule_tie = false;
-        assert!(remember_competitor(&order_only, "ru.youtube.com", r"C:\X\b.exe", profile)
-            .is_none());
+        assert!(
+            remember_competitor(&order_only, "ru.youtube.com", r"C:\X\b.exe", profile).is_none()
+        );
         // Точный хост с чужим профилем всё равно сильнее классом.
         let mut exact_profiled = rule("=ru.youtube.com", r"C:\X\a.exe", true);
         exact_profiled.profile = Some(crate::rules::ProfileRef {

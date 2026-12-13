@@ -948,8 +948,7 @@ mod tests {
             }
         ));
         // Совпадений нет вовсе: plain-окно прежнего порядка (режим Picker).
-        let resolution =
-            rules::resolution_for_url_source("https://other.example/", &single, None);
+        let resolution = rules::resolution_for_url_source("https://other.example/", &single, None);
         assert_eq!(
             crate::no_match::decide_resolution(
                 &resolution,
