@@ -657,8 +657,14 @@ mod tests {
             );
         }
         // Протокольный этап (#13×#14): только схема приложения без остатка.
-        assert_eq!(sanitize_url("spotify:track:4uLU6hMCjMI75M1A2tKUQC"), "spotify");
-        assert_eq!(sanitize_url("zoomus://join.example.net/j/123?pwd=x"), "zoomus://join.example.net");
+        assert_eq!(
+            sanitize_url("spotify:track:4uLU6hMCjMI75M1A2tKUQC"),
+            "spotify"
+        );
+        assert_eq!(
+            sanitize_url("zoomus://join.example.net/j/123?pwd=x"),
+            "zoomus://join.example.net"
+        );
     }
 
     #[test]
