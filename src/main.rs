@@ -1,7 +1,12 @@
 //! Switcheroo — выбор браузера для Windows.
 //!
 //! По ссылке первым позиционным аргументом показывает окно выбора браузера
-//! (или сразу открывает браузер по правилу из настроек). Без ссылки и по
+//! (или сразу открывает браузер по правилу из настроек). Локальный файл
+//! `.html`/`.htm` или адрес `file://` первым аргументом — отдельный вход
+//! только при включённой настройке «Локальные файлы» (по умолчанию
+//! выключена, см. `file_link`): выбор браузера, правило по папке с
+//! подпапками, показ пути; обработчиком файлов программа себя не
+//! регистрирует никогда. Без ссылки и по
 //! флагу `--settings` открывает окно настроек. Флаг `--clipboard` берёт
 //! одну валидную http/https ссылку из буфера обмена и показывает окно
 //! выбора без автозапуска по правилам (см. `clipboard`).
@@ -27,6 +32,7 @@ mod cursor_placement;
 mod doctor;
 mod exe_icons;
 mod favicon;
+mod file_link;
 mod hotkey_shortcut;
 mod ipc;
 mod link_unwrap;
@@ -368,7 +374,36 @@ fn open_picker_step(
 /// наш, IPC переход не блокирует и ссылку ошибочно никуда не запускает:
 /// выборов в пустом picker нет) и повторный проход со свежим списком
 /// браузеров. Цикл итеративный — стек от числа переходов не растёт.
-fn run_url(message: ipc::Incoming) -> ExitCode {
+fn run_url(mut message: ipc::Incoming) -> ExitCode {
+    // Локальный файл у отправителя: при выключенном распознавании файлов
+    // второй экземпляр занят не беспокоим — журнал и выход 1 без пересылки
+    // (получатель гейт повторяет по своим настройкам, см. picker). Относительный
+    // голый путь здесь разрешается от текущего каталога отправителя.
+    let gate_config = config::Settings::load();
+    let cwd = std::env::current_dir().ok();
+    match crate::file_link::gate(&message.url, gate_config.local_files, cwd.as_deref()) {
+        crate::file_link::FileGate::Disabled => {
+            eprintln!("switcheroo: local-file links are disabled in settings");
+            return ExitCode::from(1);
+        }
+        crate::file_link::FileGate::Rejected => {
+            eprintln!(
+                "switcheroo: local file is missing or not allowed: {}",
+                message.url
+            );
+            return ExitCode::from(1);
+        }
+        crate::file_link::FileGate::NotFile => {}
+        crate::file_link::FileGate::Ready(_) => {
+            // Кадр несёт только абсолютные формы: относительный путь
+            // отправителя здесь становится его `file://`-адресом до пересылки.
+            if let Some(absolute) =
+                crate::file_link::absolute_launch_url(&message.url, cwd.as_deref())
+            {
+                message.url = absolute;
+            }
+        }
+    }
     if let Err(code) = acquire_or_exit_for(Some(&message)) {
         return code;
     }
@@ -418,6 +453,25 @@ fn run_clipboard() -> ExitCode {
 fn route_once(message: ipc::Incoming) -> RouteStep {
     let url = message.url.clone();
     let config = config::Settings::load();
+    // Локальные файлы — отдельный вход со своим гейтом (`file_link`):
+    // форма файла при выключенной настройке либо несуществующий/негодный
+    // путь (сетевой путь, битый адрес) маршрутом не становится — журнал и
+    // выход 1, окно не открывается; обычный показ ниже такой вход не
+    // «подхватывает» случайно. Готовый файл идёт веткой папок правил ниже:
+    // доменные правила, запасная настройка «если нет совпадений», очистка
+    // и распаковка к нему не применяются.
+    let cwd = std::env::current_dir().ok();
+    match crate::file_link::gate(&url, config.local_files, cwd.as_deref()) {
+        crate::file_link::FileGate::Disabled => {
+            eprintln!("switcheroo: local-file links are disabled in settings");
+            return RouteStep::Done(ExitCode::from(1));
+        }
+        crate::file_link::FileGate::Rejected => {
+            eprintln!("switcheroo: local file is missing or not allowed: {url}");
+            return RouteStep::Done(ExitCode::from(1));
+        }
+        crate::file_link::FileGate::NotFile | crate::file_link::FileGate::Ready(_) => {}
+    }
     // Единая подготовка URL до маршрутизации: известная обёртка сначала
     // распутывается локально, затем трекинг-параметры чистятся уже из
     // настоящего (внутреннего) адреса; резолвер решает по очищенному
@@ -435,6 +489,47 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
     let empty_reason = config::picker_empty_reason(&found, &config);
     let full = config::effective_browsers(found.clone(), &config, true);
     let picked = config::effective_browsers(found, &config, false);
+    if let Some(file) = prepared.file.clone() {
+        // Ветка локального файла: совпавшее правило папки (самое глубокое,
+        // подпапки наследуют) без удержанного Shift запускает цель напрямую
+        // тем же `try_direct_launch`, что доменные правила; недоступная цель
+        // или ошибка запуска — окно выбора с предвыбором неудавшейся цели,
+        // Shift — окно с предвыбором цели правила. Без правила — окно выбора
+        // без предвыбора: запасная настройка к файлам не применяется, а
+        // запомненная папка пишется из окна выбора (см. picker).
+        let rule = crate::file_link::file_rule_match(&config.file_rules, &file.path).cloned();
+        if !prepared.force_picker
+            && let Some(rule) = &rule
+        {
+            let launch_url = prepared.launch_url().to_string();
+            match try_direct_launch(
+                &config,
+                &full,
+                &rule.target,
+                &rule.profile,
+                false,
+                &launch_url,
+            ) {
+                Ok(()) => return RouteStep::Done(ExitCode::SUCCESS),
+                Err((err, _)) => {
+                    eprintln!("switcheroo: folder rule launch failed: {err}");
+                }
+            }
+        }
+        let preselect = rule.map(|r| no_match::PreselectTarget {
+            target: r.target,
+            profile: r.profile,
+        });
+        return open_picker_step(
+            prepared,
+            picked,
+            full,
+            config,
+            preselect,
+            None,
+            empty_reason,
+        );
+    }
     let lower = url.to_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
         // Единый резолвер полного адреса и источника (CLI-вход; IPC-путь в

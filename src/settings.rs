@@ -426,6 +426,24 @@ const STRINGS: &[(&str, &str)] = &[
         "Ярлык указывает на текущий exe: пересборка по тому же пути подхватится сама, после переезда exe нажмите «Обновить ярлык»; удалённый exe ярлык не запустит.",
         "The shortcut points at the current exe: a rebuild in the same place is picked up automatically; after moving the exe, press “Update shortcut”; a deleted exe will not be launched by the shortcut.",
     ),
+    (
+        "Локальные файлы (.html/.htm и file://)",
+        "Local files (.html/.htm and file://)",
+    ),
+    (
+        "По умолчанию выключено. Когда включено, локальный .html/.htm файл или адрес file:// открывает окно выбора, а правило папки действует и на подпапки. Программа не регистрирует себя обработчиком файлов; сетевые (UNC) пути и несуществующие файлы не принимаются.",
+        "Off by default. When on, a local .html/.htm file or file:// address opens the picker, and a folder rule also covers subfolders. The program never registers itself as a file handler; network (UNC) paths and missing files are rejected.",
+    ),
+    ("Правила для папок", "Folder rules"),
+    ("Правил для папок пока нет", "No folder rules yet"),
+    (
+        "Правило для папки создаётся из окна выбора: при открытии файла отметьте «Запоминать для этой папки».",
+        "A folder rule is created from the picker: when opening a file, check “Remember this folder”.",
+    ),
+    (
+        "Правило перестанет открывать файлы из этой папки сразу в браузере.",
+        "The rule will stop opening files from this folder directly in the browser.",
+    ),
 ];
 
 fn text(lang: Lang, key: &str) -> &str {
@@ -624,6 +642,8 @@ enum RowAction {
     ToggleRule(usize),
     MoveRuleUp(usize),
     MoveRuleDown(usize),
+    ToggleFileRule(usize),
+    DeleteFileRule(usize),
     ToggleBrowserProfiles(String),
     SetDefaultProfile(String, String),
     ToggleProfileHidden(String, String),
@@ -641,6 +661,10 @@ enum DeleteKind {
     Rule {
         index: usize,
         pattern: String,
+    },
+    FileRule {
+        index: usize,
+        folder: String,
     },
 }
 
@@ -1495,6 +1519,20 @@ impl SettingsApp {
             RowAction::MoveRuleDown(i) => {
                 if crate::config::move_rule_down(&mut self.config.rules, i) {
                     self.save();
+                }
+            }
+            RowAction::ToggleFileRule(i) => {
+                if let Some(rule) = self.config.file_rules.get_mut(i) {
+                    rule.enabled = !rule.enabled;
+                    self.save();
+                }
+            }
+            RowAction::DeleteFileRule(i) => {
+                if let Some(rule) = self.config.file_rules.get(i) {
+                    self.delete_confirm = Some(DeleteKind::FileRule {
+                        index: i,
+                        folder: rule.folder.clone(),
+                    });
                 }
             }
         }
@@ -3201,6 +3239,9 @@ impl SettingsApp {
             DeleteKind::Rule { pattern, .. } => {
                 fill1(text(self.lang, "Удалить правило «{}»?"), pattern)
             }
+            DeleteKind::FileRule { folder, .. } => {
+                fill1(text(self.lang, "Удалить правило «{}»?"), folder)
+            }
         };
         let mut open = true;
         let mut confirmed = false;
@@ -3242,6 +3283,15 @@ impl SettingsApp {
                             text(self.lang, "Правило перестанет открывать сайт сразу в браузере."),
                         );
                     }
+                    DeleteKind::FileRule { .. } => {
+                        widgets::note(
+                            ui,
+                            text(
+                                self.lang,
+                                "Правило перестанет открывать файлы из этой папки сразу в браузере.",
+                            ),
+                        );
+                    }
                 }
                 ui.add_space(12.0);
                 let (primary, cancel) = dialog_buttons(
@@ -3281,7 +3331,13 @@ impl SettingsApp {
                     self.config.rules.remove(index);
                     self.save();
                 }
-                Some(DeleteKind::Rule { .. }) | None => {}
+                Some(DeleteKind::FileRule { index, .. })
+                    if index < self.config.file_rules.len() =>
+                {
+                    self.config.file_rules.remove(index);
+                    self.save();
+                }
+                Some(DeleteKind::Rule { .. }) | Some(DeleteKind::FileRule { .. }) | None => {}
             }
         } else if open {
             // Подтверждение остаётся открытым.
@@ -4437,6 +4493,98 @@ impl SettingsApp {
             self.apply_action(action);
         }
 
+        // Правила для папок локальных файлов (настройка «Локальные файлы»,
+        // вкладка программы): список только со включённостью и удалением —
+        // создать правило можно из окна выбора («Запоминать для этой папки»),
+        // редактора папок здесь нет осознанно (см. docs).
+        ui.add_space(14.0);
+        group_label(ui, p, text(lang, "Правила для папок"));
+        ui.add_space(6.0);
+        let mut file_action: Option<RowAction> = None;
+        rest_group_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if self.config.file_rules.is_empty() {
+                widgets::empty_state(
+                    ui,
+                    Icon::Window,
+                    text(lang, "Правил для папок пока нет"),
+                    text(
+                        lang,
+                        "Правило для папки создаётся из окна выбора: при открытии файла отметьте «Запоминать для этой папки».",
+                    ),
+                );
+                return;
+            }
+            for (idx, rule) in self.config.file_rules.clone().iter().enumerate() {
+                let mut second = self
+                    .find_row(&rule.target)
+                    .cloned_browser()
+                    .map(|b| b.name.clone())
+                    .unwrap_or_else(|| exe_stem(&rule.target));
+                if let Some(pr) = &rule.profile {
+                    second.push_str(&format!(" · {}", pr.profile));
+                    if let Some(container) = &pr.container {
+                        second.push_str(&format!(" / {container}"));
+                    }
+                }
+                let dim = !rule.enabled;
+                if idx > 0 {
+                    group_divider(ui, p);
+                }
+                ui.add_space(9.0);
+                ui.horizontal(|ui| {
+                    let text_w = row_text_width(ui, RAIL_WIDE_W);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(text_w, ROW_H),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.add_space(2.0);
+                            let folder_font = anvil_ui::semibold(14.0);
+                            let folder_text =
+                                fit_to_width(ui, &rule.folder, folder_font.clone(), text_w);
+                            ui.label(
+                                RichText::new(folder_text)
+                                    .font(folder_font)
+                                    .color(if dim { p.faint } else { p.text }),
+                            )
+                            .on_hover_text(rule.folder.clone());
+                            ui.add_space(2.0);
+                            let second_text =
+                                fit_to_width(ui, &second, FontId::proportional(13.0), text_w);
+                            ui.label(
+                                RichText::new(second_text)
+                                    .size(13.0)
+                                    .color(if dim { p.faint } else { p.weak }),
+                            )
+                            .on_hover_text(second.clone());
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(RAIL_WIDE_W, ROW_H),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            if widgets::icon_button(ui, Icon::Trash, text(lang, "Удалить"))
+                                .clicked()
+                            {
+                                file_action = Some(RowAction::DeleteFileRule(idx));
+                            }
+                            ui.add_space(RAIL_GAP);
+                            let mut enabled = rule.enabled;
+                            let toggle = widgets::toggle(ui, &mut enabled, "");
+                            toggle
+                                .on_hover_text(text(lang, "Включено"))
+                                .clicked()
+                                .then(|| file_action = Some(RowAction::ToggleFileRule(idx)));
+                        },
+                    );
+                });
+            }
+            ui.add_space(8.0);
+        });
+        if let Some(action) = file_action {
+            self.apply_action(action);
+        }
+
         ui.add_space(14.0);
         group_label(ui, p, text(lang, "Проверка ссылки"));
         ui.add_space(6.0);
@@ -4988,6 +5136,7 @@ impl SettingsApp {
         let mut open_safelinks_directly = self.config.open_safelinks_directly;
         let mut clean_tracking = self.config.clean_tracking;
         let mut ask_on_rule_tie = self.config.ask_on_rule_tie;
+        let mut local_files = self.config.local_files;
         rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::switch(
@@ -5045,6 +5194,20 @@ impl SettingsApp {
                 text(
                     lang,
                     "Если несколько правил совпали одинаково точно, но ведут в разные браузеры или профили, окно выбора покажет только их варианты; выключено — побеждает первое правило в списке, как раньше.",
+                ),
+            );
+            group_divider(ui, p);
+            widgets::switch(
+                ui,
+                &mut local_files,
+                text(lang, "Локальные файлы (.html/.htm и file://)"),
+            );
+            ui.add_space(4.0);
+            widgets::note(
+                ui,
+                text(
+                    lang,
+                    "По умолчанию выключено. Когда включено, локальный .html/.htm файл или адрес file:// открывает окно выбора, а правило папки действует и на подпапки. Программа не регистрирует себя обработчиком файлов; сетевые (UNC) пути и несуществующие файлы не принимаются.",
                 ),
             );
         });
@@ -5473,6 +5636,7 @@ impl SettingsApp {
         let updates_changed = (common.check_updates, common.prerelease) != updates_before;
         let clean_changed = clean_tracking != self.config.clean_tracking;
         let tie_changed = ask_on_rule_tie != self.config.ask_on_rule_tie;
+        let files_changed = local_files != self.config.local_files;
         if dirty
             || appearance_changed
             || updates_changed
@@ -5480,6 +5644,7 @@ impl SettingsApp {
             || links_changed
             || no_match_changed
             || tie_changed
+            || files_changed
         {
             let theme_before = self.config.theme;
             crate::updates::apply_common_settings(&mut self.config, &common);
@@ -5491,6 +5656,7 @@ impl SettingsApp {
                 self.config.no_match_fallback = fallback_candidate;
             }
             self.config.ask_on_rule_tie = ask_on_rule_tie;
+            self.config.local_files = local_files;
             if appearance_changed {
                 self.config.theme = theme_cfg;
                 crate::accent::apply_theme(&ctx, theme_cfg);

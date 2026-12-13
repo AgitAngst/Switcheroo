@@ -68,7 +68,13 @@ pub(crate) fn inset_divider(ui: &egui::Ui, p: &Palette, x0: f32, x1: f32, y: f32
 }
 
 /// Разбить ссылку на хост и остаток пути (порт остаётся в хвосте, как раньше).
+/// Локальный файл — наоборот: имя файла в слот хоста, родительская папка
+/// моноширинным хвостом (режется по ширине раньше имени, полная — подсказка
+/// строки заголовка); `file://`-адрес в слот хоста целиком не попадает.
 pub(crate) fn split_host_path(url: &str) -> (String, String) {
+    if let Some(file) = crate::file_link::parse_file_input(url, None) {
+        return (file.file_name, file.folder);
+    }
     let host = crate::rules::host_of(url);
     if host.is_empty() {
         return (url.to_string(), String::new());
@@ -743,6 +749,8 @@ fn bookmark_glyph(ui: &egui::Ui, centre: egui::Pos2, size: f32, color: egui::Col
 /// Клик по всей карточке переключает; возвращает `true`, если переключила.
 /// `warning` — строка под превью, когда реально побеждающее существующее
 /// правило не даст запомненному примениться (предупреждение рядом с причиной).
+/// `folder_mode` — локальный файл: заголовок и подпись про папку файла
+/// (правило действует на папку и подпапки), превью показывает папку.
 pub(crate) fn remember_card(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -750,6 +758,7 @@ pub(crate) fn remember_card(
     remember: &mut bool,
     preview: Option<(&str, &str)>,
     warning: Option<&str>,
+    folder_mode: bool,
 ) -> bool {
     let frame_resp = egui::Frame::new()
         .fill(p.card)
@@ -773,15 +782,29 @@ pub(crate) fn remember_card(
                     ui.set_width(text_budget);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(
-                        RichText::new(text(lang, "Запоминать для этого сайта"))
-                            .font(anvil_ui::semibold(15.0))
-                            .color(p.text),
+                        RichText::new(text(
+                            lang,
+                            if folder_mode {
+                                "Запоминать для этой папки"
+                            } else {
+                                "Запоминать для этого сайта"
+                            },
+                        ))
+                        .font(anvil_ui::semibold(15.0))
+                        .color(p.text),
                     );
                     ui.add_space(2.0);
                     ui.label(
-                        RichText::new(text(lang, "Ваш выбор будет запомнен для следующих визитов"))
-                            .font(FontId::proportional(12.0))
-                            .color(p.weak),
+                        RichText::new(text(
+                            lang,
+                            if folder_mode {
+                                "Ваш выбор будет запомнен для файлов из этой папки и подпапок"
+                            } else {
+                                "Ваш выбор будет запомнен для следующих визитов"
+                            },
+                        ))
+                        .font(FontId::proportional(12.0))
+                        .color(p.weak),
                     );
                     if let Some((host, browser_name)) = preview {
                         ui.add_space(4.0);
