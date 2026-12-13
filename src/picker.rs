@@ -154,6 +154,7 @@ const STRINGS: &[(&str, &str)] = &[
     ("Копировать ссылку", "Copy link"),
     ("Закрепить / открепить", "Pin / unpin"),
     ("Закрыть", "Close"),
+    ("Показать выбор при открытии", "Show picker on open"),
     ("Перейти к кнопкам", "Move to buttons"),
     ("Esc — закрыть помощь", "Esc closes help"),
     ("Контейнеры", "Containers"),
@@ -1088,10 +1089,15 @@ struct PickerApp {
     /// Причина пустого списка без доступных браузеров (нет установленных /
     /// все скрыты или удалены); тексты пустого состояния — по ней.
     empty_reason: Option<PickerEmptyReason>,
-    /// Исход наружу при «Открыть настройки» в пустом состоянии: ссылка
-    /// для повторного выбора после настроек (main ведёт её заново тем же
+    /// Исход наружу при «Открыть настройки» в пустом состоянии: запрос
+    /// для повторного выбора после настроек (main ведёт его заново тем же
     /// маршрутом в этом же процессе — singleton/IPC переход не блокируют).
-    outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::IncomingUrl>>>,
+    /// `force_picker` текущего отображаемого адреса (Shift при его открытии):
+    /// нужен только чтобы пустой picker → настройки → повторный маршрут не
+    /// потерял одноразовый запрос; сам picker клавишу Shift не читает и не
+    /// перехватывает (Shift+Tab и текст поиска работают как раньше).
+    force_picker: bool,
     /// Фокус кнопке настроек в пустом состоянии уже отдан (один раз на показ).
     empty_settings_focused: bool,
     /// Замеренная нужная высота окна пустого состояния (низ реального
@@ -1172,6 +1178,12 @@ enum EscapeAction {
     CloseWindow,
 }
 
+/// Принятый по IPC адрес без `force_picker` правило может открыть напрямую;
+/// с ним — только предвыбор в уже открытом окне (Shift при открытии).
+fn incoming_may_direct_launch(force_picker: bool) -> bool {
+    !force_picker
+}
+
 fn escape_action(help_open: bool, search_visible: bool) -> EscapeAction {
     if help_open {
         EscapeAction::CloseHelp
@@ -1194,7 +1206,8 @@ impl PickerApp {
         preselect: Option<crate::profiles::Choice>,
         mru: crate::mru::MruState,
         empty_reason: Option<PickerEmptyReason>,
-        outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+        outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::IncomingUrl>>>,
+        force_picker: bool,
     ) -> PickerApp {
         let lang = config.language.to_kit();
         crate::accent::install_with_appearance(&cc.egui_ctx, config.theme, config.font_scale_pct());
@@ -1288,6 +1301,7 @@ impl PickerApp {
             last_outer_physical: None,
             empty_reason,
             outcome,
+            force_picker,
             empty_settings_focused: false,
             empty_needed_h: 0.0,
             empty_height_pending: false,
@@ -1558,6 +1572,7 @@ impl PickerApp {
             last_outer_physical: None,
             empty_reason: None,
             outcome: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            force_picker: false,
             empty_settings_focused: false,
             empty_needed_h: 0.0,
             empty_height_pending: false,
@@ -1956,12 +1971,15 @@ impl PickerApp {
         // picker не отменяет. Tab/стрелки ходят по крестику и пунктам списка,
         // Enter/Space на крестике закрывают; строки ничего не запускают.
         if self.help_open {
-            let (escape, tab_fwd, tab_back, down, up, home, end, page_dn, page_up, activate) = ctx
+            let (escape, tab_back, tab_fwd, down, up, home, end, page_dn, page_up, activate) = ctx
                 .input_mut(|i| {
                     (
                         i.consume_key(egui::Modifiers::NONE, Key::Escape),
-                        i.consume_key(egui::Modifiers::NONE, Key::Tab),
+                        // Shift+Tab — раньше голого Tab: `consume_key(NONE)`
+                        // по `matches_logically` съедает и событие с Shift,
+                        // иначе обратный ход фокуса никогда не срабатывал.
                         i.consume_key(egui::Modifiers::SHIFT, Key::Tab),
+                        i.consume_key(egui::Modifiers::NONE, Key::Tab),
                         i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
                         i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
                         i.consume_key(egui::Modifiers::NONE, Key::Home),
@@ -2222,6 +2240,9 @@ impl PickerApp {
     /// поддержанные сочетания, без выдуманных.
     fn help_items() -> &'static [(&'static [&'static str], &'static str)] {
         &[
+            // Shift — момент открытия ссылки снаружи picker, не клавиша внутри
+            // окна: внутри Shift+Tab и печать работают как раньше.
+            (&["Shift"], "Показать выбор при открытии"),
             (&["↑", "↓"], "Выбор"),
             (&["Enter"], "Открыть"),
             (&["1–9"], "Открыть по номеру"),
@@ -2936,7 +2957,11 @@ impl PickerApp {
     /// Принятый по IPC адрес: сброс запоминания и поиска, правило решает как
     /// в run_url — совпало и доступно → прямой запуск и закрытие (`true`),
     /// иначе новый URL с предвыбором браузера правила и пересчётом высоты.
-    fn apply_incoming_url(&mut self, ctx: &egui::Context, url: String) -> bool {
+    /// `force_picker` (Shift у отправителя) прямой запуск запрещает: правило
+    /// любого действия только предвыбирает строку, окно остаётся открытым.
+    fn apply_incoming_url(&mut self, ctx: &egui::Context, msg: crate::ipc::IncomingUrl) -> bool {
+        let url = msg.url;
+        self.force_picker = msg.force_picker;
         self.url = url.clone();
         self.remember = false;
         self.remember_visible_flag = remember_visible(&url, self.browsers.len());
@@ -2969,7 +2994,9 @@ impl PickerApp {
                 let prefs = self.config.profiles_for(&norm).cloned();
                 let (status, resolved) =
                     crate::profiles::resolve_rule(hit.rule, &disc, prefs.as_ref());
-                if status == crate::profiles::RuleResolve::Launch {
+                if incoming_may_direct_launch(self.force_picker)
+                    && status == crate::profiles::RuleResolve::Launch
+                {
                     let transformed = resolved
                         .container_name
                         .as_ref()
@@ -3040,8 +3067,8 @@ impl eframe::App for PickerApp {
             // определяет финальное состояние, прямой запуск закрывает окно.
             // Положение открытого окна здесь не трогаем: адрес меняет только
             // содержимое и высоту, позицию задаёт лишь старт показа.
-            for url in crate::ipc::drain_incoming() {
-                if self.apply_incoming_url(ctx, url) {
+            for msg in crate::ipc::drain_incoming() {
+                if self.apply_incoming_url(ctx, msg) {
                     break;
                 }
             }
@@ -3863,14 +3890,18 @@ impl eframe::App for PickerApp {
                 self.apply_height(&ctx, search_visible);
             }
             Some(UiAction::OpenSettings) => {
-                // Исход — ссылка для повторного выбора: main после закрытия
+                // Исход — запрос для повторного выбора: main после закрытия
                 // окна откроет настройки в этом же процессе (singleton уже
-                // наш) и вернёт ссылку тому же маршруту. Здесь ничего не
-                // запускаем: выборов нет, ошибочно открыть нечего.
+                // наш) и вернёт запрос тому же маршруту целиком (URL +
+                // force_picker этого открытия). Здесь ничего не запускаем:
+                // выборов нет, ошибочно открыть нечего.
                 if self.shots.is_none()
                     && let Ok(mut slot) = self.outcome.lock()
                 {
-                    *slot = Some(self.url.clone());
+                    *slot = Some(crate::ipc::IncomingUrl {
+                        url: self.url.clone(),
+                        force_picker: self.force_picker,
+                    });
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -3912,8 +3943,17 @@ pub fn run_picker(
     config: crate::config::Settings,
     selected: usize,
     empty_reason: Option<PickerEmptyReason>,
-) -> (ExitCode, Option<String>) {
-    run_picker_with_preselect(url, browsers, config, selected, None, empty_reason)
+    force_picker: bool,
+) -> (ExitCode, Option<crate::ipc::IncomingUrl>) {
+    run_picker_with_preselect(
+        url,
+        browsers,
+        config,
+        selected,
+        None,
+        empty_reason,
+        force_picker,
+    )
 }
 
 /// То же с предвыбором точного выбора правила («Показать выбор»): профиль/
@@ -3926,7 +3966,8 @@ pub fn run_picker_with_preselect(
     selected: usize,
     preselect: Option<crate::profiles::Choice>,
     empty_reason: Option<PickerEmptyReason>,
-) -> (ExitCode, Option<String>) {
+    force_picker: bool,
+) -> (ExitCode, Option<crate::ipc::IncomingUrl>) {
     crate::ipc::start_server_once();
     let remember_row = remember_visible(&url, browsers.len());
     let custom_norms: std::collections::HashSet<String> = config
@@ -4031,7 +4072,7 @@ pub fn run_picker_with_preselect(
     if let Some(icon) = window_icon_data() {
         options.viewport = options.viewport.with_icon(icon);
     }
-    let outcome: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+    let outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::IncomingUrl>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
     let outcome_for_app = outcome.clone();
     match eframe::run_native(
@@ -4049,6 +4090,7 @@ pub fn run_picker_with_preselect(
                 mru_state,
                 empty_reason,
                 outcome_for_app,
+                force_picker,
             )))
         }),
     ) {
@@ -4294,6 +4336,7 @@ mod tests {
             last_outer_physical: None,
             empty_reason: None,
             outcome: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            force_picker: false,
             empty_settings_focused: false,
             empty_needed_h: 0.0,
             empty_height_pending: false,
@@ -4390,7 +4433,10 @@ mod tests {
         app.help_open = true;
         app.search_active = true;
         app.search_query = "exa".to_string();
-        let launched = app.apply_incoming_url(&ctx, "https://other.example/path".to_string());
+        let launched = app.apply_incoming_url(
+            &ctx,
+            crate::ipc::IncomingUrl::new("https://other.example/path"),
+        );
         assert!(!launched);
         assert!(!app.help_open, "новый адрес закрывает помощь");
         assert!(!app.search_active, "новый адрес сбрасывает поиск");
@@ -4886,19 +4932,20 @@ mod tests {
 
     #[test]
     fn help_panel_caps_to_window_and_scrolls_list() {
-        let (panel, list) = PickerApp::help_layout(240.0, 9);
+        let rows = PickerApp::help_items().len();
+        let (panel, list) = PickerApp::help_layout(240.0, rows);
         assert!(panel <= 180.0, "панель не выше места над футером");
         assert!(
-            list < 9.0 * PickerApp::HELP_ROW_H,
+            list < rows as f32 * PickerApp::HELP_ROW_H,
             "список должен прокручиваться"
         );
-        let (panel, list) = PickerApp::help_layout(800.0, 9);
+        let (panel, list) = PickerApp::help_layout(800.0, rows);
         assert!(panel < 800.0);
         assert_eq!(
             list,
-            9.0 * PickerApp::HELP_ROW_H + 8.0 * PickerApp::HELP_ROW_GAP
+            rows as f32 * PickerApp::HELP_ROW_H + (rows - 1) as f32 * PickerApp::HELP_ROW_GAP
         );
-        let (panel, list) = PickerApp::help_layout(180.0, 9);
+        let (panel, list) = PickerApp::help_layout(180.0, rows);
         assert!(panel <= 120.0);
         assert!(
             panel + HINT_ZONE_H + 12.0 <= 180.0 - 8.0,
@@ -4926,6 +4973,81 @@ mod tests {
         assert!(!app.help_open);
         assert_eq!(app.help_focus, 0);
         assert!(!has_close(&out), "Esc помощи не отменяет picker");
+    }
+
+    #[test]
+    fn shift_tab_inside_picker_still_moves_focus_back() {
+        // Граница функции: Shift читается только при открытии ссылки, внутри
+        // уже открытого picker он не перехватывается — Shift+Tab в панели
+        // помощи по-прежнему уводит фокус назад, окно не закрывается и
+        // ничего не запускается.
+        let ctx = egui::Context::default();
+        let mut app = test_picker_app();
+        app.help_open = true;
+        let len = PickerApp::help_items().len();
+        app.help_focus = len;
+        let shift_tab = egui::Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        let out = run_keys(&ctx, &mut app, vec![shift_tab]);
+        assert_eq!(app.help_focus, len - 1, "Shift+Tab — фокус назад по панели");
+        assert!(app.help_open, "Shift+Tab панель не закрывает");
+        assert!(!has_close(&out), "Shift+Tab picker не отменяет");
+        assert!(app.error.is_none(), "Shift+Tab ничего не запускает");
+    }
+
+    #[test]
+    fn forced_incoming_url_preselects_rule_browser_without_direct_launch() {
+        // IPC с force_picker в уже открытый picker: правило «Открыть сразу»
+        // не запускает браузер напрямую — окно остаётся, выбрана строка
+        // браузера правила, флаг текущего адреса запомнен для пустого
+        // перехода в настройки.
+        assert!(incoming_may_direct_launch(false));
+        assert!(!incoming_may_direct_launch(true));
+        let ctx = egui::Context::default();
+        let mut app = test_picker_app();
+        let target = crate::browsers::normalize_exe(&demo_browsers()[2].exe);
+        app.config.rules.push(crate::rules::Rule {
+            pattern: "example.com".to_string(),
+            target,
+            enabled: true,
+            profile: None,
+            action: crate::rules::RuleAction::Open,
+        });
+        let want_selected = app
+            .choices
+            .iter()
+            .position(|c| c.browser == 2 && c.kind == crate::profiles::ChoiceKind::Browser)
+            .expect("строка браузера правила в демо-списке");
+        let closed = app.apply_incoming_url(
+            &ctx,
+            crate::ipc::IncomingUrl {
+                url: "https://example.com/forced".to_string(),
+                force_picker: true,
+            },
+        );
+        assert!(
+            !closed,
+            "forced incoming не закрывает picker прямым запуском"
+        );
+        assert_eq!(app.url, "https://example.com/forced");
+        assert!(app.force_picker, "флаг текущего адреса сохранён");
+        assert_eq!(app.selected, want_selected, "предвыбран браузер правила");
+        assert!(app.error.is_none(), "прямого запуска не было — ошибки нет");
+    }
+
+    #[test]
+    fn help_lists_shift_at_open_before_picker_keys() {
+        // Пункт помощи про Shift — про момент открытия, первым в списке,
+        // с переводом (тест словаря ловит отсутствующий EN отдельно).
+        let (keys, desc) = PickerApp::help_items()[0];
+        assert_eq!(keys, &["Shift"]);
+        assert_eq!(text(Lang::En, desc), "Show picker on open");
+        assert_eq!(text(Lang::Ru, desc), "Показать выбор при открытии");
     }
 
     #[test]
@@ -5051,7 +5173,8 @@ mod tests {
     #[test]
     fn help_lists_only_declared_actions() {
         let items = PickerApp::help_items();
-        assert_eq!(items.len(), 9);
+        // 10 пунктов: 9 прежних действий окна + Shift при открытии ссылки.
+        assert_eq!(items.len(), 10);
         for (keys, label) in items {
             assert!(!keys.is_empty());
             assert_ne!(text(Lang::En, label), *label, "нет перевода: {label}");

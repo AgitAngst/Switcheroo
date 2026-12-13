@@ -346,8 +346,8 @@ pub struct SettingsApp {
     /// рядом с причиной (секция «Данные»), длинные пути режутся с подсказкой.
     exported_path: Option<PathBuf>,
     data_confirm: Option<DataConfirm>,
-    /// Исход окна наружу: адрес из тест-кнопки «Открыть».
-    outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// Исход окна наружу: запрос из тест-кнопки «Открыть» или принятый по IPC.
+    outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::IncomingUrl>>>,
     close_after_test: bool,
     /// Последняя виденная высота окна (для сохранения в on_exit).
     last_height: f32,
@@ -390,7 +390,7 @@ impl SettingsApp {
     fn new(
         cc: &eframe::CreationContext<'_>,
         config: Settings,
-        outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+        outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::IncomingUrl>>>,
     ) -> SettingsApp {
         let lang = config.language.to_kit();
         let last_height = config.settings_window_height();
@@ -3364,7 +3364,13 @@ impl SettingsApp {
                             .clicked()
                             && let Some(url) = &open_url
                         {
-                            *self.outcome.lock().unwrap() = Some(url.clone());
+                            // Shift в момент клика «Открыть» — тот же жест, что
+                            // Shift при открытии ссылки снаружи: main покажет
+                            // picker поверх правил для этого адреса.
+                            *self.outcome.lock().unwrap() = Some(crate::ipc::IncomingUrl {
+                                url: url.clone(),
+                                force_picker: crate::shift_key::shift_held(),
+                            });
                             self.close_after_test = true;
                         }
                     });
@@ -3910,6 +3916,7 @@ impl eframe::App for SettingsApp {
             // Несколько адресов подряд: побеждает последний.
             let incoming = crate::ipc::drain_incoming();
             if let Some(last) = incoming.last() {
+                // Весь запрос: URL и его force_picker (Shift отправителя).
                 *self.outcome.lock().unwrap() = Some(last.clone());
                 self.close_after_test = true;
             }
@@ -4037,14 +4044,15 @@ impl eframe::App for SettingsApp {
 }
 
 /// Обычный запуск окна настроек (без URL и по `--settings`).
-/// `Ok(Some(url))` — из тест-строки «Открыть» запрошен адрес для маршрутизации;
+/// `Ok(Some(msg))` — запрошен адрес для маршрутизации (тест-строка «Открыть»
+/// или принятое по IPC сообщение целиком, с его `force_picker`);
 /// `Ok(None)` — обычное закрытие без адреса.
-pub fn run_settings(config: Settings) -> Result<Option<String>, ExitCode> {
+pub fn run_settings(config: Settings) -> Result<Option<crate::ipc::IncomingUrl>, ExitCode> {
     // Убрать следы прошлого самообновления (`.old-<метка>` рядом с exe).
     anvil_update::cleanup();
     crate::ipc::start_server_once();
     let initial_h = config.settings_window_height();
-    let outcome: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+    let outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::IncomingUrl>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
     let outcome_for_app = outcome.clone();
     // Стартовый размер и границы — базовые точки × зум из настроек: окно

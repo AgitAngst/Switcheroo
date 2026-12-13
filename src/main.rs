@@ -32,6 +32,7 @@ mod registry;
 mod rules;
 mod running;
 mod settings;
+mod shift_key;
 mod single_instance;
 mod switcheroo_ui;
 mod updates;
@@ -75,14 +76,16 @@ fn list_browsers() -> ExitCode {
 /// что и ссылка из аргументов.
 /// GUI-режимы — один экземпляр на процесс: второй запуск поднимает существующее
 /// окно и завершается с кодом 1, не открывая второго окна. CLI/снимки сюда не доходят.
-fn acquire_or_exit_for(url: Option<&str>) -> Result<(), ExitCode> {
+fn acquire_or_exit_for(msg: Option<&ipc::IncomingUrl>) -> Result<(), ExitCode> {
     match single_instance::acquire_global() {
         Ok(()) => Ok(()),
         Err(single_instance::AlreadyRunning) => {
-            // URL пересылается работающему экземпляру по именованному каналу;
-            // успех отправки — завершение с кодом 0 без второго окна.
-            if let Some(u) = url
-                && ipc::send_url(u)
+            // Сообщение (URL + force_picker) пересылается работающему экземпляру
+            // по именованному каналу; флаг снят в этом процессе при открытии
+            // ссылки — повторный снимок клавиши у получателя уже не нужен.
+            // Успех отправки — завершение с кодом 0 без второго окна.
+            if let Some(m) = msg
+                && ipc::send_incoming(m)
             {
                 return Err(ExitCode::SUCCESS);
             }
@@ -93,12 +96,12 @@ fn acquire_or_exit_for(url: Option<&str>) -> Result<(), ExitCode> {
     }
 }
 
-fn open_settings(forward_url: Option<&str>) -> ExitCode {
-    if let Err(code) = acquire_or_exit_for(forward_url) {
+fn open_settings(forward_url: Option<ipc::IncomingUrl>) -> ExitCode {
+    if let Err(code) = acquire_or_exit_for(forward_url.as_ref()) {
         return code;
     }
     match settings::run_settings(config::Settings::load()) {
-        Ok(Some(url)) => run_url(url),
+        Ok(Some(msg)) => run_url(msg),
         Ok(None) => ExitCode::SUCCESS,
         Err(code) => code,
     }
@@ -107,7 +110,10 @@ fn open_settings(forward_url: Option<&str>) -> ExitCode {
 /// Ссылка после настроек, открытых из пустого picker: адрес из тест-кнопки
 /// настроек (или присланный по IPC в окно настроек) побеждает, иначе —
 /// сохранённая ссылка пустого picker для повторного выбора.
-fn settings_retry_url(settings_outcome: Option<String>, preserved: String) -> String {
+fn settings_retry_url(
+    settings_outcome: Option<ipc::IncomingUrl>,
+    preserved: ipc::IncomingUrl,
+) -> ipc::IncomingUrl {
     settings_outcome.unwrap_or(preserved)
 }
 
@@ -116,12 +122,12 @@ fn settings_retry_url(settings_outcome: Option<String>, preserved: String) -> St
 #[derive(Debug, Clone, PartialEq)]
 enum RouteStep {
     Done(ExitCode),
-    OpenSettings(String),
+    OpenSettings(ipc::IncomingUrl),
 }
 
 /// Исход picker в шаг маршрута: без исхода — обычный выход (Esc ничего не
 /// запускает); с исходом — настройки и повторная маршрутизация.
-fn picker_step(code: ExitCode, retry_url: Option<String>) -> RouteStep {
+fn picker_step(code: ExitCode, retry_url: Option<ipc::IncomingUrl>) -> RouteStep {
     match retry_url {
         Some(preserved) => RouteStep::OpenSettings(preserved),
         None => RouteStep::Done(code),
@@ -134,13 +140,13 @@ fn picker_step(code: ExitCode, retry_url: Option<String>) -> RouteStep {
 /// Адрес из настроек побеждает сохранённый (`settings_retry_url`, last-wins);
 /// ошибка окна настроек — код выхода без повтора; `Done` — выход как раньше.
 fn drive_routes<FRoute, FSettings>(
-    initial_url: String,
+    initial_url: ipc::IncomingUrl,
     mut route: FRoute,
     mut open_settings: FSettings,
 ) -> ExitCode
 where
-    FRoute: FnMut(String) -> RouteStep,
-    FSettings: FnMut() -> Result<Option<String>, ExitCode>,
+    FRoute: FnMut(ipc::IncomingUrl) -> RouteStep,
+    FSettings: FnMut() -> Result<Option<ipc::IncomingUrl>, ExitCode>,
 {
     let mut url = initial_url;
     loop {
@@ -172,6 +178,18 @@ fn route_for_action(action: rules::RuleAction) -> UrlRoute {
     }
 }
 
+/// Маршрут с одноразовым `force_picker` (Shift при открытии ссылки): любое
+/// действие совпавшего правила на это открытие повышается до окна выбора с
+/// предвыбором цели правила — в том числе «Открыть сразу» и «Не открывать».
+/// Сохранённое правило при этом не меняется; без Shift — прежний маршрут.
+fn route_with_force(action: rules::RuleAction, force_picker: bool) -> UrlRoute {
+    if force_picker {
+        UrlRoute::PickerWithPreselect
+    } else {
+        route_for_action(action)
+    }
+}
+
 /// Ссылка целиком: singleton захватывается один раз на входе (второй
 /// GUI-запуск уходит в IPC уже существующему экземпляру, как раньше), дальше
 /// — цикл `drive_routes`: один проход маршрута (`route_once`), а из пустого
@@ -179,11 +197,11 @@ fn route_for_action(action: rules::RuleAction) -> UrlRoute {
 /// наш, IPC переход не блокирует и ссылку ошибочно никуда не запускает:
 /// выборов в пустом picker нет) и повторный проход со свежим списком
 /// браузеров. Цикл итеративный — стек от числа переходов не растёт.
-fn run_url(url: String) -> ExitCode {
-    if let Err(code) = acquire_or_exit_for(Some(&url)) {
+fn run_url(msg: ipc::IncomingUrl) -> ExitCode {
+    if let Err(code) = acquire_or_exit_for(Some(&msg)) {
         return code;
     }
-    drive_routes(url, route_once, || {
+    drive_routes(msg, route_once, || {
         settings::run_settings(config::Settings::load())
     })
 }
@@ -194,9 +212,15 @@ fn run_url(url: String) -> ExitCode {
 /// или отсутствие совпадения — окно выбора как раньше. Действие правила
 /// «Не открывать» завершает запуск без окна и без открытия; «Показать выбор»
 /// сразу ведёт в окно с предвыбором точного выбора правила (недоступный
-/// профиль/контейнер — строка браузера). Пустой picker может вернуть шаг
-/// `OpenSettings` — цикл в `run_url` откроет настройки и повторит проход.
-fn route_once(url: String) -> RouteStep {
+/// профиль/контейнер — строка браузера). `force_picker` (Shift при открытии)
+/// одноразово повышает любое действие правила до «Показать выбор» — правило
+/// не переписывается; без совпадения правила обычный picker и так показан.
+/// Пустой picker может вернуть шаг `OpenSettings` — цикл в `run_url` откроет
+/// настройки и повторит проход (флаг запроса при этом сохраняется — это то
+/// же самое открытие ссылки).
+fn route_once(msg: ipc::IncomingUrl) -> RouteStep {
+    let force_picker = msg.force_picker;
+    let url = msg.url;
     let config = config::Settings::load();
     let found = registry::discover();
     // Причина возможного пустого picker — до отсева скрытых/удалённых.
@@ -207,7 +231,7 @@ fn route_once(url: String) -> RouteStep {
     if lower.starts_with("http://") || lower.starts_with("https://") {
         let host = rules::host_of(&url);
         if let Some(hit) = rules::best_rule(&host, &config.rules) {
-            match route_for_action(hit.rule.action) {
+            match route_with_force(hit.rule.action, force_picker) {
                 UrlRoute::Suppress => return RouteStep::Done(ExitCode::SUCCESS),
                 UrlRoute::PickerWithPreselect => {
                     let target_norm = hit.rule.target.as_str();
@@ -236,6 +260,7 @@ fn route_once(url: String) -> RouteStep {
                         picked_idx.unwrap_or(0),
                         preselect,
                         empty_reason,
+                        force_picker,
                     );
                     return picker_step(code, retry);
                 }
@@ -284,16 +309,21 @@ fn route_once(url: String) -> RouteStep {
                     .iter()
                     .position(|b| browsers::normalize_exe(&b.exe) == target_norm)
                     .unwrap_or(0);
-                let (code, retry) = picker::run_picker(url, picked, config, selected, empty_reason);
+                let (code, retry) =
+                    picker::run_picker(url, picked, config, selected, empty_reason, force_picker);
                 return picker_step(code, retry);
             }
         }
     }
-    let (code, retry) = picker::run_picker(url, picked, config, 0, empty_reason);
+    let (code, retry) = picker::run_picker(url, picked, config, 0, empty_reason, force_picker);
     picker_step(code, retry)
 }
 
 fn main() -> ExitCode {
+    // Снимок Shift — первой операцией процесса: это момент открытия ссылки
+    // (щелчок в исходном приложении уже случился), дальше гонка только растёт.
+    // CLI-ветки ниже флаг не используют; второй экземпляр уносит его в IPC.
+    let force_picker = shift_key::shift_held();
     let args: Vec<String> = env::args().collect();
 
     if args.iter().skip(1).any(|a| a == "--version" || a == "-V") {
@@ -352,11 +382,11 @@ fn main() -> ExitCode {
     }
 
     if has_flag(&args, "--settings") {
-        return open_settings(pick_url(&args).as_deref());
+        return open_settings(pick_url(&args).map(|url| ipc::IncomingUrl { url, force_picker }));
     }
 
     match pick_url(&args) {
-        Some(url) => run_url(url),
+        Some(url) => run_url(ipc::IncomingUrl { url, force_picker }),
         None => open_settings(None),
     }
 }
@@ -365,11 +395,19 @@ fn main() -> ExitCode {
 mod tests {
     use super::{
         RouteStep, UrlRoute, drive_routes, pick_url, picker_step, route_for_action,
-        settings_retry_url,
+        route_with_force, settings_retry_url,
     };
+    use crate::ipc::IncomingUrl;
     use crate::rules;
     use std::cell::{Cell, RefCell};
     use std::process::ExitCode;
+
+    fn msg(url: &str, force_picker: bool) -> IncomingUrl {
+        IncomingUrl {
+            url: url.to_string(),
+            force_picker,
+        }
+    }
 
     #[test]
     fn no_url_when_no_arguments() {
@@ -406,19 +444,43 @@ mod tests {
     }
 
     #[test]
+    fn force_picker_overrides_every_rule_action_once() {
+        // Без Shift — прежняя матрица; с Shift — picker поверх любого действия,
+        // включая «Не открывать» (Suppress) и «Открыть сразу» (Direct).
+        for action in [
+            rules::RuleAction::Open,
+            rules::RuleAction::ShowPicker,
+            rules::RuleAction::DoNothing,
+        ] {
+            assert_eq!(
+                route_with_force(action, false),
+                route_for_action(action),
+                "без Shift маршрут прежний: {action:?}"
+            );
+            assert_eq!(
+                route_with_force(action, true),
+                UrlRoute::PickerWithPreselect,
+                "с Shift picker поверх: {action:?}"
+            );
+        }
+    }
+
+    #[test]
     fn settings_retry_preserves_picker_link_unless_settings_named_another() {
-        // Настройки закрыты без адреса — повторный выбор по сохранённой ссылке.
+        // Настройки закрыты без адреса — повторный выбор по сохранённому запросу
+        // целиком: ссылка и её force_picker (то же открытие, не новое).
         assert_eq!(
-            settings_retry_url(None, "https://example.com/a".to_string()),
-            "https://example.com/a"
+            settings_retry_url(None, msg("https://example.com/a", true)),
+            msg("https://example.com/a", true)
         );
-        // Тест-кнопка настроек назвала адрес — он и уходит маршруту.
+        // Тест-кнопка/IPC настроек назвали адрес — он и уходит маршруту со
+        // своим флагом (last-wins на весь запрос, не только URL).
         assert_eq!(
             settings_retry_url(
-                Some("https://example.com/b".to_string()),
-                "https://example.com/a".to_string(),
+                Some(msg("https://example.com/b", false)),
+                msg("https://example.com/a", true),
             ),
-            "https://example.com/b"
+            msg("https://example.com/b", false)
         );
     }
 
@@ -433,10 +495,10 @@ mod tests {
             picker_step(ExitCode::from(1), None),
             RouteStep::Done(ExitCode::from(1))
         );
-        // Кнопка пустого состояния — шаг в настройки с сохранённой ссылкой.
+        // Кнопка пустого состояния — шаг в настройки с сохранённым запросом.
         assert_eq!(
-            picker_step(ExitCode::SUCCESS, Some("https://example.com/".to_string())),
-            RouteStep::OpenSettings("https://example.com/".to_string())
+            picker_step(ExitCode::SUCCESS, Some(msg("https://example.com/", true))),
+            RouteStep::OpenSettings(msg("https://example.com/", true))
         );
     }
 
@@ -445,10 +507,12 @@ mod tests {
         // Подмена UI: маршрут дважды возвращает «открыть настройки» (пустой
         // список неизменён), настройки закрыты без адреса, третий проход —
         // Done (пользователь отменил picker). Ссылка одна и та же насквозь.
-        let seen: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let seen: RefCell<Vec<IncomingUrl>> = RefCell::new(Vec::new());
         let settings_calls = Cell::new(0);
         let code = drive_routes(
-            "https://example.com/a".to_string(),
+            // Force Picker на первом проходе: пустой picker → настройки не
+            // должны его терять — это то же открытие ссылки.
+            msg("https://example.com/a", true),
             |url| {
                 seen.borrow_mut().push(url.clone());
                 if seen.borrow().len() <= 2 {
@@ -467,9 +531,9 @@ mod tests {
         assert_eq!(
             *seen.borrow(),
             [
-                "https://example.com/a".to_string(),
-                "https://example.com/a".to_string(),
-                "https://example.com/a".to_string(),
+                msg("https://example.com/a", true),
+                msg("https://example.com/a", true),
+                msg("https://example.com/a", true),
             ]
         );
     }
@@ -477,32 +541,33 @@ mod tests {
     #[test]
     fn drive_routes_settings_address_wins_and_errors_stop() {
         // Адрес из настроек (тест-кнопка/IPC, last-wins) идёт в повторный проход.
-        let seen: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let seen: RefCell<Vec<IncomingUrl>> = RefCell::new(Vec::new());
         let code = drive_routes(
-            "https://example.com/a".to_string(),
+            msg("https://example.com/a", false),
             |url| {
                 let first = seen.borrow().is_empty();
-                seen.borrow_mut().push(url);
+                seen.borrow_mut().push(url.clone());
                 if first {
-                    RouteStep::OpenSettings("https://example.com/a".to_string())
+                    RouteStep::OpenSettings(url)
                 } else {
                     RouteStep::Done(ExitCode::from(3))
                 }
             },
-            || Ok(Some("https://example.com/b".to_string())),
+            || Ok(Some(msg("https://example.com/b", true))),
         );
         assert_eq!(code, ExitCode::from(3));
+        // Побеждает весь запрос из настроек, включая его force_picker.
         assert_eq!(
             *seen.borrow(),
             [
-                "https://example.com/a".to_string(),
-                "https://example.com/b".to_string(),
+                msg("https://example.com/a", false),
+                msg("https://example.com/b", true),
             ]
         );
         // Ошибка окна настроек — код выхода сразу, повторного прохода нет.
         let routes = Cell::new(0);
         let code = drive_routes(
-            "https://example.com/a".to_string(),
+            msg("https://example.com/a", false),
             |url| {
                 routes.set(routes.get() + 1);
                 RouteStep::OpenSettings(url)
@@ -520,7 +585,7 @@ mod tests {
         let routes = Cell::new(0);
         let settings_calls = Cell::new(0);
         let code = drive_routes(
-            "https://example.com/a".to_string(),
+            msg("https://example.com/a", false),
             |url| {
                 routes.set(routes.get() + 1);
                 if routes.get() <= 50 {
