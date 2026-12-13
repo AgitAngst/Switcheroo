@@ -100,16 +100,25 @@ pub enum RouteDecision {
     Suppress,
     /// Открыть сразу в этом браузере (профиль — как у правила/запасной
     /// цели; `None` — эффективный профиль по умолчанию браузера).
+    /// `app_window` — намерение окна приложения: ставится ядром только от
+    /// совпавшего правила с этим флагом и никогда от запасного режима
+    /// (единственный запущенный/запасной браузер режима не наследуют);
+    /// вызывающий пропускает запуск через гейт окна приложения.
     Direct {
         target: String,
         profile: Option<ProfileRef>,
         cause: DirectCause,
+        app_window: bool,
     },
     /// Показать окно выбора; предвыбор — если цель видна в списке
     /// вызывающего (невидимую цель вызывающий откатывает как раньше).
+    /// `app_window` — намерение окна приложения у точного предвыбора
+    /// совпавшего правила (только поддерживаемая комбинация у вызывающего);
+    /// у действий без правила и у «Не открывать» под Shift — всегда `false`.
     Picker {
         preselect: Option<PreselectTarget>,
         reason: PickerReason,
+        app_window: bool,
     },
 }
 
@@ -182,6 +191,9 @@ where
             return RouteDecision::Picker {
                 preselect: Some(preselect),
                 reason: PickerReason::Plain,
+                // «Не открывать» окна приложения не несёт даже под Shift:
+                // вынужденный показ запускает выбор обычным путём (#9).
+                app_window: rule.app_window && rule.action != RuleAction::DoNothing,
             };
         }
         return match rule.action {
@@ -189,6 +201,7 @@ where
             RuleAction::ShowPicker => RouteDecision::Picker {
                 preselect: Some(preselect),
                 reason: PickerReason::Plain,
+                app_window: rule.app_window,
             },
             RuleAction::Open => match find_candidate(candidates, &rule.target) {
                 Some(c) if c.exists => {
@@ -197,17 +210,20 @@ where
                             target: rule.target.clone(),
                             profile: rule.profile.clone(),
                             cause: DirectCause::Rule,
+                            app_window: rule.app_window,
                         }
                     } else {
                         RouteDecision::Picker {
                             preselect: Some(preselect),
                             reason: PickerReason::RuleProfileUnavailable,
+                            app_window: false,
                         }
                     }
                 }
                 _ => RouteDecision::Picker {
                     preselect: Some(preselect),
                     reason: PickerReason::RuleBrowserUnavailable,
+                    app_window: false,
                 },
             },
         };
@@ -218,18 +234,23 @@ where
         return RouteDecision::Picker {
             preselect: would_be_direct_target(mode, fallback, candidates),
             reason: PickerReason::Plain,
+            // Без совпавшего правила намерения окна приложения нет никогда:
+            // запасной запуск режима не наследует (#9, утечка исключена).
+            app_window: false,
         };
     }
     match mode {
         NoMatchAction::Picker => RouteDecision::Picker {
             preselect: None,
             reason: PickerReason::Plain,
+            app_window: false,
         },
         NoMatchAction::OnlyRunningBrowser => match only_running(candidates) {
             Some(c) => RouteDecision::Direct {
                 target: c.norm.clone(),
                 profile: None,
                 cause: DirectCause::OnlyRunningBrowser,
+                app_window: false,
             },
             None => {
                 let any_running = candidates
@@ -242,6 +263,7 @@ where
                     } else {
                         PickerReason::NoRunningBrowser
                     },
+                    app_window: false,
                 }
             }
         },
@@ -250,6 +272,7 @@ where
                 return RouteDecision::Picker {
                     preselect: None,
                     reason: PickerReason::FallbackNotSelected,
+                    app_window: false,
                 };
             };
             let preselect = PreselectTarget::of(&fb.browser, fb.profile.clone());
@@ -260,17 +283,20 @@ where
                             target: fb.browser.clone(),
                             profile: fb.profile.clone(),
                             cause: DirectCause::FallbackBrowser,
+                            app_window: false,
                         }
                     } else {
                         RouteDecision::Picker {
                             preselect: Some(preselect),
                             reason: PickerReason::FallbackProfileUnavailable,
+                            app_window: false,
                         }
                     }
                 }
                 _ => RouteDecision::Picker {
                     preselect: Some(preselect),
                     reason: PickerReason::FallbackUnavailable,
+                    app_window: false,
                 },
             }
         }
@@ -298,6 +324,7 @@ mod tests {
             profile: None,
             action,
             source_exe: None,
+            app_window: false,
         }
     }
 
@@ -359,6 +386,7 @@ mod tests {
                 target: candidates[1].norm.clone(),
                 profile: None,
                 cause: DirectCause::FallbackBrowser,
+                app_window: false,
             }
         );
         // А единственный запущенный скрытого не считает: видимых запущенных нет.
@@ -393,6 +421,7 @@ mod tests {
             RouteDecision::Picker {
                 preselect: None,
                 reason: PickerReason::Plain,
+                app_window: false,
             }
         );
     }
@@ -417,6 +446,7 @@ mod tests {
                 target: "b".to_string(),
                 profile: None,
                 cause: DirectCause::OnlyRunningBrowser,
+                app_window: false,
             }
         );
     }
@@ -440,6 +470,7 @@ mod tests {
             RouteDecision::Picker {
                 preselect: None,
                 reason: PickerReason::MultipleRunningBrowsers,
+                app_window: false,
             }
         );
         // Ни одного запущенного — тоже окно.
@@ -456,6 +487,7 @@ mod tests {
             RouteDecision::Picker {
                 preselect: None,
                 reason: PickerReason::NoRunningBrowser,
+                app_window: false,
             }
         );
         // Запущенный, но exe отсутствует — недоступен, не кандидат.
@@ -513,6 +545,7 @@ mod tests {
                 target: "b".to_string(),
                 profile: None,
                 cause: DirectCause::OnlyRunningBrowser,
+                app_window: false,
             }
         );
     }
@@ -540,6 +573,7 @@ mod tests {
                 target: "b".to_string(),
                 profile: Some(profile_ref("Profile 2")),
                 cause: DirectCause::FallbackBrowser,
+                app_window: false,
             }
         );
     }
@@ -559,6 +593,7 @@ mod tests {
             RouteDecision::Picker {
                 preselect: None,
                 reason: PickerReason::FallbackNotSelected,
+                app_window: false,
             }
         );
         // Цель не найдена в списке — окно с её предвыбором-целью (вызывающий
@@ -579,6 +614,7 @@ mod tests {
             RouteDecision::Picker {
                 preselect: Some(PreselectTarget::of("gone", None)),
                 reason: PickerReason::FallbackUnavailable,
+                app_window: false,
             }
         );
         // Цель есть, но exe отсутствует — окно, не запуск.
@@ -617,6 +653,7 @@ mod tests {
             RouteDecision::Picker {
                 preselect: Some(PreselectTarget::of("a", Some(profile_ref("Profile 9")))),
                 reason: PickerReason::FallbackProfileUnavailable,
+                app_window: false,
             }
         );
     }
@@ -645,6 +682,7 @@ mod tests {
                 target: "rule".to_string(),
                 profile: None,
                 cause: DirectCause::Rule,
+                app_window: false,
             }
         );
         // «Не открывать» уважается настройкой «если нет совпадений»: совпадение есть.
@@ -672,6 +710,7 @@ mod tests {
             RouteDecision::Picker {
                 preselect: Some(PreselectTarget::of("rule", None)),
                 reason: PickerReason::Plain,
+                app_window: false,
             }
         );
     }
@@ -722,8 +761,138 @@ mod tests {
             RouteDecision::Picker {
                 preselect: Some(PreselectTarget::of("rule", Some(profile_ref("Profile 9")))),
                 reason: PickerReason::RuleProfileUnavailable,
+                app_window: false,
             }
         );
+    }
+
+    #[test]
+    fn app_window_only_from_matched_rule_never_from_fallback_modes() {
+        // Пересечение #9×#10: намерение окна приложения ставит только
+        // совпавшее правило; запасные режимы и Shift без правила — никогда.
+        let mut app_rule = rule("rule", RuleAction::Open);
+        app_rule.app_window = true;
+        let candidates = [
+            candidate("rule", true, true, true),
+            candidate("fb", true, true, true),
+        ];
+        let fb = FallbackTarget {
+            browser: "fb".to_string(),
+            profile: None,
+        };
+        // Прямой запуск app-правила несёт намерение.
+        assert!(matches!(
+            decide(
+                Some(&app_rule),
+                false,
+                NoMatchAction::FallbackBrowser,
+                Some(&fb),
+                &candidates,
+                always
+            ),
+            RouteDecision::Direct {
+                app_window: true,
+                cause: DirectCause::Rule,
+                ..
+            }
+        ));
+        // «Показать выбор» app-правила — picker с намерением у предвыбора.
+        let mut show_app = rule("rule", RuleAction::ShowPicker);
+        show_app.app_window = true;
+        assert!(matches!(
+            decide(
+                Some(&show_app),
+                false,
+                NoMatchAction::Picker,
+                None,
+                &candidates,
+                always
+            ),
+            RouteDecision::Picker {
+                app_window: true,
+                ..
+            }
+        ));
+        // Shift поверх app-правила «Открыть сразу» — picker с намерением.
+        assert!(matches!(
+            decide(
+                Some(&app_rule),
+                true,
+                NoMatchAction::Picker,
+                None,
+                &candidates,
+                always
+            ),
+            RouteDecision::Picker {
+                app_window: true,
+                ..
+            }
+        ));
+        // Shift поверх «Не открывать» (app-флаг импортом) — picker без намерения.
+        let mut nothing_app = rule("rule", RuleAction::DoNothing);
+        nothing_app.app_window = true;
+        assert_eq!(
+            decide(
+                Some(&nothing_app),
+                true,
+                NoMatchAction::Picker,
+                None,
+                &candidates,
+                always
+            ),
+            RouteDecision::Picker {
+                preselect: Some(PreselectTarget::of("rule", None)),
+                reason: PickerReason::Plain,
+                app_window: false,
+            }
+        );
+        // Без правила: запасной/browser и единственный запущенный — без app.
+        assert!(matches!(
+            decide(
+                None,
+                false,
+                NoMatchAction::FallbackBrowser,
+                Some(&fb),
+                &candidates,
+                always
+            ),
+            RouteDecision::Direct {
+                app_window: false,
+                cause: DirectCause::FallbackBrowser,
+                ..
+            }
+        ));
+        assert!(matches!(
+            decide(
+                None,
+                true,
+                NoMatchAction::FallbackBrowser,
+                Some(&fb),
+                &candidates,
+                always
+            ),
+            RouteDecision::Picker {
+                app_window: false,
+                ..
+            }
+        ));
+        // Недоступная цель app-правила — picker без намерения (как раньше у #9).
+        let missing = [candidate("other", true, true, false)];
+        assert!(matches!(
+            decide(
+                Some(&app_rule),
+                false,
+                NoMatchAction::Picker,
+                None,
+                &missing,
+                always
+            ),
+            RouteDecision::Picker {
+                reason: PickerReason::RuleBrowserUnavailable,
+                app_window: false,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -752,6 +921,7 @@ mod tests {
                 RouteDecision::Picker {
                     preselect: Some(PreselectTarget::of("rule", None)),
                     reason: PickerReason::Plain,
+                    app_window: false,
                 },
                 "Shift поверх {action:?}"
             );
@@ -770,6 +940,7 @@ mod tests {
             RouteDecision::Picker {
                 preselect: Some(PreselectTarget::of("fb", Some(profile_ref("Profile 1")))),
                 reason: PickerReason::Plain,
+                app_window: false,
             }
         );
         // Shift поверх единственного запущенного — окно с его предвыбором.
@@ -785,6 +956,7 @@ mod tests {
             RouteDecision::Picker {
                 preselect: Some(PreselectTarget::of("run", None)),
                 reason: PickerReason::Plain,
+                app_window: false,
             }
         );
         // Shift в обычном режиме — просто окно, предвыбора нет.
@@ -793,6 +965,7 @@ mod tests {
             RouteDecision::Picker {
                 preselect: None,
                 reason: PickerReason::Plain,
+                app_window: false,
             }
         );
     }

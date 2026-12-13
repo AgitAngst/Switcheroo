@@ -614,6 +614,7 @@ pub fn upsert_rule(
             profile,
             action: crate::rules::RuleAction::Open,
             source_exe: None,
+            app_window: false,
         },
     );
 }
@@ -919,6 +920,7 @@ mod tests {
                 }),
                 action: crate::rules::RuleAction::ShowPicker,
                 source_exe: None,
+                app_window: false,
             }],
             profiles: vec![BrowserProfiles {
                 browser: normalize_exe(r"C:\Tools\mine.exe"),
@@ -1247,6 +1249,7 @@ mod tests {
             profile: None,
             action: crate::rules::RuleAction::Open,
             source_exe: None,
+            app_window: false,
         }
     }
 

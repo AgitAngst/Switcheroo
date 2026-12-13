@@ -176,6 +176,7 @@ fn synthetic_rule(target: &str, profile: Option<rules::ProfileRef>) -> rules::Ru
         profile,
         action: rules::RuleAction::Open,
         source_exe: None,
+        app_window: false,
     }
 }
 
@@ -199,28 +200,58 @@ fn route_discovered(
 
 /// Прямой запуск решения `no_match::decide`: браузер полного списка
 /// (скрытый правилу/запасной цели не помеха — как раньше у правил),
-/// профиль разрешён тем же `resolve_rule`; ошибка — текстом вызывающему
-/// в окно выбора.
+/// профиль разрешён тем же `resolve_rule`; ошибка — вызывающему в окно
+/// выбора парой «текст, намерение окна приложения уцелело». Намерение
+/// уцелевает только когда поддерживаемый гейт окна приложения прошёл,
+/// а спавн отказал (повтор в picker покажет ту же ошибку); заблокированный
+/// гейт намерения не несёт — выбор там запускается обычно. Окно приложения
+/// ставит ядром только совпавшее правило (`cause == Rule`), запасной
+/// запуск сюда приходит с `app_window == false` и идёт обычным путём.
 fn try_direct_launch(
     config: &config::Settings,
     full: &[browsers::Browser],
     target_norm: &str,
     profile: &Option<rules::ProfileRef>,
+    app_window: bool,
     launch_url: &str,
-) -> Result<(), String> {
+) -> Result<(), (String, bool)> {
     let browser = full
         .iter()
         .find(|b| browsers::normalize_exe(&b.exe) == target_norm)
-        .ok_or_else(|| "browser not found".to_string())?;
+        .ok_or_else(|| ("browser not found".to_string(), false))?;
     if !browser.exists {
-        return Err("browser unavailable".to_string());
+        return Err(("browser unavailable".to_string(), false));
     }
     let disc = route_discovered(config, browser);
     let prefs = config.profiles_for(target_norm).cloned();
     let synthetic = synthetic_rule(target_norm, profile.clone());
     let (status, resolved) = profiles::resolve_rule(&synthetic, &disc, prefs.as_ref());
     if status != profiles::RuleResolve::Launch {
-        return Err("profile not found".to_string());
+        return Err(("profile not found".to_string(), false));
+    }
+    if app_window {
+        let is_custom = config
+            .custom
+            .iter()
+            .any(|c| config::custom_norm(&c.command) == target_norm);
+        return match profiles::app_gate_resolved(&resolved, &disc, &browser.exe, is_custom, true) {
+            profiles::AppGate::Allowed => browsers::launch_app_choice(
+                browser,
+                launch_url,
+                &resolved.args,
+                &browsers::current_env(),
+            )
+            .map(|_child| ())
+            .map_err(|err| (err.to_string(), true)),
+            profiles::AppGate::BlockedByContainer => Err((
+                "app window in a container is unavailable for this rule".to_string(),
+                false,
+            )),
+            profiles::AppGate::BlockedUnknownBrowser => Err((
+                "app window is not supported for this browser".to_string(),
+                false,
+            )),
+        };
     }
     let transformed = resolved
         .container_name
@@ -234,7 +265,37 @@ fn try_direct_launch(
         &browsers::current_env(),
     )
     .map(|_child| ())
-    .map_err(|err| err.to_string())
+    .map_err(|err| (err.to_string(), false))
+}
+
+/// Намерение окна приложения для picker из предвыбора решения: только
+/// цель совпавшего правила, видимая в picker, поддерживаемого браузера
+/// и без контейнера в профиле цели (#9). Запасной предвыбор сюда не
+/// попадает — вызывающий передаёт его только с `app_window` решения.
+fn app_preselect_for(
+    config: &config::Settings,
+    picked: &[browsers::Browser],
+    preselect: &no_match::PreselectTarget,
+) -> Option<picker::AppPreselect> {
+    if preselect
+        .profile
+        .as_ref()
+        .is_some_and(|pr| pr.container.is_some())
+    {
+        return None;
+    }
+    let idx = picked
+        .iter()
+        .position(|b| browsers::normalize_exe(&b.exe) == preselect.target)?;
+    let browser = &picked[idx];
+    let is_custom = config
+        .custom
+        .iter()
+        .any(|c| config::custom_norm(&c.command) == preselect.target);
+    profiles::app_window_supported(&browser.exe, is_custom).then_some(picker::AppPreselect {
+        browser: idx,
+        profile: preselect.profile.clone(),
+    })
 }
 
 /// Точный выбор предвыбора для открытого окна: профиль/контейнер цели,
@@ -265,6 +326,7 @@ fn open_picker_step(
     all_browsers: Vec<browsers::Browser>,
     config: config::Settings,
     preselect: Option<no_match::PreselectTarget>,
+    app_preselect_target: Option<no_match::PreselectTarget>,
     empty_reason: Option<config::PickerEmptyReason>,
 ) -> RouteStep {
     let selected = preselect
@@ -278,6 +340,9 @@ fn open_picker_step(
     let choice = preselect
         .as_ref()
         .and_then(|pre| preselect_target_choice(&config, &picked, pre));
+    let app_preselect = app_preselect_target
+        .as_ref()
+        .and_then(|pre| app_preselect_for(&config, &picked, pre));
     let (code, retry) = picker::run_picker_with_preselect(
         prepared,
         picked,
@@ -285,6 +350,7 @@ fn open_picker_step(
         config,
         selected,
         choice,
+        app_preselect,
         empty_reason,
     );
     picker_step(code, retry)
@@ -312,9 +378,13 @@ fn run_url(message: ipc::Incoming) -> ExitCode {
 /// при доступной цели и разрешённом профиле, «Показать выбор» — окно с
 /// предвыбором), Shift старше правила и запасной настройки (окно с
 /// предвыбором цели), без совпавшего правила — настройка «если нет
-/// совпадений». Ошибка прямого запуска — окно выбора с предвыбором
-/// неудавшейся цели. Пустой picker может вернуть шаг `OpenSettings` —
-/// цикл в `run_url` откроет настройки и повторит проход.
+/// совпадений». Правило с окном приложения запускает только
+/// поддерживаемую комбинацию и только через `--app=URL` (гейт в
+/// `profiles::app_gate_resolved`); намерение окна приложения несёт только
+/// совпавшее правило и только его точный предвыбор — запасной запуск и
+/// обычный выбор его не наследуют. Ошибка прямого запуска — окно выбора
+/// с предвыбором неудавшейся цели. Пустой picker может вернуть шаг
+/// `OpenSettings` — цикл в `run_url` откроет настройки и повторит проход.
 fn route_once(message: ipc::Incoming) -> RouteStep {
     let url = message.url.clone();
     let config = config::Settings::load();
@@ -381,32 +451,55 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                 target,
                 profile,
                 cause,
+                app_window,
             } => {
                 let launch_url = prepared.launch_url().to_string();
-                match try_direct_launch(&config, &full, &target, &profile, &launch_url) {
+                match try_direct_launch(&config, &full, &target, &profile, app_window, &launch_url)
+                {
                     Ok(()) => return RouteStep::Done(ExitCode::SUCCESS),
-                    Err(err) => {
+                    Err((err, app_intent_survives)) => {
                         // Не угадывать повторно: неудача прямого запуска —
-                        // окно выбора с предвыбором этой цели.
+                        // окно выбора с предвыбором этой цели. Намерение окна
+                        // приложения уцелевает только после отказа спауна
+                        // поддерживаемого запуска (гейт выше); у запасных
+                        // причин `app_window` ядра всегда `false`.
                         let what = match cause {
                             no_match::DirectCause::Rule => "rule",
                             no_match::DirectCause::OnlyRunningBrowser => "only-running fallback",
                             no_match::DirectCause::FallbackBrowser => "fallback browser",
                         };
                         eprintln!("switcheroo: {what} launch failed: {err}");
+                        let failed = no_match::PreselectTarget {
+                            target: target.clone(),
+                            profile: profile.clone(),
+                        };
                         return open_picker_step(
                             prepared,
                             picked,
                             full,
                             config,
-                            Some(no_match::PreselectTarget { target, profile }),
+                            Some(failed.clone()),
+                            app_intent_survives.then_some(failed),
                             empty_reason,
                         );
                     }
                 }
             }
-            no_match::RouteDecision::Picker { preselect, .. } => {
-                return open_picker_step(prepared, picked, full, config, preselect, empty_reason);
+            no_match::RouteDecision::Picker {
+                preselect,
+                app_window,
+                ..
+            } => {
+                let app_target = if app_window { preselect.clone() } else { None };
+                return open_picker_step(
+                    prepared,
+                    picked,
+                    full,
+                    config,
+                    preselect,
+                    app_target,
+                    empty_reason,
+                );
             }
         }
     }
@@ -565,11 +658,14 @@ mod tests {
             profile: None,
             action: rules::RuleAction::Open,
             source_exe: None,
+            app_window: false,
         };
         let mut specific = generic.clone();
         specific.pattern = "example.com:8443/docs/*".to_string();
         specific.target = "specific".to_string();
         specific.action = rules::RuleAction::DoNothing;
+        // Импортированный app-флаг у «Не открывать»: ядро под Shift его не несёт.
+        specific.app_window = true;
         specific.source_exe = Some(r"c:\tools\mail.exe".to_string());
         let rules = [generic, specific];
         // Полный адрес и источник: свой порт/путь + свой источник — специфическое.
@@ -610,6 +706,7 @@ mod tests {
                     profile: None,
                 }),
                 reason: crate::no_match::PickerReason::Plain,
+                app_window: false,
             }
         );
         // Чужой источник на том же адресе — общее правило, Shift предвыбирает его же.

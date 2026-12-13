@@ -47,6 +47,10 @@ fn action_is_open(action: &RuleAction) -> bool {
     *action == RuleAction::Open
 }
 
+fn flag_is_false(flag: &bool) -> bool {
+    !*flag
+}
+
 /// Одно правило из настроек: шаблон, целевой браузер (нормализованный exe), включённость.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
@@ -66,6 +70,14 @@ pub struct Rule {
     /// читаются так же; заголовки окон не хранятся — только путь exe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_exe: Option<String>,
+    /// Открывать отдельным окном приложения Chromium без панелей
+    /// (`--app=URL`): режим запуска цели правила, а не отдельное действие.
+    /// Работает только для известных поддерживаемых браузеров (см.
+    /// `profiles::app_window_supported`); неподдерживаемая комбинация
+    /// прямого запуска не делает. Старые JSON без поля — `false`, прежнее
+    /// поведение; `false` в JSON не пишется.
+    #[serde(default, skip_serializing_if = "flag_is_false")]
+    pub app_window: bool,
 }
 
 fn default_enabled() -> bool {
@@ -798,6 +810,7 @@ mod tests {
             profile: None,
             action: RuleAction::Open,
             source_exe: None,
+            app_window: false,
         }
     }
 
@@ -1038,6 +1051,36 @@ mod tests {
         let mut open = rule("example.com");
         open.action = RuleAction::Open;
         assert!(!serde_json::to_string(&open).unwrap().contains("action"));
+    }
+
+    #[test]
+    fn app_window_defaults_false_in_old_json_and_roundtrips() {
+        // Старый settings.json без поля: окно приложения выключено, как раньше.
+        let old: Rule = serde_json::from_str(
+            r#"{"pattern":"example.com","target":"c:\\x\\a.exe","enabled":true}"#,
+        )
+        .unwrap();
+        assert!(!old.app_window);
+        assert!(
+            !serde_json::to_string(&old).unwrap().contains("app_window"),
+            "false в JSON не пишется: прежний формат не меняется"
+        );
+        let app: Rule = serde_json::from_str(
+            r#"{"pattern":"example.com","target":"t","enabled":true,"app_window":true}"#,
+        )
+        .unwrap();
+        assert!(app.app_window);
+        assert!(
+            serde_json::to_string(&app)
+                .unwrap()
+                .contains("\"app_window\":true")
+        );
+        // Явный false в файле читается как отсутствие флага.
+        let off: Rule = serde_json::from_str(
+            r#"{"pattern":"example.com","target":"t","enabled":true,"app_window":false}"#,
+        )
+        .unwrap();
+        assert!(!off.app_window);
     }
 
     #[test]

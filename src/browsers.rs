@@ -482,6 +482,51 @@ pub fn launch_choice(
     Command::new(exe).args(args).spawn()
 }
 
+/// Аргументы запуска отдельным окном приложения Chromium (`--app=URL`):
+/// шаблон браузера без URL-составляющих и с дополнительными аргументами
+/// (профиль, приватный флаг — вызывающий уже пропустил их через гейты)
+/// перед единственным итоговым `--app=URL`. URL-токены шаблона
+/// (`%1`/`%s`, в том числе внутри большего аргумента) отбрасываются вместе
+/// с предшествующим им URL-переключателем (`--single-argument`, `-url`),
+/// иначе адрес оказался бы в аргументах дважды или переключатель взял бы
+/// следующий аргумент за адрес. URL вставляется ровно один раз — значением
+/// `--app=`, без отдельного голого аргумента.
+pub fn app_launch_args(template: &[String], extra_args: &[String], url: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in template {
+        if token.contains("%1") || token.contains("%s") {
+            if out.last().is_some_and(|last| is_url_value_switch(last)) {
+                out.pop();
+            }
+            continue;
+        }
+        out.push(token.clone());
+    }
+    out.extend(extra_args.iter().cloned());
+    out.push(format!("--app={url}"));
+    out
+}
+
+/// Запуск отдельным окном приложения: как [`launch_choice`], но адрес уходит
+/// единственным аргументом `--app=URL` (см. [`app_launch_args`]); трансформы
+/// URL (контейнеры) здесь не поддерживаются — вызывающий пропускает запуск
+/// через гейт окна приложения до вызова.
+pub fn launch_app_choice(
+    browser: &Browser,
+    url: &str,
+    extra_args: &[String],
+    env: &BTreeMap<String, String>,
+) -> std::io::Result<Child> {
+    let exe = expand_env(&browser.exe, env);
+    let template: Vec<String> = browser
+        .arg_template
+        .iter()
+        .map(|a| expand_env(a, env))
+        .collect();
+    let args = app_launch_args(&template, extra_args, url);
+    Command::new(exe).args(args).spawn()
+}
+
 /// Аргументы explorer для папки браузера: существующий exe выделяется в своей
 /// папке (`/select,<exe>`), отсутствующий — открывается родительский каталог.
 #[cfg(any(windows, test))]
@@ -856,6 +901,61 @@ mod tests {
             ["C:/Program Files/Example"]
         );
         assert_eq!(explorer_folder_args("example.exe", false), ["."]);
+    }
+
+    #[test]
+    fn app_launch_args_url_exactly_once_as_app_value() {
+        // Шаблон Chromium `--single-argument %1`: переключатель и плейсхолдер
+        // убраны, профиль и приватный флаг — перед единственным --app=URL.
+        let args = app_launch_args(
+            &["--single-argument".into(), "%1".into()],
+            &[
+                "--profile-directory=Profile 2".to_string(),
+                "--incognito".to_string(),
+            ],
+            "https://example.com/a?x=1&y=2",
+        );
+        assert_eq!(
+            args,
+            [
+                "--profile-directory=Profile 2",
+                "--incognito",
+                "--app=https://example.com/a?x=1&y=2"
+            ]
+        );
+        assert_eq!(
+            args.iter().filter(|a| a.contains("example.com")).count(),
+            1,
+            "URL ровно один раз: {args:?}"
+        );
+        // Без плейсхолдера и без переключателя: шаблонные флаги сохранены,
+        // голый URL последним аргументом не добавляется.
+        assert_eq!(
+            app_launch_args(&["--flag".into()], &[], "https://example.com/"),
+            ["--flag", "--app=https://example.com/"]
+        );
+        assert_eq!(
+            app_launch_args(&[], &[], "https://example.com/"),
+            ["--app=https://example.com/"]
+        );
+        // Плейсхолдер внутри большего аргумента: токен отброшен целиком.
+        assert_eq!(
+            app_launch_args(
+                &["--url=%1".into(), "--flag".into()],
+                &[],
+                "https://example.com/"
+            ),
+            ["--flag", "--app=https://example.com/"]
+        );
+        // -url %s: переключатель снят вместе с плейсхолдером (как --single-argument).
+        assert_eq!(
+            app_launch_args(
+                &["-osint".into(), "-url".into(), "%s".into()],
+                &[],
+                "https://example.com/"
+            ),
+            ["-osint", "--app=https://example.com/"]
+        );
     }
 
     #[test]

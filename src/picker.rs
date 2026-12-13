@@ -198,6 +198,18 @@ const STRINGS: &[(&str, &str)] = &[
         "Приватный запуск недоступен: нет известного флага приватного запуска для этого браузера; ссылка не открыта. Откройте ссылку обычным выбором строки.",
         "Private launch unavailable: there is no known private-launch flag for this browser; the link was not opened. Open the link with a normal row choice.",
     ),
+    (
+        "Окно приложения в контейнере недоступно: окно приложения не поддерживает контейнеры; ссылка не открыта.",
+        "App window in a container unavailable: an app window does not support containers; the link was not opened.",
+    ),
+    (
+        "Окно приложения недоступно: этот браузер не поддерживает запуск отдельным окном приложения; ссылка не открыта. Откройте ссылку обычным выбором строки.",
+        "App window unavailable: this browser does not support opening in a separate app window; the link was not opened. Open the link with a normal row choice.",
+    ),
+    (
+        "Приватно в отдельном окне приложения не открывается: совместный запуск окна приложения с приватным флагом не подтверждён; ссылка не открыта. Чтобы открыть приватно без окна приложения, повторите это действие (Alt+цифра или маску) — браузер откроется приватно обычным окном.",
+        "Cannot open privately in a separate app window: combining an app window with a private flag is not confirmed; the link was not opened. To open privately without an app window, repeat this action (Alt+digit or the mask) — the browser will open privately in a normal window.",
+    ),
     ("Очищены параметры: {}", "Removed parameters: {}"),
     ("Показана исходная ссылка", "Showing the original link"),
     ("Оригинал", "Original"),
@@ -1256,6 +1268,45 @@ impl PreparedUrl {
     }
 }
 
+/// Цель правила с включённым окном приложения, предвыбранная в этом показе:
+/// браузер правила и его профиль из правила (`None` — строка браузера).
+/// Подтверждение выбора, совпадающего с целью, запускается отдельным окном
+/// приложения; любой другой выбор — обычным путём этого выбора.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AppPreselect {
+    pub browser: usize,
+    pub profile: Option<crate::rules::ProfileRef>,
+}
+
+impl AppPreselect {
+    /// Совпадает ли выбор picker с целью окна приложения правила: тот же
+    /// браузер и — при профиле правила — тот же профиль/контейнер выбора;
+    /// без профиля правила окну приложения соответствует только строка
+    /// браузера (подстрока чужого профиля — обычный запуск этого выбора).
+    pub fn matches(&self, choice: &crate::profiles::Choice) -> bool {
+        if choice.browser != self.browser {
+            return false;
+        }
+        match &self.profile {
+            None => choice.kind == crate::profiles::ChoiceKind::Browser,
+            Some(pr) => {
+                choice.profile.as_deref() == Some(pr.profile.as_str())
+                    && choice.container == pr.container
+            }
+        }
+    }
+}
+
+/// Совпадение выборов picker по составу (браузер, род, профиль, контейнер) —
+/// для отказа сочетания app+приватность и его явного повтора: смена строки
+/// выбора тем же браузером повтором не считается.
+fn same_choice(a: &crate::profiles::Choice, b: &crate::profiles::Choice) -> bool {
+    a.browser == b.browser
+        && a.kind == b.kind
+        && a.profile == b.profile
+        && a.container == b.container
+}
+
 struct PickerApp {
     /// Внутренний адрес запуска по умолчанию: очищенный настоящий адрес
     /// распутанной цепочки (или сам вход без обёртки). Оригинал до очистки
@@ -1289,6 +1340,17 @@ struct PickerApp {
     /// адрес не запускается напрямую, а показывает окно с предвыбором
     /// (см. `apply_incoming_message`).
     force_picker: bool,
+    /// Цель правила с окном приложения в этом показе (`None` — запуск
+    /// целиком обычный). Задаётся маршрутом предвыбора («Показать выбор»,
+    /// Shift поверх прямого правила, принятый по IPC адрес) только для
+    /// поддерживаемой комбинации; при замене адреса целиком заменяется.
+    app_preselect: Option<AppPreselect>,
+    /// Выбор, которому уже показали отказ сочетания «окно приложения +
+    /// приватность» в этом показе: явный повтор приватного действия по нему
+    /// (кнопка «Повторить», Alt+цифра, маска) открывает приватно без окна
+    /// приложения. Сбрасывается сменой адреса, обычным запуском и отказом
+    /// от попытки («Выбрать другой»).
+    app_privacy_declined: Option<crate::profiles::Choice>,
     browsers: Vec<Browser>,
     /// Полный список на момент показа (включая скрытые из окна выбора,
     /// без удалённых): явная цель принятого по IPC адреса — правило или
@@ -1473,6 +1535,7 @@ impl PickerApp {
         selected: usize,
         discovered: std::collections::HashMap<String, crate::profiles::Discovered>,
         preselect: Option<crate::profiles::Choice>,
+        app_preselect: Option<AppPreselect>,
         mru: crate::mru::MruState,
         empty_reason: Option<PickerEmptyReason>,
         outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::Incoming>>>,
@@ -1565,6 +1628,8 @@ impl PickerApp {
             open_wrapper,
             source_exe,
             force_picker,
+            app_preselect,
+            app_privacy_declined: None,
             browsers,
             all_browsers,
             choices,
@@ -1823,6 +1888,11 @@ impl PickerApp {
                 false
             }
             Ok(new_url) => {
+                // Смена адреса черновиком: намерение окна приложения и отказ
+                // сочетания app+приватность относились к прежнему адресу и
+                // правилу — не переносятся на новый целиком. Подтверждение
+                // того же эффективного адреса режим предвыбора сохраняет.
+                let url_changed = new_url != self.effective_url();
                 self.url = new_url;
                 // Подтверждённый адрес — явный выбор целиком: очищенное
                 // состояние сброшено, переключатель «Оригинал» больше не
@@ -1839,6 +1909,10 @@ impl PickerApp {
                 self.url_edit_focus_pending = false;
                 self.error = None;
                 self.error_retry_privacy = false;
+                self.app_privacy_declined = None;
+                if url_changed {
+                    self.app_preselect = None;
+                }
                 self.remember = false;
                 self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
                 self.warning_on = false;
@@ -2117,6 +2191,8 @@ impl PickerApp {
             source_exe: None,
             force_picker: false,
             all_browsers: demo_list.clone(),
+            app_preselect: None,
+            app_privacy_declined: None,
             browsers: demo_list,
             choices,
             discovered,
@@ -2281,6 +2357,85 @@ impl PickerApp {
             }
             crate::profiles::PrivacyGate::Allowed => {}
         }
+        // Окно приложения по предвыбору правила: только выбор, совпадающий с
+        // целью правила (см. `AppPreselect::matches`), и только после гейта
+        // окна приложения — неподдерживаемую комбинацию обычным запуском не
+        // подставляем и ссылку не открываем вовсе (ни URL, ни MRU, ни правило).
+        // Приватность с окном приложения не совмещаем, пока совместный запуск
+        // (`--app=` + приватный флаг) не подтверждён вживую: первая приватная
+        // попытка по app-цели — отказ без запуска с причиной; явный повтор
+        // того же приватного действия по тому же выбору после этого отказа
+        // открывает приватно обычным окном без окна приложения (см.
+        // `app_privacy_declined`). Обычный запуск отказ не наследует.
+        let app_intent = self
+            .app_preselect
+            .as_ref()
+            .is_some_and(|target| target.matches(&choice));
+        if !privacy {
+            self.app_privacy_declined = None;
+        }
+        let app_privacy_repeat = privacy
+            && self
+                .app_privacy_declined
+                .as_ref()
+                .is_some_and(|declined| same_choice(declined, &choice));
+        let mut launched_app = false;
+        if app_intent {
+            match crate::profiles::app_gate(&choice, &disc, &browser.exe, is_custom, true) {
+                crate::profiles::AppGate::Allowed => {
+                    if privacy && !app_privacy_repeat {
+                        self.app_privacy_declined = Some(choice.clone());
+                        self.error = Some((
+                            browser.name.clone(),
+                            text(
+                                self.lang,
+                                "Приватно в отдельном окне приложения не открывается: совместный запуск окна приложения с приватным флагом не подтверждён; ссылка не открыта. Чтобы открыть приватно без окна приложения, повторите это действие (Alt+цифра или маску) — браузер откроется приватно обычным окном.",
+                            )
+                            .to_string(),
+                        ));
+                        self.error_retry_privacy = true;
+                        let search_visible = self.search_visible();
+                        self.apply_height(ctx, search_visible);
+                        return;
+                    }
+                    if app_privacy_repeat {
+                        // Явный повтор после отказа: приватно, но без окна
+                        // приложения — обычный приватный путь ниже.
+                        self.app_privacy_declined = None;
+                    } else {
+                        launched_app = true;
+                    }
+                }
+                crate::profiles::AppGate::BlockedByContainer => {
+                    self.error = Some((
+                        browser.name.clone(),
+                        text(
+                            self.lang,
+                            "Окно приложения в контейнере недоступно: окно приложения не поддерживает контейнеры; ссылка не открыта.",
+                        )
+                        .to_string(),
+                    ));
+                    self.error_retry_privacy = privacy;
+                    let search_visible = self.search_visible();
+                    self.apply_height(ctx, search_visible);
+                    return;
+                }
+                crate::profiles::AppGate::BlockedUnknownBrowser => {
+                    self.error = Some((
+                        browser.name.clone(),
+                        text(
+                            self.lang,
+                            "Окно приложения недоступно: этот браузер не поддерживает запуск отдельным окном приложения; ссылка не открыта. Откройте ссылку обычным выбором строки.",
+                        )
+                        .to_string(),
+                    ));
+                    self.error_retry_privacy = privacy;
+                    let search_visible = self.search_visible();
+                    self.apply_height(ctx, search_visible);
+                    return;
+                }
+            }
+        }
         let resolved = crate::profiles::resolve_choice_privacy(
             &choice,
             &disc,
@@ -2296,13 +2451,27 @@ impl PickerApp {
             .container_name
             .as_ref()
             .map(|name| crate::profiles::container_url(&launch_url, name));
-        match crate::browsers::launch_choice(
-            &browser,
-            &launch_url,
-            &resolved.args,
-            transformed.as_deref(),
-            &current_env(),
-        ) {
+        // Окно приложения: адрес — один раз значением `--app=`; аргумент
+        // профиля уже стоит перед ним в `resolved.args` (приватного флага
+        // здесь нет — сочетание выше отказано до запуска). Обычный путь
+        // (включая контейнерный трансформ) — как раньше.
+        let launch_result = if launched_app {
+            crate::browsers::launch_app_choice(
+                &browser,
+                &launch_url,
+                &resolved.args,
+                &current_env(),
+            )
+        } else {
+            crate::browsers::launch_choice(
+                &browser,
+                &launch_url,
+                &resolved.args,
+                transformed.as_deref(),
+                &current_env(),
+            )
+        };
+        match launch_result {
             Ok(_child) => {
                 // Браузер открыт: дальше в этом показе запуска не будет
                 // (см. guard в начале `confirm_with`), что бы ни отказало
@@ -2330,6 +2499,12 @@ impl PickerApp {
                     let stored =
                         crate::profiles::stored_profile_ref(&choice, &disc, prefs.as_ref());
                     crate::config::upsert_rule(&mut self.config, &host, &browser.exe, stored);
+                    // Запомненное правило воспроизводит только что сделанный
+                    // запуск: окно приложения по предвыбору — тем же флагом
+                    // (upsert всегда вставляет новое правило первым).
+                    if launched_app && let Some(remembered) = self.config.rules.first_mut() {
+                        remembered.app_window = true;
+                    }
                     match self.persist_config() {
                         Ok(()) => {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2529,6 +2704,7 @@ impl PickerApp {
                     profile: None,
                     action: crate::rules::RuleAction::Open,
                     source_exe: None,
+                    app_window: false,
                 });
             }
             self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
@@ -3788,6 +3964,8 @@ impl PickerApp {
         self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
         self.error = None;
         self.error_retry_privacy = false;
+        self.app_preselect = None;
+        self.app_privacy_declined = None;
         // Новый адрес — новый показ по смыслу: прежний успешный запуск и его
         // ошибка сохранения к нему не относятся.
         self.launched = false;
@@ -3801,6 +3979,7 @@ impl PickerApp {
         ctx.memory_mut(|m| m.surrender_focus(search_id()));
         // Каждое плечо решения присваивает предвыбор или завершает показ (`Suppress`/успешный запуск).
         let preselect_browser: Option<usize>;
+        let mut app_exact_idx: Option<usize> = None;
         // Единое ядро маршрута — то же, что у CLI-входа (`main::route_once`
         // и `no_match::decide`): полный адрес + источник принятого сообщения.
         // Кандидаты — полный набор показа (`all_browsers`, включая скрытые
@@ -3808,7 +3987,10 @@ impl PickerApp {
         // снимок процессов на этот запрос, а не снимок показа: набор
         // запущенных мог измениться, пока окно было открыто. Правило старше
         // запасной настройки, Shift старше обоих; «Не открывать» гасит
-        // запуск и здесь.
+        // запуск и здесь. Окно приложения несёт только совпавшее правило
+        // (`app_window` решения) и только его точный предвыбор: `app_preselect`
+        // сброшен выше на новый адрес целиком, запасной запуск намерения
+        // не ставит.
         let hit = crate::rules::best_rule_for_url_source(
             &url,
             &self.config.rules,
@@ -3854,6 +4036,7 @@ impl PickerApp {
                     profile: profile.cloned(),
                     action: crate::rules::RuleAction::Open,
                     source_exe: None,
+                    app_window: false,
                 };
                 crate::profiles::resolve_rule(&synthetic, &disc, prefs.as_ref()).0
                     == crate::profiles::RuleResolve::Launch
@@ -3870,6 +4053,7 @@ impl PickerApp {
                 target,
                 profile,
                 cause,
+                app_window,
             } => {
                 // Цель ищется в полном наборе: скрытая явная цель (правило
                 // или запасной браузер) запускается и отсюда, как с
@@ -3890,58 +4074,170 @@ impl PickerApp {
                         pattern: String::new(),
                         target: target.clone(),
                         enabled: true,
-                        profile,
+                        profile: profile.clone(),
                         action: crate::rules::RuleAction::Open,
                         source_exe: None,
+                        app_window: false,
                     };
                     let (status, resolved) =
                         crate::profiles::resolve_rule(&synthetic, &disc, prefs.as_ref());
                     if status == crate::profiles::RuleResolve::Launch {
-                        let launch_url = self.launch_url().to_string();
-                        let transformed = resolved
-                            .container_name
-                            .as_ref()
-                            .map(|name| crate::profiles::container_url(&launch_url, name));
-                        match crate::browsers::launch_choice(
-                            &browser,
-                            &launch_url,
-                            &resolved.args,
-                            transformed.as_deref(),
-                            &current_env(),
-                        ) {
-                            Ok(_child) => {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                                return true;
-                            }
-                            Err(err) => {
-                                let what = match cause {
-                                    crate::no_match::DirectCause::Rule => "rule",
-                                    crate::no_match::DirectCause::OnlyRunningBrowser => {
-                                        "only-running fallback"
-                                    }
-                                    crate::no_match::DirectCause::FallbackBrowser => {
-                                        "fallback browser"
-                                    }
+                        let is_custom = self.choice_is_custom(&target);
+                        let gate = if app_window {
+                            crate::profiles::app_gate_resolved(
+                                &resolved,
+                                &disc,
+                                &browser.exe,
+                                is_custom,
+                                true,
+                            )
+                        } else {
+                            crate::profiles::AppGate::Allowed
+                        };
+                        match gate {
+                            crate::profiles::AppGate::Allowed => {
+                                // Намерение окна приложения уцелевает показом
+                                // только после отказа спауна поддерживаемого
+                                // запуска; заблокированный гейт его не ставит.
+                                if app_window && let Some(bi) = preselect_browser {
+                                    self.app_preselect = Some(AppPreselect {
+                                        browser: bi,
+                                        profile: profile.clone(),
+                                    });
+                                }
+                                let launch_url = self.launch_url().to_string();
+                                let transformed = resolved
+                                    .container_name
+                                    .as_ref()
+                                    .map(|name| crate::profiles::container_url(&launch_url, name));
+                                let launch_result = if app_window {
+                                    crate::browsers::launch_app_choice(
+                                        &browser,
+                                        &launch_url,
+                                        &resolved.args,
+                                        &current_env(),
+                                    )
+                                } else {
+                                    crate::browsers::launch_choice(
+                                        &browser,
+                                        &launch_url,
+                                        &resolved.args,
+                                        transformed.as_deref(),
+                                        &current_env(),
+                                    )
                                 };
-                                eprintln!("switcheroo: {what} launch failed: {err}");
+                                match launch_result {
+                                    Ok(_child) => {
+                                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                        return true;
+                                    }
+                                    Err(err) => {
+                                        let what = match cause {
+                                            crate::no_match::DirectCause::Rule => "rule",
+                                            crate::no_match::DirectCause::OnlyRunningBrowser => {
+                                                "only-running fallback"
+                                            }
+                                            crate::no_match::DirectCause::FallbackBrowser => {
+                                                "fallback browser"
+                                            }
+                                        };
+                                        eprintln!("switcheroo: {what} launch failed: {err}");
+                                    }
+                                }
+                            }
+                            crate::profiles::AppGate::BlockedByContainer => {
+                                eprintln!(
+                                    "switcheroo: app window in a container is unavailable \
+                                     for this rule; falling back to the picker"
+                                );
+                            }
+                            crate::profiles::AppGate::BlockedUnknownBrowser => {
+                                eprintln!(
+                                    "switcheroo: app window is not supported for this \
+                                     browser; falling back to the picker"
+                                );
                             }
                         }
                     }
                 }
             }
-            crate::no_match::RouteDecision::Picker { preselect, .. } => {
-                preselect_browser = preselect.and_then(|pre| {
+            crate::no_match::RouteDecision::Picker {
+                preselect,
+                app_window,
+                ..
+            } => {
+                preselect_browser = preselect.as_ref().and_then(|pre| {
                     self.browsers
                         .iter()
                         .position(|b| crate::browsers::normalize_exe(&b.exe) == pre.target)
                 });
+                // Точный выбор цели окна приложения (#9): намерение ставится
+                // только поддерживаемой комбинации совпавшего правила, а
+                // выбор разворачивается на точный профиль/контейнер цели —
+                // строка браузера его не заменяет. Без `app_window` решения
+                // (запасной режим, «Не открывать» под Shift) намерения нет.
+                if app_window
+                    && let Some(pre) = &preselect
+                    && let Some(bi) = preselect_browser
+                {
+                    let browser = self.browsers[bi].clone();
+                    let disc = self.route_discovered(&browser);
+                    let prefs = self.config.profiles_for(&pre.target).cloned();
+                    let synthetic = crate::rules::Rule {
+                        pattern: String::new(),
+                        target: pre.target.clone(),
+                        enabled: true,
+                        profile: pre.profile.clone(),
+                        action: crate::rules::RuleAction::Open,
+                        source_exe: None,
+                        app_window: false,
+                    };
+                    let (status, resolved) =
+                        crate::profiles::resolve_rule(&synthetic, &disc, prefs.as_ref());
+                    let is_custom = self.choice_is_custom(&pre.target);
+                    let gate = crate::profiles::app_gate_resolved(
+                        &resolved,
+                        &disc,
+                        &browser.exe,
+                        is_custom,
+                        true,
+                    );
+                    if status == crate::profiles::RuleResolve::Launch
+                        && gate == crate::profiles::AppGate::Allowed
+                    {
+                        self.app_preselect = Some(AppPreselect {
+                            browser: bi,
+                            profile: pre.profile.clone(),
+                        });
+                        if let Some(target_choice) = crate::profiles::rule_target_choice(
+                            bi,
+                            &synthetic,
+                            &disc,
+                            prefs.as_ref(),
+                        ) {
+                            let (extra_browsers, extra_profiles) =
+                                preselect_expansions(&self.browsers, Some(&target_choice));
+                            self.expanded_browsers.extend(extra_browsers);
+                            self.expanded_profiles.extend(extra_profiles);
+                            self.rebuild_choices();
+                            app_exact_idx = self.choices.iter().position(|c| {
+                                c.browser == target_choice.browser
+                                    && c.kind == target_choice.kind
+                                    && c.profile == target_choice.profile
+                                    && c.container == target_choice.container
+                            });
+                        }
+                    }
+                }
             }
         }
-        self.selected = preselect_browser
-            .and_then(|bi| {
-                self.choices
-                    .iter()
-                    .position(|c| c.browser == bi && c.kind == crate::profiles::ChoiceKind::Browser)
+        self.selected = app_exact_idx
+            .or_else(|| {
+                preselect_browser.and_then(|bi| {
+                    self.choices.iter().position(|c| {
+                        c.browser == bi && c.kind == crate::profiles::ChoiceKind::Browser
+                    })
+                })
             })
             .unwrap_or(0);
         // MRU нового адреса — как при открытии: правило сильнее, без него
@@ -5041,6 +5337,7 @@ impl eframe::App for PickerApp {
             Some(UiAction::ChooseOther) => {
                 self.error = None;
                 self.error_retry_privacy = false;
+                self.app_privacy_declined = None;
                 let search_visible = self.search_visible();
                 self.apply_height(&ctx, search_visible);
             }
@@ -5125,6 +5422,7 @@ pub fn run_picker(
         config,
         selected,
         None,
+        None,
         empty_reason,
     )
 }
@@ -5132,6 +5430,9 @@ pub fn run_picker(
 /// То же с предвыбором точного выбора правила («Показать выбор»): профиль/
 /// контейнер разворачивается на показ, недоступный выбор откатывается к
 /// строке браузера (`selected` — индекс браузера в `browsers`).
+/// `app_preselect` — цель правила с окном приложения в этом показе: маршрут
+/// задаёт её только для поддерживаемой комбинации.
+#[allow(clippy::too_many_arguments)]
 pub fn run_picker_with_preselect(
     prepared: PreparedUrl,
     browsers: Vec<Browser>,
@@ -5139,6 +5440,7 @@ pub fn run_picker_with_preselect(
     config: crate::config::Settings,
     selected: usize,
     preselect: Option<crate::profiles::Choice>,
+    app_preselect: Option<AppPreselect>,
     empty_reason: Option<PickerEmptyReason>,
 ) -> (ExitCode, Option<crate::ipc::Incoming>) {
     crate::ipc::start_server_once();
@@ -5267,6 +5569,7 @@ pub fn run_picker_with_preselect(
                 selected,
                 discovered,
                 preselect,
+                app_preselect,
                 mru_state,
                 empty_reason,
                 outcome_for_app,
@@ -5494,6 +5797,8 @@ mod tests {
             open_wrapper: false,
             source_exe: None,
             force_picker: false,
+            app_preselect: None,
+            app_privacy_declined: None,
             running: vec![false; browsers.len()],
             all_browsers: browsers.clone(),
             browsers,
@@ -6008,6 +6313,7 @@ mod tests {
             profile: None,
             action: crate::rules::RuleAction::Open,
             source_exe: source.map(str::to_string),
+            app_window: false,
         }
     }
 
@@ -7157,6 +7463,253 @@ mod tests {
     }
 
     #[test]
+    fn app_preselect_matches_only_rule_target_choice() {
+        use crate::profiles::{Choice, ChoiceKind};
+        let choice = |browser: usize, kind: ChoiceKind, profile: Option<&str>| Choice {
+            browser,
+            kind,
+            profile: profile.map(str::to_string),
+            container: None,
+            explicit: true,
+        };
+        // Правило без профиля: окну приложения — только строка браузера.
+        let bare = AppPreselect {
+            browser: 1,
+            profile: None,
+        };
+        assert!(bare.matches(&choice(1, ChoiceKind::Browser, None)));
+        assert!(!bare.matches(&choice(1, ChoiceKind::Profile, Some("Profile 1"))));
+        assert!(!bare.matches(&choice(0, ChoiceKind::Browser, None)));
+        // Правило с профилем: тот же профиль (любой вид строки с ним) или
+        // браузер с эффективным профилем правила; другой профиль — обычный путь.
+        let with_profile = AppPreselect {
+            browser: 1,
+            profile: Some(crate::rules::ProfileRef {
+                profile: "Profile 1".to_string(),
+                container: None,
+            }),
+        };
+        assert!(with_profile.matches(&choice(1, ChoiceKind::Profile, Some("Profile 1"))));
+        assert!(with_profile.matches(&choice(1, ChoiceKind::Browser, Some("Profile 1"))));
+        assert!(!with_profile.matches(&choice(1, ChoiceKind::Profile, Some("Profile 2"))));
+        assert!(!with_profile.matches(&choice(1, ChoiceKind::Browser, None)));
+        // Контейнер правила — тоже часть цели.
+        let with_container = AppPreselect {
+            browser: 1,
+            profile: Some(crate::rules::ProfileRef {
+                profile: "Profile 1".to_string(),
+                container: Some("2".to_string()),
+            }),
+        };
+        let mut container_choice = choice(1, ChoiceKind::Container, Some("Profile 1"));
+        assert!(!with_container.matches(&container_choice));
+        container_choice.container = Some("2".to_string());
+        assert!(with_container.matches(&container_choice));
+    }
+
+    /// Тестовый picker с поддерживаемым Chrome вместо демо-браузера 0:
+    /// обнаружение (Chromium, Profile 2) переехало под chrome.exe ключ.
+    fn chrome_picker_app() -> PickerApp {
+        let mut app = test_picker_app();
+        let old_norm = crate::browsers::normalize_exe(&app.browsers[0].exe);
+        app.browsers[0].exe = r"C:\X\chrome.exe".to_string();
+        // Полный набор показа (#10) — тот же браузер под новым exe.
+        if let Some(entry) = app.all_browsers.first_mut() {
+            entry.exe = r"C:\X\chrome.exe".to_string();
+        }
+        if let Some(disc) = app.discovered.remove(&old_norm) {
+            app.discovered
+                .insert(crate::browsers::normalize_exe(&app.browsers[0].exe), disc);
+        }
+        app
+    }
+
+    fn app_target() -> AppPreselect {
+        AppPreselect {
+            browser: 0,
+            profile: Some(crate::rules::ProfileRef {
+                profile: "Profile 2".to_string(),
+                container: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn app_privacy_combo_refused_then_explicit_repeat_opens_privately_without_app() {
+        // Сочетание --app + приватный флаг не подтверждено: первая приватная
+        // попытка по app-цели отказана без запуска (ни правило, ни MRU), явный
+        // повтор того же действия («Повторить» путём гейта) уходит приватным
+        // обычным путём.
+        let ctx = egui::Context::default();
+        let mut app = chrome_picker_app();
+        app.app_preselect = Some(app_target());
+        app.remember = true;
+        let idx = app
+            .choices
+            .iter()
+            .position(|c| {
+                c.browser == 0
+                    && c.kind == crate::profiles::ChoiceKind::Profile
+                    && c.profile.as_deref() == Some("Profile 2")
+            })
+            .expect("подстрока Profile 2 видна в демо-выборах");
+        app.confirm_with(&ctx, idx, true);
+        let (_, message) = app.error.clone().expect("отказ сочетания показан");
+        assert!(message.contains("не подтверждён"), "{message}");
+        assert!(app.error_retry_privacy, "повтор — та же приватная попытка");
+        assert!(!app.launched, "отказ ничего не запускает");
+        assert!(app.config.rules.is_empty(), "при отказе правило не пишется");
+        assert!(
+            app.mru.entry_for_host("example.com").is_none(),
+            "при отказе MRU не пишется"
+        );
+        // Явный повтор приватного действия по тому же выбору.
+        app.confirm_with(&ctx, app.selected, app.error_retry_privacy);
+        let (_, retry_message) = app.error.clone().expect("ошибка спауна показана");
+        assert!(
+            !retry_message.contains("не подтверждён"),
+            "повтор не блокируется гейтом сочетания: {retry_message}"
+        );
+        assert!(
+            !app.error_retry_privacy,
+            "дальше — прежняя ошибка запуска, не отказ гейта"
+        );
+        assert!(!app.launched, "chrome.exe на диске нет — спаун отказал");
+        assert!(
+            app.app_privacy_declined.is_none(),
+            "явный повтор отказ снял"
+        );
+    }
+
+    #[test]
+    fn app_preselect_enter_keeps_mode_and_f2_url_change_drops_it() {
+        // Подтверждение того же адреса через F2 режим предвыбора сохраняет
+        // (дальнейший Enter по цели — обычный app-путь confirm_with);
+        // смена адреса сбрасывает намерение целиком.
+        let ctx = egui::Context::default();
+        let mut app = chrome_picker_app();
+        app.app_preselect = Some(app_target());
+        app.editing_url = true;
+        app.url_edit_text = app.url.clone();
+        assert!(app.commit_url_edit(&ctx), "тот же адрес подтверждается");
+        assert!(
+            app.app_preselect.is_some(),
+            "без смены URL режим не перенесён и не сброшен"
+        );
+
+        app.editing_url = true;
+        app.url_edit_text = "https://example.org/other".to_string();
+        assert!(app.commit_url_edit(&ctx), "новый адрес подтверждается");
+        assert_eq!(app.url, "https://example.org/other");
+        assert!(
+            app.app_preselect.is_none(),
+            "устаревший режим прежнего адреса не переносится на новый"
+        );
+        assert!(app.app_privacy_declined.is_none());
+    }
+
+    #[test]
+    fn ipc_app_rule_preselects_exact_non_default_profile() {
+        // Принятый по IPC адрес с app-правилом на профиль не по умолчанию:
+        // предвыбор — точная подстрока профиля (не строка браузера), иначе
+        // подтверждение потеряло бы профиль приложения.
+        let ctx = egui::Context::default();
+        let mut app = chrome_picker_app();
+        let target_norm = crate::browsers::normalize_exe(&app.browsers[0].exe);
+        app.config.rules = vec![crate::rules::Rule {
+            pattern: "example.com".to_string(),
+            target: target_norm,
+            enabled: true,
+            profile: Some(crate::rules::ProfileRef {
+                profile: "Profile 2".to_string(),
+                container: None,
+            }),
+            action: crate::rules::RuleAction::ShowPicker,
+            source_exe: None,
+            app_window: true,
+        }];
+        let closed = app.apply_incoming_message(
+            &ctx,
+            crate::ipc::Incoming {
+                url: "https://example.com/page".to_string(),
+                source_exe: None,
+                force_picker: true,
+            },
+        );
+        assert!(!closed, "Shift у отправителя прямого запуска не делает");
+        let selected = &app.choices[app.selected];
+        assert_eq!(
+            selected.kind,
+            crate::profiles::ChoiceKind::Profile,
+            "выбран точный профиль правила, а не строка браузера: {selected:?}"
+        );
+        assert_eq!(selected.profile.as_deref(), Some("Profile 2"));
+        let target = app
+            .app_preselect
+            .clone()
+            .expect("намерение окна приложения задано");
+        assert!(
+            target.matches(selected),
+            "выбор совпадает с целью окна приложения"
+        );
+    }
+
+    #[test]
+    fn incoming_new_address_drops_stale_app_intent_without_leaking_to_fallback() {
+        // Пересечение #9×#10 на IPC: намерение окна приложения прошлого
+        // показа целиком заменяется решением нового адреса. Без совпавшего
+        // правила (запасной обычный показ) и с обычным правилом без
+        // app-флага устаревшее намерение не переносится и не ставится.
+        let ctx = egui::Context::default();
+        let mut app = chrome_picker_app();
+        app.app_preselect = Some(app_target());
+        app.config.rules = Vec::new();
+        app.config.no_match = crate::config::NoMatchAction::Picker;
+        let closed = app.apply_incoming_message(
+            &ctx,
+            crate::ipc::Incoming {
+                url: "https://no-rule.example/".to_string(),
+                source_exe: None,
+                force_picker: false,
+            },
+        );
+        assert!(!closed, "picker-режим без правила окно не закрывает");
+        assert!(
+            app.app_preselect.is_none(),
+            "устаревшее намерение прежнего адреса сброшено новым IPC"
+        );
+        assert!(app.app_privacy_declined.is_none());
+
+        let mut app = chrome_picker_app();
+        app.app_preselect = Some(app_target());
+        let plain_target = crate::browsers::normalize_exe(&app.browsers[2].exe);
+        app.config.rules = vec![crate::rules::Rule {
+            pattern: "example.com".to_string(),
+            target: plain_target,
+            enabled: true,
+            profile: None,
+            action: crate::rules::RuleAction::Open,
+            source_exe: None,
+            app_window: false,
+        }];
+        let closed = app.apply_incoming_message(
+            &ctx,
+            crate::ipc::Incoming {
+                url: "https://example.com/plain".to_string(),
+                source_exe: None,
+                force_picker: false,
+            },
+        );
+        // Выдуманный exe отсутствует: прямой запуск отклоняется, окно живо
+        // с предвыбором цели обычного правила — и без app-намерения.
+        assert!(!closed);
+        assert!(
+            app.app_preselect.is_none(),
+            "обычное правило без app-флага намерение не наследует"
+        );
+    }
+
+    #[test]
     fn forced_incoming_with_source_preselects_specific_rule_without_launch() {
         // Совместный кейс источника и Shift в уже открытом picker: при своём
         // источнике побеждает источниковое правило «Не открывать» (цель —
@@ -7173,6 +7726,7 @@ mod tests {
             profile: None,
             action,
             source_exe: source.map(str::to_string),
+            app_window: false,
         };
         let setup = |app: &mut PickerApp| {
             app.config.rules = vec![
@@ -7244,6 +7798,7 @@ mod tests {
             profile: None,
             action: crate::rules::RuleAction::DoNothing,
             source_exe: None,
+            app_window: false,
         }];
         let closed = app.apply_incoming_message(
             &ctx,
@@ -7340,6 +7895,11 @@ mod tests {
             browser: hidden_norm,
             profile: None,
         });
+        // Устаревшее намерение прежнего показа: запасной запуск его не наследует.
+        app.app_preselect = Some(AppPreselect {
+            browser: 0,
+            profile: None,
+        });
         let closed = app.apply_incoming_message(
             &ctx,
             crate::ipc::Incoming {
@@ -7351,6 +7911,10 @@ mod tests {
         assert!(
             closed,
             "скрытая явная запасная цель запускается из полного набора"
+        );
+        assert!(
+            app.app_preselect.is_none(),
+            "запасной запуск окно приложения не наследует"
         );
     }
 

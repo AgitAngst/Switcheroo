@@ -144,6 +144,15 @@ const STRINGS: &[(&str, &str)] = &[
     ("Открыть сразу", "Open directly"),
     ("Показать выбор", "Show the picker"),
     ("Не открывать", "Do not open"),
+    (
+        "Открывать отдельным окном приложения",
+        "Open in a separate app window",
+    ),
+    (
+        "Без панелей браузера (--app=ссылка); профиль сохраняется. Только для Chrome, Chromium, Brave, Vivaldi и Edge.",
+        "Without browser panels (--app=link); the profile is kept. Chrome, Chromium, Brave, Vivaldi and Edge only.",
+    ),
+    ("окно приложения", "app window"),
     ("Проверка", "Test"),
     ("Откроется: окно выбора", "Will open: the picker window"),
     ("Откроется: {} — правило {}", "Will open: {} — rule {}"),
@@ -154,6 +163,14 @@ const STRINGS: &[(&str, &str)] = &[
     (
         "Откроется: окно выбора — правило {}, предвыбран {}",
         "Will open: the picker window — rule {}, preselected {}",
+    ),
+    (
+        "Откроется: {} — правило {}, отдельным окном приложения",
+        "Will open: {} — rule {}, in a separate app window",
+    ),
+    (
+        "Откроется: окно выбора — правило {}, предвыбран {}, затем отдельным окном приложения",
+        "Will open: the picker window — rule {}, preselected {}, then in a separate app window",
     ),
     ("Не откроется — правило {}", "Will not open — rule {}"),
     ("Удалить браузер «{}»?", "Delete the browser \"{}\"?"),
@@ -395,6 +412,10 @@ struct RuleEditor {
     container_choice: usize,
     /// Действие правила при совпадении (`Open` — прежнее поведение).
     action: crate::rules::RuleAction,
+    /// Открывать отдельным окном приложения (`--app=URL`); сохраняется
+    /// только для известных поддерживаемых браузеров и не при «Не открывать»
+    /// (см. `rule_editor_app_window`).
+    app_window: bool,
     /// Нормализованный exe прошлого выбранного браузера (сброс выборов при смене).
     last_browser: String,
     editing: Option<usize>,
@@ -1013,6 +1034,7 @@ impl SettingsApp {
                     profile_choice: 0,
                     container_choice: 0,
                     action: crate::rules::RuleAction::Open,
+                    app_window: false,
                     last_browser: String::new(),
                     editing: None,
                 });
@@ -1047,6 +1069,7 @@ impl SettingsApp {
                         profile_choice,
                         container_choice,
                         action: rule.action,
+                        app_window: rule.app_window,
                         last_browser: rule.target.clone(),
                         editing: Some(i),
                     });
@@ -1143,6 +1166,7 @@ impl SettingsApp {
                         profile_choice: 0,
                         container_choice: 0,
                         action: crate::rules::RuleAction::Open,
+                        app_window: false,
                         last_browser: String::new(),
                         editing: None,
                     });
@@ -1260,6 +1284,18 @@ fn rule_editor_profile_ref(
         }
         _ => None,
     }
+}
+
+/// Значение флага окна приложения, которое редактор запишет при сохранении:
+/// только отмеченное, для известного поддерживаемого браузера и не при
+/// действии «Не открывать» — неподдерживаемая комбинация не сохраняется,
+/// чтобы прямой маршрут не пытался открыть её обычным запуском молча.
+fn rule_editor_app_window(
+    checked: bool,
+    action: crate::rules::RuleAction,
+    supported: bool,
+) -> bool {
+    checked && supported && action != crate::rules::RuleAction::DoNothing
 }
 
 fn join_args(args: &[String]) -> String {
@@ -1948,6 +1984,17 @@ impl SettingsApp {
             editor.last_browser = selected_norm.clone();
         }
         let disc = self.discovered.get(&selected_norm).cloned();
+        // Окно приложения — только известные поддерживаемые Chromium-браузеры
+        // (свои записи исключены той же проверкой, что запуск: гейт в
+        // `profiles::app_window_supported`). Выбор сохранён за кадром до
+        // селектов ниже — как сброс профиля при смене браузера выше.
+        let app_supported = if editor.choice > 0 {
+            self.rows.get(editor.choice - 1).is_some_and(|row| {
+                crate::profiles::app_window_supported(&row.browser.exe, row.custom)
+            })
+        } else {
+            false
+        };
         let profile_options: Vec<(usize, String)> = {
             let mut v = vec![(0usize, text(self.lang, "По умолчанию").to_string())];
             if let Some(d) = &disc {
@@ -2025,6 +2072,9 @@ impl SettingsApp {
         // строки профиля и контейнера добавляют по 44 (зазор 8 + строка 36).
         let rule_content_h = 182.0
             + 98.0
+            // Переключатель окна приложения с заметкой под действием:
+            // зазор 8 + строка переключателя + зазор 4 + заметка в две строки.
+            + 70.0
             + if profile_options.len() > 1 { 44.0 } else { 0.0 }
             + if container_options.len() > 1 {
                 44.0
@@ -2236,6 +2286,31 @@ impl SettingsApp {
                                 ),
                             ],
                         );
+                        ui.add_space(8.0);
+                        // Окно приложения — режим запуска цели, не действие:
+                        // доступно только известным поддерживаемым браузерам
+                        // и не при «Не открывать»; иначе переключатель выключен
+                        // и флаг при сохранении сбрасывается тем же условием.
+                        let app_ok = app_supported
+                            && editor.action != crate::rules::RuleAction::DoNothing;
+                        if !app_ok {
+                            editor.app_window = false;
+                        }
+                        ui.add_enabled_ui(app_ok, |ui| {
+                            widgets::switch(
+                                ui,
+                                &mut editor.app_window,
+                                text(self.lang, "Открывать отдельным окном приложения"),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        widgets::note(
+                            ui,
+                            text(
+                                self.lang,
+                                "Без панелей браузера (--app=ссылка); профиль сохраняется. Только для Chrome, Chromium, Brave, Vivaldi и Edge.",
+                            ),
+                        );
                     });
                 // Ошибка выбора браузера закреплена под прокруткой: видна без скролла.
                 ui.add_space(4.0);
@@ -2298,6 +2373,11 @@ impl SettingsApp {
                     profile: profile_ref,
                     action: editor.action,
                     source_exe: crate::source_app::clean_source_exe(&editor.source_exe),
+                    app_window: rule_editor_app_window(
+                        editor.app_window,
+                        editor.action,
+                        crate::profiles::app_window_supported(&row.browser.exe, row.custom),
+                    ),
                 };
                 match editor.editing {
                     Some(i) => {
@@ -3404,7 +3484,7 @@ impl SettingsApp {
                 // форма с суффиксом — только целиком (`shown_target_text` ниже):
                 // висячего «из …» в строке нет, полный источник всегда в подсказке.
                 let browser_plain = browser_name.clone();
-                let (browser_hover, browser_shown) = match crate::rules::rule_source(rule) {
+                let (mut browser_hover, mut browser_shown) = match crate::rules::rule_source(rule) {
                     Some(source) => {
                         let file = source
                             .rsplit('\\')
@@ -3422,6 +3502,13 @@ impl SettingsApp {
                     }
                     None => (browser_name.clone(), browser_name.clone()),
                 };
+                // Окно приложения — часть второй строки цели, как условие
+                // источника; полная форма не влезает — остаётся plain без него.
+                if rule.app_window {
+                    let suffix = format!(" · {}", text(lang, "окно приложения"));
+                    browser_hover.push_str(&suffix);
+                    browser_shown.push_str(&suffix);
+                }
                 let dim = !rule.enabled;
                 if idx > 0 {
                     group_divider(ui, p);
@@ -3737,6 +3824,7 @@ impl SettingsApp {
                     profile: profile.cloned(),
                     action: crate::rules::RuleAction::Open,
                     source_exe: None,
+                    app_window: false,
                 };
                 crate::profiles::resolve_rule(&synthetic, &disc, prefs.as_ref()).0
                     == crate::profiles::RuleResolve::Launch
@@ -3752,12 +3840,40 @@ impl SettingsApp {
                 target,
                 profile,
                 cause,
+                app_window,
             } => {
                 let label = self.target_label(&target, profile.as_ref());
                 match cause {
                     crate::no_match::DirectCause::Rule => {
                         let pattern = hit.map_or("", |r| r.pattern.as_str());
-                        fill2(text(lang, "Откроется: {} — правило {}"), &label, pattern)
+                        // Окно приложения обещаем только поддерживаемой
+                        // комбинации — как маршрутизация: известный браузер,
+                        // не своя запись, без контейнера в профиле цели.
+                        // Запасные причины сюда не попадают (`app_window`
+                        // ядра у них всегда `false`).
+                        let app_ok = app_window
+                            && self.find_row(&target).is_some_and(|b| {
+                                crate::profiles::app_window_supported(
+                                    &b.exe,
+                                    self.config
+                                        .custom
+                                        .iter()
+                                        .any(|c| crate::config::custom_norm(&c.command) == target),
+                                )
+                            })
+                            && profile.as_ref().is_none_or(|pr| pr.container.is_none());
+                        if app_ok {
+                            fill2(
+                                text(
+                                    lang,
+                                    "Откроется: {} — правило {}, отдельным окном приложения",
+                                ),
+                                &label,
+                                pattern,
+                            )
+                        } else {
+                            fill2(text(lang, "Откроется: {} — правило {}"), &label, pattern)
+                        }
                     }
                     crate::no_match::DirectCause::OnlyRunningBrowser => fill1(
                         text(lang, "Откроется: {} — единственный запущенный браузер"),
@@ -3768,7 +3884,11 @@ impl SettingsApp {
                     }
                 }
             }
-            crate::no_match::RouteDecision::Picker { preselect, reason } => {
+            crate::no_match::RouteDecision::Picker {
+                preselect,
+                reason,
+                app_window,
+            } => {
                 use crate::no_match::PickerReason;
                 match reason {
                     PickerReason::RuleBrowserUnavailable | PickerReason::RuleProfileUnavailable => {
@@ -3806,14 +3926,39 @@ impl SettingsApp {
                         match hit {
                             Some(rule) if rule.action == crate::rules::RuleAction::ShowPicker => {
                                 match self.find_row(&rule.target) {
-                                    Some(browser) if browser.exists => fill2(
-                                        text(
-                                            lang,
-                                            "Откроется: окно выбора — правило {}, предвыбран {}",
-                                        ),
-                                        &rule.pattern,
-                                        &self.rule_target_label(rule),
-                                    ),
+                                    Some(browser) if browser.exists => {
+                                        let app_ok = app_window
+                                            && crate::profiles::app_window_supported(
+                                                &browser.exe,
+                                                self.config.custom.iter().any(|c| {
+                                                    crate::config::custom_norm(&c.command)
+                                                        == rule.target
+                                                }),
+                                            )
+                                            && rule
+                                                .profile
+                                                .as_ref()
+                                                .is_none_or(|pr| pr.container.is_none());
+                                        if app_ok {
+                                            fill2(
+                                                text(
+                                                    lang,
+                                                    "Откроется: окно выбора — правило {}, предвыбран {}, затем отдельным окном приложения",
+                                                ),
+                                                &rule.pattern,
+                                                &self.rule_target_label(rule),
+                                            )
+                                        } else {
+                                            fill2(
+                                                text(
+                                                    lang,
+                                                    "Откроется: окно выбора — правило {}, предвыбран {}",
+                                                ),
+                                                &rule.pattern,
+                                                &self.rule_target_label(rule),
+                                            )
+                                        }
+                                    }
                                     _ => fill1(
                                         text(
                                             lang,
@@ -4497,6 +4642,7 @@ fn demo_config() -> Settings {
                 }),
                 action: crate::rules::RuleAction::ShowPicker,
                 source_exe: None,
+                app_window: false,
             },
             Rule {
                 pattern: "us.youtube.com".to_string(),
@@ -4505,6 +4651,7 @@ fn demo_config() -> Settings {
                 profile: None,
                 action: crate::rules::RuleAction::DoNothing,
                 source_exe: None,
+                app_window: false,
             },
             Rule {
                 pattern: "youtube.com".to_string(),
@@ -4513,6 +4660,7 @@ fn demo_config() -> Settings {
                 profile: None,
                 action: crate::rules::RuleAction::Open,
                 source_exe: None,
+                app_window: false,
             },
             Rule {
                 pattern: "*.com".to_string(),
@@ -4521,6 +4669,7 @@ fn demo_config() -> Settings {
                 profile: None,
                 action: crate::rules::RuleAction::Open,
                 source_exe: Some(r"c:\tools\mail.exe".to_string()),
+                app_window: false,
             },
         ],
         profiles: vec![crate::config::BrowserProfiles {
@@ -4817,6 +4966,16 @@ mod tests {
             assert_eq!(text(Lang::Ru, ru), *ru);
             assert_eq!(text(Lang::En, ru), *en);
         }
+    }
+
+    #[test]
+    fn rule_editor_app_window_only_checked_supported_not_do_nothing() {
+        use crate::rules::RuleAction;
+        assert!(rule_editor_app_window(true, RuleAction::Open, true));
+        assert!(rule_editor_app_window(true, RuleAction::ShowPicker, true));
+        assert!(!rule_editor_app_window(true, RuleAction::Open, false));
+        assert!(!rule_editor_app_window(true, RuleAction::DoNothing, true));
+        assert!(!rule_editor_app_window(false, RuleAction::Open, true));
     }
 
     #[test]
