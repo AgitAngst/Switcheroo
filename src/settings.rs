@@ -6,7 +6,7 @@ use crate::browsers::{Browser, exe_stem, normalize_exe, split_custom_command, to
 use crate::config::{CustomEntry, LangCfg, Settings, effective_browsers};
 use crate::picker::Shots;
 use crate::rules::{
-    Hint, PatternError, Rule, best_rule, classify, hint as pattern_hint, host_of,
+    Hint, PatternError, Rule, best_rule_for_url, classify, hint as pattern_hint, host_of,
     normalize_pattern_text,
 };
 use anvil_ui::{Icon, Lang, Palette, ThemeChoice, Tone, widgets};
@@ -132,6 +132,9 @@ const STRINGS: &[(&str, &str)] = &[
     ("Домен и все поддомены", "Domain and all subdomains"),
     ("Любой хост в зоне .{}", "Any host in the .{} zone"),
     ("Только этот хост", "This host only"),
+    ("Маска хоста", "Host mask"),
+    ("порт {}", "port {}"),
+    ("путь {}", "path {}"),
     ("Действие", "Action"),
     ("Открыть сразу", "Open directly"),
     ("Показать выбор", "Show the picker"),
@@ -1967,20 +1970,35 @@ impl SettingsApp {
                             Ok(_) if duplicate => {
                                 error_line(ui, p, text(self.lang, "Такая запись уже есть"))
                             }
-                            Ok(pattern) => match pattern_hint(pattern) {
-                                Hint::ExactHost => {
-                                    widgets::note(ui, text(self.lang, "Только этот хост"));
+                            Ok(pattern) => {
+                                // Подсказка по хосту плюс заданные порт и путь:
+                                // «Только этот хост · порт 3000 · путь /docs/*».
+                                let mut label = match pattern_hint(pattern) {
+                                    Hint::ExactHost => {
+                                        text(self.lang, "Только этот хост").to_string()
+                                    }
+                                    Hint::DomainAllSubdomains => {
+                                        text(self.lang, "Домен и все поддомены").to_string()
+                                    }
+                                    Hint::Zone(suffix) => {
+                                        fill1(text(self.lang, "Любой хост в зоне .{}"), &suffix)
+                                    }
+                                    Hint::MaskHost => text(self.lang, "Маска хоста").to_string(),
+                                };
+                                if let Some(port) = pattern.port() {
+                                    label.push_str(&format!(
+                                        " · {}",
+                                        fill1(text(self.lang, "порт {}"), port)
+                                    ));
                                 }
-                                Hint::DomainAllSubdomains => {
-                                    widgets::note(ui, text(self.lang, "Домен и все поддомены"));
+                                if let Some(path) = pattern.path() {
+                                    label.push_str(&format!(
+                                        " · {}",
+                                        fill1(text(self.lang, "путь {}"), path)
+                                    ));
                                 }
-                                Hint::Zone(suffix) => {
-                                    widgets::note(
-                                        ui,
-                                        fill1(text(self.lang, "Любой хост в зоне .{}"), &suffix),
-                                    );
-                                }
-                            },
+                                widgets::note(ui, &label);
+                            }
                         }
                         ui.add_space(8.0);
                         anvil_ui::chrome::setting_row(ui, text(self.lang, "Браузер"), |ui| {
@@ -3406,8 +3424,8 @@ impl SettingsApp {
             Err(TestUrlError::Invalid) => return text(lang, "Неверный адрес").to_string(),
             Ok(url) => url,
         };
-        let host = host_of(&url);
-        let hit = best_rule(&host, &self.config.rules);
+        // Проверка тем же резолвером, что маршрутизация: порт и путь адреса.
+        let hit = best_rule_for_url(&url, &self.config.rules);
         match hit {
             None => text(lang, "Откроется: окно выбора").to_string(),
             Some(found) => {

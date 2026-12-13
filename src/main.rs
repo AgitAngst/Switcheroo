@@ -205,8 +205,7 @@ fn route_once(url: String) -> RouteStep {
     let picked = config::effective_browsers(found, &config, false);
     let lower = url.to_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        let host = rules::host_of(&url);
-        if let Some(hit) = rules::best_rule(&host, &config.rules) {
+        if let Some(hit) = rules::best_rule_for_url(&url, &config.rules) {
             match route_for_action(hit.rule.action) {
                 UrlRoute::Suppress => return RouteStep::Done(ExitCode::SUCCESS),
                 UrlRoute::PickerWithPreselect => {

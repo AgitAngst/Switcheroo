@@ -1382,9 +1382,10 @@ impl PickerApp {
 
     /// Предупреждение карточки запоминания: существующее включённое правило
     /// реально победит то, что создастся для выбранного сейчас браузера
-    /// (симуляция `config::remember_competitor` тем же резолвером, что
-    /// маршрутизация). Профиль выбранного учитывается; прежние правила
-    /// не двигаются и не удаляются — конкуренту просто сообщают.
+    /// (симуляция `config::remember_competitor_for_url` тем же резолвером,
+    /// что маршрутизация, по порту и пути этой ссылки). Профиль выбранного
+    /// учитывается; прежние правила не двигаются и не удаляются —
+    /// конкуренту просто сообщают.
     fn remember_warning_text(&self) -> Option<String> {
         if !(self.remember && self.remember_visible_flag) {
             return None;
@@ -1395,8 +1396,12 @@ impl PickerApp {
         let disc = self.discovered.get(&norm).cloned().unwrap_or_default();
         let prefs = self.config.profiles_for(&norm).cloned();
         let stored = crate::profiles::stored_profile_ref(choice, &disc, prefs.as_ref());
-        let host = crate::rules::host_of(&self.url);
-        let winner = crate::config::remember_competitor(&self.config, &host, &browser.exe, stored)?;
+        let winner = crate::config::remember_competitor_for_url(
+            &self.config,
+            &self.url,
+            &browser.exe,
+            stored,
+        )?;
         let target_name = self
             .browsers
             .iter()
@@ -2953,9 +2958,8 @@ impl PickerApp {
         self.help_focus = 0;
         self.help_scroll_focus = false;
         ctx.memory_mut(|m| m.surrender_focus(search_id()));
-        let host = crate::rules::host_of(&url);
         let mut preselect_browser: Option<usize> = None;
-        if let Some(hit) = crate::rules::best_rule(&host, &self.config.rules)
+        if let Some(hit) = crate::rules::best_rule_for_url(&url, &self.config.rules)
             && let Some(bi) = self
                 .browsers
                 .iter()

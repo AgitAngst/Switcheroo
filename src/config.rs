@@ -547,24 +547,26 @@ pub fn upsert_rule(
 
 /// Конкурирующее правило, которое реально победит запомненное: точная
 /// симуляция запоминания ([`upsert_rule`] на копии списка) и существующий
-/// резолвер (`rules::best_rule`) для хоста ссылки. `Some(rule)` — победитель
-/// не новое правило: существующее правило сильнее по классу/меткам
-/// (например, включённый `=host`), и запомненное применится только после
-/// его правки; прежние правила при этом не двигаются и не удаляются —
-/// `upsert` снимает лишь то же правило (тот же нормализованный шаблон и
-/// профиль), которое новое заменяет по прежней семантике. `None` — новое
-/// правило победит (включая случаи, когда конкурирующее выключено: резолвер
-/// его пропускает).
-pub fn remember_competitor(
+/// резолвер (`rules::best_rule_for_target`) для адреса ссылки. `Some(rule)` —
+/// победитель не новое правило: существующее правило сильнее по
+/// классу/порту/пути/меткам (например, включённый `=host` или
+/// `host:3000`), и запомненное применится только после его правки; прежние
+/// правила при этом не двигаются и не удаляются — `upsert` снимает лишь то
+/// же правило (тот же нормализованный шаблон и профиль), которое новое
+/// заменяет по прежней семантике. `None` — новое правило победит (включая
+/// случаи, когда конкурирующее выключено: резолвер его пропускает).
+/// Запоминаемое правило по-прежнему голый хост ссылки — его совпадение с
+/// адресом решает тот же резолвер, что маршрутизацию.
+fn remember_competitor_for_target(
     settings: &Settings,
-    host: &str,
+    target: &crate::rules::Target,
     target_exe: &str,
     profile: Option<crate::rules::ProfileRef>,
 ) -> Option<Rule> {
     let mut simulated = settings.clone();
-    upsert_rule(&mut simulated, host, target_exe, profile.clone());
-    let winner = crate::rules::best_rule(host, &simulated.rules)?;
-    let is_new = winner.rule.pattern == crate::rules::normalize_pattern_text(host)
+    upsert_rule(&mut simulated, &target.host, target_exe, profile.clone());
+    let winner = crate::rules::best_rule_for_target(target, &simulated.rules)?;
+    let is_new = winner.rule.pattern == crate::rules::normalize_pattern_text(&target.host)
         && winner.rule.target == normalize_exe(target_exe)
         && winner.rule.profile == profile
         && winner.rule.action == crate::rules::RuleAction::Open;
@@ -573,6 +575,35 @@ pub fn remember_competitor(
     } else {
         Some(winner.rule.clone())
     }
+}
+
+/// Конкурент запоминания для голого хоста (прежняя точка входа; порт/путь
+/// адреса неизвестны — шаблоны с ними не конкурируют).
+pub fn remember_competitor(
+    settings: &Settings,
+    host: &str,
+    target_exe: &str,
+    profile: Option<crate::rules::ProfileRef>,
+) -> Option<Rule> {
+    let target = crate::rules::Target {
+        host: host.to_string(),
+        port: None,
+        path: "/".to_string(),
+    };
+    remember_competitor_for_target(settings, &target, target_exe, profile)
+}
+
+/// Конкурент запоминания для текста ссылки: порт- и путь-шаблоны,
+/// совпавшие именно с этой ссылкой, честно предупреждают о поражении
+/// запомненного голого хоста.
+pub fn remember_competitor_for_url(
+    settings: &Settings,
+    url: &str,
+    target_exe: &str,
+    profile: Option<crate::rules::ProfileRef>,
+) -> Option<Rule> {
+    let target = crate::rules::target_of(url);
+    remember_competitor_for_target(settings, &target, target_exe, profile)
 }
 
 /// Поднять правило на одну позицию (порядок списка правил — ничья при
@@ -1141,6 +1172,57 @@ mod tests {
         };
         let winner = remember_competitor(&settings, "ru.youtube.com", r"C:\X\b.exe", None).unwrap();
         assert_eq!(winner.pattern, "=ru.youtube.com");
+    }
+
+    #[test]
+    fn remember_competitor_for_url_port_and_path_rules_win() {
+        // Порт-шаблон реально сильнее запомненного голого хоста — только
+        // на своём порте; на другом порте запомненное побеждает.
+        let settings = Settings {
+            rules: vec![rule("example.org:3000", r"C:\X\a.exe", true)],
+            ..Settings::default()
+        };
+        let winner = remember_competitor_for_url(
+            &settings,
+            "http://example.org:3000/x",
+            r"C:\X\b.exe",
+            None,
+        )
+        .unwrap();
+        assert_eq!(winner.pattern, "example.org:3000");
+        assert!(
+            remember_competitor_for_url(
+                &settings,
+                "http://example.org:4000/x",
+                r"C:\X\b.exe",
+                None
+            )
+            .is_none()
+        );
+        // Путь-шаблон — только на своём пути.
+        let settings = Settings {
+            rules: vec![rule("example.org/docs/*", r"C:\X\a.exe", true)],
+            ..Settings::default()
+        };
+        let winner = remember_competitor_for_url(
+            &settings,
+            "https://example.org/docs/a",
+            r"C:\X\b.exe",
+            None,
+        )
+        .unwrap();
+        assert_eq!(winner.pattern, "example.org/docs/*");
+        assert!(
+            remember_competitor_for_url(
+                &settings,
+                "https://example.org/other",
+                r"C:\X\b.exe",
+                None
+            )
+            .is_none()
+        );
+        // Симуляция исходный список не тронула.
+        assert_eq!(settings.rules.len(), 1);
     }
 
     #[test]
