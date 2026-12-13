@@ -1157,12 +1157,11 @@ pub(crate) struct ShotItem {
     pub(crate) tab: usize,
     /// Открытый диалог сцены настроек: 0 — нет, 1 — редактор браузера, 2 — редактор правила, 3 — «О программе».
     pub(crate) dialog: u8,
-    /// `--scroll-bottom`: сцена настроек прокручена к низу тела вкладки
-    /// (группа «Системные настройки» в кадре); только снимки, на вид не влияет.
-    pub(crate) scroll_bottom: bool,
-    /// `--scroll-frac 0..1`: сцена настроек прокручена на долю максимума
-    /// прокрутки тела вкладки (кадр середины длинной вкладки); только снимки.
-    pub(crate) scroll_frac: Option<f32>,
+    /// Доля прокрутки тела сцены настроек снимков (`--scroll-frac 0..1`,
+    /// `--scroll-bottom` — доля 1): 0 — верх вкладки; доля подбирается так,
+    /// чтобы нужная группа (например, «Горячая клавиша») попала в кадр
+    /// целиком по частям. Только снимки, на вид не влияет.
+    pub(crate) scroll_frac: f32,
 }
 
 /// Очередь снимков `--screenshot`: сцена, язык, тёмная ли тема, куда сохранить.
@@ -1202,8 +1201,9 @@ impl Shots {
 
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
-    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie] [--tab browsers|rules|program] [--scroll-bottom]
-    /// [--dialog editor|rule|about] [--remember] [--favicon] [--test-details] [--scale 1.0|1.25|1.5] [--scroll-frac 0..1]
+    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie] [--tab browsers|rules|program] [--scroll-bottom] [--scroll-frac 0..1] [--min-height]
+    /// [--dialog editor|rule|about] [--remember] [--favicon] [--test-details] [--scale 1.0|1.25|1.5]
+    /// [--density large|compact]`.
     /// [--density large|compact]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
     /// четыре сочетания светлой/тёмной темы с обоими языками (явный `--theme`
@@ -1253,9 +1253,16 @@ impl Shots {
         // Масштаб снимков: 1.0/1.25/1.5 (или проценты 100/125/150); прочее — 1.0,
         // как прочие значения вне разбора не ломают старые запуски.
         let scale = parse_shot_scale(value("--scale").as_deref());
-        let scroll_frac = value("--scroll-frac")
-            .and_then(|v| v.parse::<f32>().ok())
-            .map(|f| f.clamp(0.0, 1.0));
+        // Доля прокрутки сцены настроек: `--scroll-bottom` — прежний синоним
+        // доли 1; `--scroll-frac` вне 0..1 и мусор — 0 (верх вкладки).
+        let scroll_frac = if args.iter().skip(1).any(|a| a == "--scroll-bottom") {
+            1.0
+        } else {
+            value("--scroll-frac")
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|f| f.is_finite() && (0.0..=1.0).contains(f))
+                .unwrap_or(0.0)
+        };
         let mut queue = VecDeque::new();
         for &theme in &themes {
             for &lang in &langs {
@@ -1272,7 +1279,6 @@ impl Shots {
                     path,
                     tab,
                     dialog,
-                    scroll_bottom: args.iter().skip(1).any(|a| a == "--scroll-bottom"),
                     scroll_frac,
                 });
             }
@@ -1352,7 +1358,11 @@ impl Shots {
             // секция «Данные» уезжает под сгиб прокрутки и в снимок не попадает.
             Scene::Settings => [
                 WIDTH,
-                if tab == 2 || test_details_shot {
+                if tab == 2 && args.iter().skip(1).any(|a| a == "--min-height") {
+                    // Снимок программной вкладки на минимальной высоте окна:
+                    // группа целиком видна только частями по прокрутке.
+                    crate::config::WINDOW_MIN_HEIGHT
+                } else if tab == 2 || test_details_shot {
                     // Программная вкладка и подробности проверки — высотой
                     // окна в максимуме, иначе низ группы уходит под сгиб.
                     crate::config::WINDOW_MAX_HEIGHT
@@ -9198,5 +9208,76 @@ mod tests {
             crate::accent::builder_size([WIDTH_LARGE, base_h_large], 1.5)
         );
         assert_eq!(shots.size[0], WIDTH_LARGE * 1.5);
+    }
+
+    #[test]
+    fn screenshots_scroll_frac_and_min_height_parse() {
+        let base: Vec<String> = [
+            "switcheroo",
+            "--screenshot",
+            "out.png",
+            "--scene",
+            "settings",
+            "--tab",
+            "program",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let shots = Shots::from_args(&base).unwrap();
+        assert_eq!(shots.queue.front().unwrap().scroll_frac, 0.0);
+        assert_eq!(shots.size[1], crate::config::WINDOW_MAX_HEIGHT);
+
+        let with_frac: Vec<String> = base
+            .iter()
+            .cloned()
+            .chain(["--scroll-frac".to_string(), "0.45".to_string()])
+            .collect();
+        let shots = Shots::from_args(&with_frac).unwrap();
+        assert_eq!(shots.queue.front().unwrap().scroll_frac, 0.45);
+
+        // `--scroll-bottom` — прежний синоним доли 1; мусор и вне диапазона — 0.
+        let bottom: Vec<String> = base
+            .iter()
+            .cloned()
+            .chain(["--scroll-bottom".to_string()])
+            .collect();
+        assert_eq!(
+            Shots::from_args(&bottom)
+                .unwrap()
+                .queue
+                .front()
+                .unwrap()
+                .scroll_frac,
+            1.0
+        );
+        for bad in ["1.5", "-0.2", "мусор"] {
+            let args: Vec<String> = base
+                .iter()
+                .cloned()
+                .chain(["--scroll-frac".to_string(), bad.to_string()])
+                .collect();
+            assert_eq!(
+                Shots::from_args(&args)
+                    .unwrap()
+                    .queue
+                    .front()
+                    .unwrap()
+                    .scroll_frac,
+                0.0,
+                "{bad}"
+            );
+        }
+
+        // Минимальная высота — только программная вкладка сцены настроек.
+        let min_h: Vec<String> = base
+            .iter()
+            .cloned()
+            .chain(["--min-height".to_string()])
+            .collect();
+        assert_eq!(
+            Shots::from_args(&min_h).unwrap().size[1],
+            crate::config::WINDOW_MIN_HEIGHT
+        );
     }
 }

@@ -16,6 +16,26 @@
 //! у `windows-sys` интерфейса IShellLink нет (только сам крейт без
 //! интерфейсных фич), а тащить крейт `windows` зависимостью нельзя.
 //! Тесты пишут ярлыки только во временные каталоги.
+//!
+//! Жизненный цикл ярлыка (цель — абсолютный путь exe на момент создания):
+//! - пересборка/обновление exe по тому же пути: ярлык подхватывает новую
+//!   версию сам, версия в ярлыке не хранится;
+//! - переезд exe в другой каталог с тем же именем файла: ярлык признаётся
+//!   своим (имя + `--clipboard`), кнопка «Обновить ярлык» переуказывает
+//!   его на текущий exe; с другим именем файла — уже чужой (`Foreign`),
+//!   программа его не трогает и не запускает;
+//! - портативный перенос: `settings.json` переносит только выбранное
+//!   сочетание; сам `.lnk` с абсолютной целью на новом месте либо
+//!   отсутствует (`Missing` — создать кнопкой), либо после переезда
+//!   чинится кнопкой обновления. Отдельного «переноса ярлыка» нет;
+//! - ярлыка нет / пользователь удалил `Switcheroo.lnk` вручную: статус
+//!   `Missing` при следующем чтении (открытие настроек, фокус, действие),
+//!   кнопки живы — создание пересоздаёт папку и файл;
+//! - другой файл по нашему пути: `Foreign`/`Unreadable`, кнопки недоступны;
+//! - exe переименован или удалён: ярлык по старому абсолютному пути ничего
+//!   не запускает (нет файла — ошибка цели Windows); чужой файл с другим
+//!   именем горячая клавиша не запустит никогда — цель ярлыка ровно один
+//!   записанный путь, сверка после записи это подтверждает.
 
 use crate::browsers::normalize_exe;
 use std::path::{Path, PathBuf};
@@ -768,6 +788,10 @@ mod tests {
             hotkey_word: own.hotkey_word,
         };
         assert_eq!(classify(Some(&foreign), exe), ShortcutStatus::Foreign);
+        // exe переименован (текущий — другое имя файла): прежний ярлык —
+        // уже чужой, программа его не тронет и не запустит.
+        let renamed = Path::new(r"C:\Tools\renamed.exe");
+        assert_eq!(classify(Some(&own), renamed), ShortcutStatus::Foreign);
     }
 
     #[test]
@@ -813,6 +837,10 @@ mod tests {
                 hotkey: Some(second)
             }
         );
+        // Прежнее сочетание не остаётся: в файле ровно одно слово — новое.
+        let read_back = inspect_at(&path).unwrap();
+        assert_eq!(read_back.hotkey_word, second.to_word());
+        assert_ne!(read_back.hotkey_word, first.to_word());
         remove_at(&path, &exe).unwrap();
         assert!(!path.exists());
         assert_eq!(status_at(&path, &exe), ShortcutStatus::Missing);
@@ -838,6 +866,59 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             "not a shortcut at all"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn manually_deleted_shortcut_reads_as_missing_and_recreates() {
+        let dir = temp_shortcut("manual-delete");
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = shortcut_path_in(&dir);
+        let exe = std::env::current_exe().unwrap();
+        create_or_update_at(&path, &exe, Hotkey::suggested()).unwrap();
+        assert!(path.is_file());
+        // Пользователь удалил Switcheroo.lnk вручную (мимо программы):
+        // статус честно Missing, кнопки при этом не ломаются — создание
+        // пересоздаёт файл, удаление отсутствующего — успешный no-op.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(status_at(&path, &exe), ShortcutStatus::Missing);
+        remove_at(&path, &exe).unwrap();
+        let status = create_or_update_at(&path, &exe, Hotkey::suggested()).unwrap();
+        assert_eq!(
+            status,
+            ShortcutStatus::Ours {
+                hotkey: Some(Hotkey::suggested())
+            }
+        );
+        assert!(path.is_file());
+        remove_at(&path, &exe).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shortcut_to_missing_exe_still_reads_and_never_targets_foreign_file() {
+        let dir = temp_shortcut("missing-exe");
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = shortcut_path_in(&dir);
+        // Цель ярлыка — exe, которого на диске нет (удалён/переименован
+        // после создания): чтение статуса не ломается, ярлык читается
+        // как наш для того же пути и как чужой для другого имени файла.
+        let ghost = dir.join("ghost").join("switcheroo.exe");
+        let status = create_or_update_at(&path, &ghost, Hotkey::suggested()).unwrap();
+        assert_eq!(
+            status,
+            ShortcutStatus::Ours {
+                hotkey: Some(Hotkey::suggested())
+            }
+        );
+        assert!(!ghost.exists());
+        let renamed = dir.join("renamed.exe");
+        assert_eq!(status_at(&path, &renamed), ShortcutStatus::Foreign);
+        assert!(remove_at(&path, &renamed).is_err());
+        assert!(path.is_file());
+        remove_at(&path, &ghost).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
