@@ -2,7 +2,7 @@
 //! пришёл, какой адрес до/после подготовки, что решило (правило, ничья,
 //! запасной режим, выбор пользователя), какая цель и итог запуска. По
 //! умолчанию выключен (`Settings::journal_enabled`); запись — только если
-//! владелец включил её во вкладке «Журнал» окна настроек.
+//! владелец включил её в группе «Журнал открытий» вкладки «Настройки».
 //!
 //! Приватность — жёсткая, проверена тестами ниже:
 //! - в файл попадают только схема и хост адреса (`scheme://host`): путь,
@@ -261,7 +261,7 @@ pub fn load_file(path: &Path) -> Vec<JournalEntry> {
         .collect()
 }
 
-/// Счётчики для `--doctor` и вкладки «Журнал»: число годных записей и
+/// Счётчики для `--doctor` и группы «Журнал открытий»: число годных записей и
 /// суммарный размер обоих файлов. Содержимое записей наружу не отдаётся.
 pub fn stats_in(dir: &Path) -> (usize, u64) {
     let mut bytes = 0u64;
@@ -294,7 +294,7 @@ pub fn clear_in(dir: &Path) -> bool {
     ok
 }
 
-/// Живая очистка (вкладка «Журнал»); каталога нет — отказ.
+/// Живая очистка (группа «Журнал открытий»); каталога нет — отказ.
 pub fn clear() -> bool {
     match journal_dir() {
         Some(dir) => clear_in(&dir),
@@ -478,42 +478,114 @@ pub fn direct_decision_label(cause: crate::no_match::DirectCause) -> &'static st
 }
 
 /// Выдуманные записи для сцен снимков окна настроек: только example-хосты,
-/// настоящие файлы снимковый запуск не читает и не пишет.
+/// настоящие файлы снимковый запуск не читает и не пишет. Записей восемь —
+/// список группы «Журнал открытий» переполняет свою область 200px, и на
+/// снимках видна внутренняя прокрутка.
 pub fn demo_entries() -> Vec<JournalEntry> {
     // 2026-12-13T09:00:00Z = 1797152400 (шаг 10 минут между записями).
     let base = 1_797_152_400;
-    vec![
-        JournalEntry::build(
-            base,
+    // (источник, адрес до, адрес после, решение, правило, цель, итог)
+    type Spec<'a> = (
+        Source,
+        &'a str,
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        &'a str,
+        &'a str,
+    );
+    let specs: [Spec<'_>; 8] = [
+        (
             Source::Cli,
             "https://ru.youtube.com/watch?v=secret",
             "https://ru.youtube.com/watch",
             DECISION_RULE,
             Some("ru.youtube.com"),
-            Some(r"C:\Example\chrome.exe"),
+            r"C:\Example\chrome.exe",
             RESULT_LAUNCHED,
         ),
-        JournalEntry::build(
-            base + 600,
+        (
             Source::Ipc,
             "https://example.org/news?utm_source=x",
             "https://example.org/news",
             DECISION_RULE_TIE,
             Some("example.org"),
-            Some(r"C:\Example\firefox.exe"),
+            r"C:\Example\firefox.exe",
             RESULT_PICKER,
         ),
-        JournalEntry::build(
-            base + 1200,
+        (
             Source::Clipboard,
             "https://example.com/",
             "https://example.com/",
             DECISION_USER,
             None,
-            Some(r"C:\Example\ExampleBrowser.exe"),
+            r"C:\Example\ExampleBrowser.exe",
             RESULT_LAUNCHED,
         ),
-    ]
+        (
+            Source::Settings,
+            "https://example.net/docs/",
+            "https://example.net/docs/",
+            DECISION_PICKER,
+            None,
+            r"C:\Example\brave.exe",
+            RESULT_PICKER,
+        ),
+        (
+            Source::Cli,
+            "https://example.com/",
+            "https://example.com/",
+            DECISION_FALLBACK,
+            None,
+            r"C:\Example\vivaldi.exe",
+            RESULT_FAILED,
+        ),
+        (
+            Source::Ipc,
+            "https://example.org/",
+            "https://example.org/",
+            DECISION_ONLY_RUNNING,
+            None,
+            r"C:\Example\opera.exe",
+            RESULT_LAUNCHED,
+        ),
+        (
+            Source::Cli,
+            "https://example.net/",
+            "https://example.net/",
+            DECISION_RULE,
+            Some("example.net"),
+            r"C:\Example\msedge.exe",
+            RESULT_SUPPRESSED,
+        ),
+        (
+            Source::Clipboard,
+            "https://example.com/start",
+            "https://example.com/start",
+            DECISION_USER,
+            None,
+            r"C:\Example\chromium.exe",
+            RESULT_LAUNCHED,
+        ),
+    ];
+    specs
+        .iter()
+        .enumerate()
+        .map(
+            |(i, (source, before, after, decision, rule, target, result))| {
+                JournalEntry::build(
+                    base + i as i64 * 600,
+                    *source,
+                    before,
+                    after,
+                    decision,
+                    *rule,
+                    Some(target),
+                    result,
+                )
+            },
+        )
+        .collect()
 }
 
 #[cfg(test)]
@@ -753,7 +825,7 @@ mod tests {
     #[test]
     fn demo_entries_are_sanitized() {
         let entries = demo_entries();
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 8);
         for entry in &entries {
             let line = entry_line(entry).expect("serializes");
             assert!(!line.contains("secret"), "{line}");

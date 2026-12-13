@@ -1154,7 +1154,7 @@ pub(crate) struct ShotItem {
     pub(crate) theme: ShotTheme,
     pub(crate) path: PathBuf,
     /// Начальная вкладка сцены настроек: 0 — браузеры, 1 — правила,
-    /// 2 — настройки, 3 — журнал.
+    /// 2 — настройки.
     pub(crate) tab: usize,
     /// Открытый диалог сцены настроек: 0 — нет, 1 — редактор браузера, 2 — редактор правила, 3 — «О программе».
     pub(crate) dialog: u8,
@@ -1184,6 +1184,9 @@ pub struct Shots {
     /// `--test-details`: снимок настроек с раскрытыми подробностями проверки
     /// ссылки (только сцена настроек, вкладка «Правила»).
     pub(crate) test_details: bool,
+    /// `--journal-empty`: снимок настроек с пустым журналом открытий
+    /// (только сцена настроек; без флага группа показывает демо-записи).
+    pub(crate) journal_empty: bool,
     /// `--density large|compact`: плотность строк снимков picker (по умолчанию компактно).
     pub(crate) density: crate::config::PickerDensity,
     /// `--scale 1.0|1.25|1.5`: масштаб текста снимков (зум egui); размер
@@ -1202,7 +1205,7 @@ impl Shots {
 
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
-    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie] [--tab browsers|rules|program|journal] [--scroll-bottom] [--scroll-frac 0..1] [--min-height]
+    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie] [--tab browsers|rules|program] [--scroll-bottom] [--scroll-frac 0..1] [--min-height] [--height N] [--journal-empty]
     /// [--dialog editor|rule|about] [--remember] [--favicon] [--test-details] [--scale 1.0|1.25|1.5]
     /// [--density large|compact]`.
     /// [--density large|compact]`.
@@ -1227,7 +1230,6 @@ impl Shots {
         let tab = match value("--tab").as_deref() {
             Some("rules") => 1,
             Some("program") => 2,
-            Some("journal") => 3,
             _ => 0,
         };
         let dialog = match value("--dialog").as_deref() {
@@ -1293,6 +1295,12 @@ impl Shots {
         let favicon_shot = args.iter().skip(1).any(|a| a == "--favicon");
         let save_error_shot = args.iter().skip(1).any(|a| a == "--save-error");
         let test_details_shot = args.iter().skip(1).any(|a| a == "--test-details");
+        let journal_empty_shot = args.iter().skip(1).any(|a| a == "--journal-empty");
+        // Высота сцены настроек (`--height N`, в пределах окна настроек):
+        // без флага — прежняя логика сцены (420 / максимум программной).
+        let height_arg = value("--height")
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|h| h.is_finite());
         let density_cfg = match value("--density").as_deref() {
             Some("large") => crate::config::PickerDensity::Large,
             _ => crate::config::PickerDensity::Compact,
@@ -1360,7 +1368,12 @@ impl Shots {
             // секция «Данные» уезжает под сгиб прокрутки и в снимок не попадает.
             Scene::Settings => [
                 WIDTH,
-                if tab == 2 && args.iter().skip(1).any(|a| a == "--min-height") {
+                if let Some(h) = height_arg {
+                    h.clamp(
+                        crate::config::WINDOW_MIN_HEIGHT,
+                        crate::config::WINDOW_MAX_HEIGHT,
+                    )
+                } else if tab == 2 && args.iter().skip(1).any(|a| a == "--min-height") {
                     // Снимок программной вкладки на минимальной высоте окна:
                     // группа целиком видна только частями по прокрутке.
                     crate::config::WINDOW_MIN_HEIGHT
@@ -1396,6 +1409,7 @@ impl Shots {
             favicon: favicon_shot,
             save_error: save_error_shot,
             test_details: test_details_shot,
+            journal_empty: journal_empty_shot,
             density: density_cfg,
             scale,
         })

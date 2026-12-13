@@ -426,7 +426,7 @@ const STRINGS: &[(&str, &str)] = &[
         "Ярлык указывает на текущий exe: пересборка по тому же пути подхватится сама, после переезда exe нажмите «Обновить ярлык»; удалённый exe ярлык не запустит.",
         "The shortcut points at the current exe: a rebuild in the same place is picked up automatically; after moving the exe, press “Update shortcut”; a deleted exe will not be launched by the shortcut.",
     ),
-    ("Журнал", "Journal"),
+    ("Журнал открытий", "Opening log"),
     ("Вести журнал решений", "Keep a decision journal"),
     (
         "Записывает время, источник, схему и хост адреса до и после подготовки, решившее правило или режим, цель (имя файла браузера) и итог запуска — локально, в journal.jsonl рядом с настройками (до 1 МиБ, со сдвинутой копией — до 2 МиБ). Путь, параметры и фрагмент адреса не пишутся; приватные и оконные запуски не записываются вовсе. Ошибка записи журнал молча пропускает и запуск не мешает.",
@@ -803,7 +803,7 @@ pub struct SettingsApp {
     clipboard_status: crate::hotkey_shortcut::ShortcutStatus,
     /// Итог последнего действия с ярлыком строкой в той же карточке.
     clipboard_result: Option<Result<String, String>>,
-    /// Записи журнала решений вкладки «Журнал» (загружаются один раз при
+    /// Записи журнала решений группы «Журнал открытий» (загружаются один раз при
     /// первом показе вкладки; снимки держат демо-записи и файл не читают).
     journal_entries: Vec<crate::journal::JournalEntry>,
     /// Запрос поиска по журналу (фильтр только показа, в файл не пишется).
@@ -812,7 +812,7 @@ pub struct SettingsApp {
     journal_loaded: bool,
     /// Суммарный размер файлов журнала на момент загрузки/очистки.
     journal_bytes: u64,
-    /// Итог последней очистки журнала строкой на вкладке «Журнал».
+    /// Итог последней очистки журнала строкой в группе «Журнал открытий».
     journal_result: Option<Result<String, String>>,
 }
 
@@ -911,10 +911,14 @@ impl SettingsApp {
         anvil_ui::motion::set_reduced(&cc.egui_ctx, true);
         let mut config = demo_config();
         config.language = LangCfg::Ru;
+        // Демо группы «Журнал открытий»: переключатель включён, записи —
+        // выдуманные ниже (`--journal-empty` — пустой журнал).
+        config.journal_enabled = true;
         // `--save-error`: выдуманный отказ записи строкой под вкладками.
         let save_error_seed = shots
             .save_error
             .then(|| crate::picker::SHOT_SAVE_ERROR.to_string());
+        let journal_empty_shot = shots.journal_empty;
         let rows = Self::build_rows(crate::picker::demo_browsers(), &config);
         SettingsApp {
             config,
@@ -983,11 +987,16 @@ impl SettingsApp {
                 hotkey: Some(crate::hotkey_shortcut::Hotkey::suggested()),
             },
             clipboard_result: None,
-            // Снимки показывают выдуманные записи и настоящий файл не читают.
-            journal_entries: crate::journal::demo_entries(),
+            // Снимки показывают выдуманные записи и настоящий файл не читают;
+            // `--journal-empty` — пустой журнал (заметка вместо списка).
+            journal_entries: if journal_empty_shot {
+                Vec::new()
+            } else {
+                crate::journal::demo_entries()
+            },
             journal_query: String::new(),
             journal_loaded: true,
-            journal_bytes: 1280,
+            journal_bytes: if journal_empty_shot { 0 } else { 1280 },
             journal_result: None,
         }
     }
@@ -2403,10 +2412,9 @@ fn settings_tabs(ui: &mut egui::Ui, p: &Palette, lang: Lang, tab: &mut usize) {
         text(lang, "Браузеры"),
         text(lang, "Правила"),
         text(lang, "Настройки"),
-        text(lang, "Журнал"),
     ];
     let width = ui.available_width();
-    let slot_w = width / labels.len() as f32;
+    let slot_w = width / 3.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
     ui.painter().hline(
         rect.x_range(),
@@ -5738,6 +5746,9 @@ impl SettingsApp {
         }
 
         ui.add_space(14.0);
+        // Журнал открытий — отдельной группой после «Данных» (#14).
+        self.journal_group(ui, p);
+        ui.add_space(14.0);
         // Строка «О программе» — та же групповая поверхность, что у остальных
         // групп: кромка `surface_border`, отступ содержимого 14, подложка
         // hover внутри кромки и кольцо фокуса при доступе с клавиатуры.
@@ -5865,11 +5876,15 @@ fn demo_config() -> Settings {
 }
 
 impl SettingsApp {
-    /// Вкладка «Журнал» (#14): переключатель необязательного журнала,
-    /// путь и счётчики файла, поиск по записям и очистка с подтверждением.
-    /// Записи показываются с конца файла (новые сверху), не больше 200
-    /// строк за кадр; адреса в записях — только `scheme://host`.
-    fn journal_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
+    /// Группа «Журнал открытий» (#14) во вкладке «Настройки» после
+    /// «Данных»: переключатель необязательного журнала, путь и счётчики
+    /// файла, поиск по записям и очистка с подтверждением. Записи
+    /// показываются с конца файла (новые сверху), не больше 200, в
+    /// отдельной прокручиваемой области до 200px внутри прокрутки
+    /// страницы: колесо над списком крутит список, над страницей —
+    /// страницу (вложенные ScrollArea egui не конфликтуют); адреса в
+    /// записях — только `scheme://host`.
+    fn journal_group(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let lang = self.lang;
         if !self.journal_loaded && self.shots.is_none() {
             if let Some(dir) = crate::journal::journal_dir() {
@@ -5898,7 +5913,7 @@ impl SettingsApp {
             "suppressed" => text(lang, "Подавлено"),
             _ => text(lang, "Окно выбора"),
         };
-        group_label(ui, p, text(lang, "Журнал"));
+        group_label(ui, p, text(lang, "Журнал открытий"));
         ui.add_space(6.0);
         let mut enabled = self.config.journal_enabled;
         let mut clear_clicked = false;
@@ -5993,51 +6008,65 @@ impl SettingsApp {
         }
         rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            if filtered.len() > 200 {
-                widgets::note(
-                    ui,
-                    fill2(
-                        text(lang, "Показано {} из {} записей"),
-                        "200",
-                        &filtered.len().to_string(),
-                    ),
-                );
-                group_divider(ui, p);
-            }
-            for (i, entry) in filtered.iter().rev().take(200).enumerate() {
-                if i > 0 {
-                    group_divider(ui, p);
-                }
-                ui.label(
-                    RichText::new(format!(
-                        "{} · {} · {}",
-                        entry.ts,
-                        source_label(&entry.source),
-                        decision_label(&entry.decision),
-                    ))
-                    .font(anvil_ui::semibold(13.0))
-                    .color(p.text),
-                );
-                ui.add_space(2.0);
-                let mut detail = if entry.url_before == entry.url_after {
-                    entry.url_after.clone()
-                } else {
-                    format!("{} → {}", entry.url_before, entry.url_after)
-                };
-                if let Some(target) = &entry.target {
-                    detail.push_str(&format!(" · {target}"));
-                }
-                if let Some(rule) = &entry.rule {
-                    detail.push_str(&format!(" · {rule}"));
-                }
-                detail.push_str(&format!(" · {}", result_label(&entry.result)));
-                ui.label(
-                    RichText::new(detail)
-                        .font(FontId::monospace(12.5))
-                        .color(p.weak),
-                );
-                ui.add_space(4.0);
-            }
+            // Своя прокрутка списка (область ровно 200px): страница крутится
+            // снаружи, список — внутри; вложенные области egui колесо не
+            // делят. Высота задана явным прямоугольником: голый вложенный
+            // ScrollArea внутри прокрутки страницы схлопывается до
+            // остатка высоты экрана (проверено снимками).
+            let list_rect = ui
+                .allocate_exact_size(Vec2::new(ui.available_width(), 200.0), Sense::hover())
+                .0;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(200.0)
+                    .show(ui, |ui| {
+                        if filtered.len() > 200 {
+                            widgets::note(
+                                ui,
+                                fill2(
+                                    text(lang, "Показано {} из {} записей"),
+                                    "200",
+                                    &filtered.len().to_string(),
+                                ),
+                            );
+                            group_divider(ui, p);
+                        }
+                        for (i, entry) in filtered.iter().rev().take(200).enumerate() {
+                            if i > 0 {
+                                group_divider(ui, p);
+                            }
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · {} · {}",
+                                    entry.ts,
+                                    source_label(&entry.source),
+                                    decision_label(&entry.decision),
+                                ))
+                                .font(anvil_ui::semibold(13.0))
+                                .color(p.text),
+                            );
+                            ui.add_space(2.0);
+                            let mut detail = if entry.url_before == entry.url_after {
+                                entry.url_after.clone()
+                            } else {
+                                format!("{} → {}", entry.url_before, entry.url_after)
+                            };
+                            if let Some(target) = &entry.target {
+                                detail.push_str(&format!(" · {target}"));
+                            }
+                            if let Some(rule) = &entry.rule {
+                                detail.push_str(&format!(" · {rule}"));
+                            }
+                            detail.push_str(&format!(" · {}", result_label(&entry.result)));
+                            ui.label(
+                                RichText::new(detail)
+                                    .font(FontId::monospace(12.5))
+                                    .color(p.weak),
+                            );
+                            ui.add_space(4.0);
+                        }
+                    });
+            });
         });
     }
 }
@@ -6174,7 +6203,6 @@ impl eframe::App for SettingsApp {
                     .show(ui, |ui| match self.tab {
                         1 => self.rules_tab(ui, &p),
                         2 => self.program_tab(ui, &p),
-                        3 => self.journal_tab(ui, &p),
                         _ => self.browsers_tab(ui, &p),
                     });
                 // Снимки с прокруткой (`--scroll-bottom`/`--scroll-frac`): тело
