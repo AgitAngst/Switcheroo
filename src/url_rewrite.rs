@@ -395,13 +395,47 @@ pub fn stage_applies(ask_on_tie: bool, is_tie: bool) -> bool {
     !(ask_on_tie && is_tie)
 }
 
+/// Зарегистрирован ли обработчик протокола в Windows: ключ
+/// `Software\Classes\<scheme>` (HKCU или HKLM) со значением `URL Protocol`.
+/// Без него `explorer.exe` адрес молча не откроет — вызывающий обязан
+/// показать отказ, а не обещать приложение. Не-Windows — всегда `false`.
+pub fn protocol_handler_registered(prefix: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use winreg::RegKey;
+        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
+        let Ok(normalized) = validate_protocol_prefix(prefix) else {
+            return false;
+        };
+        let scheme = prefix_scheme(&normalized);
+        let path = format!("Software\\Classes\\{scheme}");
+        [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].iter().any(|&hive| {
+            RegKey::predef(hive)
+                .open_subkey_with_flags(&path, KEY_READ)
+                .and_then(|key| key.get_value::<String, _>("URL Protocol"))
+                .is_ok()
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = prefix;
+        false
+    }
+}
+
 /// Открыть адрес в приложении по протоколу. На Windows — `explorer.exe`
 /// с адресом одним аргументом (тот же приём, что у `ms-settings:`);
-/// адрес предварительно валидируется, в сеть ничего не уходит.
+/// адрес и префикс валидируются ДО запуска, обработчик проверяется
+/// реестром: пустой, безсхемный, чужой-схемный или http-адрес в
+/// `explorer.exe` не уходит никогда (исходный адрес открывается браузером
+/// только явным выбором пользователя в окне выбора, не этим путём).
 /// Не-Windows — ошибка (вызывающий уходит в окно выбора).
-pub fn open_protocol_url(url: &str) -> Result<(), String> {
-    if !validate_protocol_url(url) {
+pub fn open_protocol_url(url: &str, prefix: &str) -> Result<(), String> {
+    if validate_protocol_prefix(prefix).is_err() || !is_protocol_url(url, prefix) {
         return Err("invalid protocol address".to_string());
+    }
+    if !protocol_handler_registered(prefix) {
+        return Err("protocol handler is not registered".to_string());
     }
     #[cfg(windows)]
     {
@@ -686,6 +720,37 @@ mod tests {
         ] {
             assert!(!validate_protocol_url(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn open_protocol_rejects_invalid_before_any_spawn() {
+        // Всё ниже обязано отказать валидацией до запуска: explorer.exe
+        // такой адрес не получает, исходный http не уходит по протоколу.
+        for (url, prefix) in [
+            ("", "spotify:"),
+            ("spotify:", "spotify:"),
+            ("track/7", "spotify:"),
+            ("https://open.spotify.com/track/7", "spotify:"),
+            ("tg://resolve?domain=x", "spotify:"),
+            ("spotify:tra ck/7", "spotify:"),
+            ("spotify:track/7", ""),
+            ("spotify:track/7", "1bad:"),
+            ("spotify:track/7", "spotify:/path"),
+        ] {
+            assert!(
+                open_protocol_url(url, prefix).is_err(),
+                "{url:?} с префиксом {prefix:?} должен отклоняться"
+            );
+        }
+        // Несуществующая схема обработчика не имеет на любой машине.
+        assert!(!protocol_handler_registered("switcheroo-nosuchproto9x:"));
+        assert!(
+            open_protocol_url(
+                "switcheroo-nosuchproto9x:track/7",
+                "switcheroo-nosuchproto9x:"
+            )
+            .is_err()
+        );
     }
 
     #[test]

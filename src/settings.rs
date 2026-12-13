@@ -194,6 +194,14 @@ const STRINGS: &[(&str, &str)] = &[
     ),
     ("Приложение по протоколу: {}", "App by protocol: {}"),
     (
+        "Откроется: окно выбора — правило {}, приложение по протоколу недоступно",
+        "Will open: the picker window — rule {}, the protocol app is unavailable",
+    ),
+    (
+        "Приложение по протоколу недоступно: обработчик не зарегистрирован.",
+        "The protocol app is unavailable: no handler is registered.",
+    ),
+    (
         "Замена по правилу при ничьей не применяется: сначала выбор варианта.",
         "The rule rewrite is not applied on a tie: choose an option first.",
     ),
@@ -1691,6 +1699,77 @@ impl SettingsApp {
                 3 => {
                     self.about_open = true;
                 }
+                4 => {
+                    // Демо этапа по протоколу (#13): цель Spotify, замена
+                    // пресета и живой тест с результатом — секции «Цель» и
+                    // «Замена адреса после правила» целиком в кадре.
+                    let preset = crate::url_rewrite::PROTOCOL_PRESETS[0];
+                    self.rule_editor = Some(RuleEditor {
+                        pattern: "open.spotify.com".to_string(),
+                        source_exe: String::new(),
+                        choice: 0,
+                        profile_choice: 0,
+                        container_choice: 0,
+                        action: crate::rules::RuleAction::Open,
+                        app_window: false,
+                        target_kind: 1,
+                        protocol_custom: preset.prefix.to_string(),
+                        rewrite_find: preset.find.to_string(),
+                        rewrite_replace: preset.replace.to_string(),
+                        rewrite_test: preset.example.to_string(),
+                        last_target_kind: 1,
+                        last_browser: String::new(),
+                        editing: None,
+                    });
+                }
+                5 => {
+                    // Демо «Не открывать» (#13): этап недоступен и при
+                    // сохранении снимается — секция приглушена целиком.
+                    let last_browser = self
+                        .rows
+                        .first()
+                        .map(|row| normalize_exe(&row.browser.exe))
+                        .unwrap_or_default();
+                    self.rule_editor = Some(RuleEditor {
+                        pattern: "example.com".to_string(),
+                        source_exe: String::new(),
+                        choice: 1,
+                        profile_choice: 0,
+                        container_choice: 0,
+                        action: crate::rules::RuleAction::DoNothing,
+                        app_window: false,
+                        target_kind: 0,
+                        protocol_custom: String::new(),
+                        rewrite_find: "/old".to_string(),
+                        rewrite_replace: "/new".to_string(),
+                        rewrite_test: "https://example.com/old".to_string(),
+                        last_target_kind: 0,
+                        last_browser,
+                        editing: None,
+                    });
+                }
+                6 => {
+                    // Демо своего протокола с ошибкой (#13): префикс не
+                    // проходит валидацию — поле и строка ошибки, сохранение
+                    // недоступно.
+                    self.rule_editor = Some(RuleEditor {
+                        pattern: "example.com".to_string(),
+                        source_exe: String::new(),
+                        choice: 0,
+                        profile_choice: 0,
+                        container_choice: 0,
+                        action: crate::rules::RuleAction::Open,
+                        app_window: false,
+                        target_kind: crate::url_rewrite::PROTOCOL_PRESETS.len() + 1,
+                        protocol_custom: "1bad protocol".to_string(),
+                        rewrite_find: String::new(),
+                        rewrite_replace: String::new(),
+                        rewrite_test: "https://example.com/old".to_string(),
+                        last_target_kind: crate::url_rewrite::PROTOCOL_PRESETS.len() + 1,
+                        last_browser: String::new(),
+                        editing: None,
+                    });
+                }
                 _ => {}
             }
             self.lang = item.lang;
@@ -1974,6 +2053,22 @@ fn push_test_stage_lines(
                     text(lang, "Приложение по протоколу: {}"),
                     url,
                 )));
+                // Обработчик схемой не зарегистрирован: открыть приложение
+                // не выйдет — живой маршрут уходит в окно выбора, а не
+                // запускает исходный адрес молча в браузере.
+                if rule
+                    .protocol
+                    .as_deref()
+                    .is_some_and(|prefix| !crate::url_rewrite::protocol_handler_registered(prefix))
+                {
+                    lines.push(TestDetailLine::Line(
+                        text(
+                            lang,
+                            "Приложение по протоколу недоступно: обработчик не зарегистрирован.",
+                        )
+                        .to_string(),
+                    ));
+                }
             }
         }
         crate::url_rewrite::StageOutcome::Invalid { reason } => {
@@ -3253,9 +3348,11 @@ impl SettingsApp {
             // зазор 8 + строка переключателя + зазор 4 + заметка в две строки.
             + 70.0
             // Этап после правила: подпись + «Найти» + «На что заменить» +
-            // заметка в две строки + живой тест (подпись, поле, результат).
-            + 215.0
-            + if protocol_mode { 40.0 } else { 0.0 }
+            // заметка в три строки + живой тест (подпись, поле, результат);
+            // замер по снимкам сцены редактора (420/мин. высота, прокрутка
+            // до конца кадра — секция целиком, ничего не обрезано).
+            + 285.0
+            + if protocol_mode { 52.0 } else { 0.0 }
             + if profile_options.len() > 1 { 44.0 } else { 0.0 }
             + if container_options.len() > 1 {
                 44.0
@@ -3263,6 +3360,16 @@ impl SettingsApp {
                 0.0
             };
         let rule_scroll_h = dialog_scroll_h(ctx.content_rect().height(), rule_content_h, 118.0);
+        // Снимки редактора с прокруткой (`--scroll-frac`/`--scroll-bottom`):
+        // та же доля, что у тела вкладки, — только кадры снимков, живой вид
+        // прокрутку не трогает.
+        let shot_dialog_offset = self
+            .shots
+            .as_ref()
+            .and_then(|shots| shots.queue.front())
+            .map_or(0.0, |item| {
+                item.scroll_frac * (rule_content_h - rule_scroll_h).max(0.0)
+            });
         let mut open = true;
         let mut save = false;
         let mut browse_source_clicked = false;
@@ -3296,11 +3403,14 @@ impl SettingsApp {
                 // как в редакторе браузера: шаблон, выборы и действие едут
                 // в одной прокрутке; на минимальной высоте окна диалог
                 // укладывается в окно (высота — `dialog_scroll_h`).
-                egui::ScrollArea::vertical()
+                let mut rule_scroll = egui::ScrollArea::vertical()
                     .max_height(rule_scroll_h)
                     .min_scrolled_height(rule_scroll_h)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                    .auto_shrink([false, false]);
+                if shot_dialog_offset > 0.0 {
+                    rule_scroll = rule_scroll.vertical_scroll_offset(shot_dialog_offset);
+                }
+                rule_scroll.show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(RichText::new(text(self.lang, "Шаблон")).color(p.text));
                         ui.add_space(4.0);
@@ -5260,6 +5370,17 @@ impl SettingsApp {
         } else {
             None
         };
+        // Протокол без зарегистрированного обработчика живой маршрут в
+        // окно выбора уводит (открытие отказывает до запуска) — строка
+        // итога обещает то же, молча браузером адрес не запускается.
+        let staged_protocol_unavailable = matches!(
+            staged_hit,
+            Some(crate::url_rewrite::StageOutcome::Protocol { .. })
+        ) && hit.is_some_and(|rule| {
+            rule.protocol
+                .as_deref()
+                .is_some_and(|prefix| !crate::url_rewrite::protocol_handler_registered(prefix))
+        });
         let summary = match decision {
             crate::no_match::RouteDecision::Suppress => {
                 // Совпадение есть всегда в этой ветке («Не открывать»).
@@ -5279,7 +5400,16 @@ impl SettingsApp {
                         // Этап решает итог раньше окна приложения: протокол
                         // открывается приложением, негодный этап уходит в
                         // окно выбора — как живой маршрут.
-                        if let Some(crate::url_rewrite::StageOutcome::Protocol { .. }) = &staged_hit
+                        if staged_protocol_unavailable {
+                            fill1(
+                                text(
+                                    lang,
+                                    "Откроется: окно выбора — правило {}, приложение по протоколу недоступно",
+                                ),
+                                pattern,
+                            )
+                        } else if let Some(crate::url_rewrite::StageOutcome::Protocol { .. }) =
+                            &staged_hit
                         {
                             let app_label = hit
                                 .map_or_else(|| label.clone(), |rule| self.rule_target_label(rule));
@@ -5346,7 +5476,16 @@ impl SettingsApp {
                 match reason {
                     PickerReason::RuleBrowserUnavailable | PickerReason::RuleProfileUnavailable => {
                         let pattern = hit.map_or("", |r| r.pattern.as_str());
-                        if let Some(crate::url_rewrite::StageOutcome::Protocol { .. }) = &staged_hit
+                        if staged_protocol_unavailable {
+                            fill1(
+                                text(
+                                    lang,
+                                    "Откроется: окно выбора — правило {}, приложение по протоколу недоступно",
+                                ),
+                                pattern,
+                            )
+                        } else if let Some(crate::url_rewrite::StageOutcome::Protocol { .. }) =
+                            &staged_hit
                         {
                             // Протокол живому ядру браузерной цели не даёт;
                             // живой маршрут открывает его раньше ядра.
@@ -7112,7 +7251,7 @@ mod tests {
     #[test]
     fn test_details_explain_rewrite_protocol_and_tie_stage() {
         use crate::rules::RuleAction;
-        let details_for = |config: &Settings, raw: &str| {
+        let details_for = |config: &Settings, raw: &str, lang: Lang| {
             let prepared = crate::picker::PreparedUrl::prepare(raw, config, None, false);
             let check = crate::rules::check_rules(
                 &crate::rules::target_of(&prepared.cleaned.url),
@@ -7120,7 +7259,7 @@ mod tests {
                 prepared.source_exe.as_deref(),
             );
             let lines = build_test_details(
-                Lang::Ru,
+                lang,
                 config,
                 TestDetailInputs {
                     raw_entered: raw,
@@ -7147,7 +7286,7 @@ mod tests {
             rules: vec![rw_rule],
             ..Settings::default()
         };
-        let joined = details_for(&config, "https://example.com/old");
+        let joined = details_for(&config, "https://example.com/old", Lang::Ru);
         assert!(
             joined.contains("Замена по правилу «/old» → «/new»: https://example.com/new"),
             "{joined}"
@@ -7168,7 +7307,7 @@ mod tests {
             rules: vec![proto],
             ..Settings::default()
         };
-        let joined = details_for(&config, "https://open.spotify.com/track/7");
+        let joined = details_for(&config, "https://open.spotify.com/track/7", Lang::Ru);
         assert!(
             joined.contains("Приложение по протоколу: spotify:track/7"),
             "{joined}"
@@ -7191,7 +7330,7 @@ mod tests {
             ..Settings::default()
         };
         assert!(config.ask_on_rule_tie);
-        let joined = details_for(&config, "https://example.com/old");
+        let joined = details_for(&config, "https://example.com/old", Lang::Ru);
         assert!(
             joined.contains("Замена по правилу при ничьей не применяется: сначала выбор варианта."),
             "{joined}"
@@ -7200,6 +7339,39 @@ mod tests {
             joined.contains("Адрес запуска: https://example.com/old"),
             "ничья этап не применяет: {joined}"
         );
+        // Та же ничья по-английски — строка отказа этапа дословно.
+        let joined_en = details_for(&config, "https://example.com/old", Lang::En);
+        assert!(
+            joined_en.contains("The rule rewrite is not applied on a tie: choose an option first."),
+            "{joined_en}"
+        );
+        // Протокол несуществующей схемы: обработчика нет ни на какой
+        // машине — тестер отказывает дословно в обеих локалях, адрес
+        // приложения при этом не обещается запуском молча.
+        let mut ghost = test_plain_rule("example.com", RuleAction::Open, None);
+        ghost.target = String::new();
+        ghost.protocol = Some("switcherootest9x:".to_string());
+        ghost.rewrite = Some(crate::url_rewrite::Rewrite {
+            find: "https://".to_string(),
+            replace: "switcherootest9x://".to_string(),
+        });
+        let config = Settings {
+            rules: vec![ghost],
+            ..Settings::default()
+        };
+        for (lang, unavailable) in [
+            (
+                Lang::Ru,
+                "Приложение по протоколу недоступно: обработчик не зарегистрирован.",
+            ),
+            (
+                Lang::En,
+                "The protocol app is unavailable: no handler is registered.",
+            ),
+        ] {
+            let joined = details_for(&config, "https://example.com/page", lang);
+            assert!(joined.contains(unavailable), "{joined}");
+        }
     }
 
     #[test]

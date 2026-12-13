@@ -1208,7 +1208,7 @@ impl Shots {
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
     /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie] [--tab browsers|rules|program] [--scroll-bottom] [--scroll-frac 0..1] [--min-height]
-    /// [--dialog editor|rule|about] [--remember] [--favicon] [--test-details] [--scale 1.0|1.25|1.5]
+    /// [--dialog editor|rule|about|rule-protocol|rule-nothing|rule-custom] [--remember] [--favicon] [--test-details] [--scale 1.0|1.25|1.5]
     /// [--density large|compact]`.
     /// [--density large|compact]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
@@ -1238,6 +1238,12 @@ impl Shots {
             Some("editor") => 1,
             Some("rule") => 2,
             Some("about") => 3,
+            // Секции этапа после правила (#13): протокол с заменой и живым
+            // тестом, «Не открывать» с недоступным этапом, свой протокол с
+            // ошибкой валидации — все выдуманные демо-данные сцен.
+            Some("rule-protocol") => 4,
+            Some("rule-nothing") => 5,
+            Some("rule-custom") => 6,
             _ => 0,
         };
         let single_file = out
@@ -1364,9 +1370,10 @@ impl Shots {
             // секция «Данные» уезжает под сгиб прокрутки и в снимок не попадает.
             Scene::Settings => [
                 WIDTH,
-                if tab == 2 && args.iter().skip(1).any(|a| a == "--min-height") {
-                    // Снимок программной вкладки на минимальной высоте окна:
-                    // группа целиком видна только частями по прокрутке.
+                if args.iter().skip(1).any(|a| a == "--min-height") {
+                    // Снимок на минимальной высоте окна (программная вкладка
+                    // и редакторы): диалог/группа видны только частями по
+                    // прокрутке — проверка, что ничего не обрезано жёстко.
                     crate::config::WINDOW_MIN_HEIGHT
                 } else if tab == 2 || test_details_shot {
                     // Программная вкладка и подробности проверки — высотой
@@ -4505,7 +4512,8 @@ impl PickerApp {
             match outcome {
                 crate::url_rewrite::StageOutcome::Protocol { .. } => {
                     let proto_url = outcome.direct_url().unwrap_or_default().to_string();
-                    match crate::url_rewrite::open_protocol_url(&proto_url) {
+                    let prefix = rule.protocol.as_deref().unwrap_or_default();
+                    match crate::url_rewrite::open_protocol_url(&proto_url, prefix) {
                         Ok(()) => {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             return true;

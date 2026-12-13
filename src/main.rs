@@ -474,7 +474,8 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
             match outcome {
                 url_rewrite::StageOutcome::Protocol { .. } => {
                     let proto_url = outcome.direct_url().unwrap_or_default().to_string();
-                    return match url_rewrite::open_protocol_url(&proto_url) {
+                    let prefix = rule.protocol.as_deref().unwrap_or_default();
+                    return match url_rewrite::open_protocol_url(&proto_url, prefix) {
                         Ok(()) => RouteStep::Done(ExitCode::SUCCESS),
                         Err(err) => {
                             eprintln!("switcheroo: protocol launch failed: {err}");
