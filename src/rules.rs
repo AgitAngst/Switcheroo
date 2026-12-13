@@ -142,6 +142,16 @@ impl Pattern {
         }
     }
 
+    /// Вид шаблона для объяснения проверки ссылки (тестер настроек).
+    fn kind(&self) -> PatternKind {
+        match self {
+            Pattern::Exact { .. } => PatternKind::Exact,
+            Pattern::Domain { .. } => PatternKind::Domain,
+            Pattern::Zone { .. } => PatternKind::Zone,
+            Pattern::Mask { .. } => PatternKind::Mask,
+        }
+    }
+
     /// Заданный порт шаблона (канонический: без ведущих нулей у точного).
     pub fn port(&self) -> Option<&str> {
         match self {
@@ -594,7 +604,18 @@ fn path_score(path: Option<&str>) -> i32 {
 /// Для шаблонов без порта/пути/масок ключ сводится к прежнему порядку.
 type ScoreKey = (u8, i32, i32, usize, bool, i64);
 
-fn score(target: &Target, pattern: &Pattern) -> Option<ScoreKey> {
+/// Часть адреса, по которой шаблон не совпал (порядок проверок — хост, порт,
+/// путь — как в маршрутизации: первая несовпавшая часть и есть причина).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissReason {
+    Host,
+    Port,
+    Path,
+}
+
+/// Совпадение одного шаблона с адресом или причина нес совпадения; ключ
+/// приоритета больше — специфичнее (см. [`ScoreKey`]).
+fn evaluate_pattern(target: &Target, pattern: &Pattern) -> Result<ScoreKey, MissReason> {
     let host = &target.host;
     let (matched, exact_host) = match pattern {
         Pattern::Exact { host: ph, .. } => (host == ph, true),
@@ -611,25 +632,25 @@ fn score(target: &Target, pattern: &Pattern) -> Option<ScoreKey> {
         Pattern::Mask { glob, .. } => (wild_match(glob, host, Some('.'), Some('.')), false),
     };
     if !matched {
-        return None;
+        return Err(MissReason::Host);
     }
     if let Some(pp) = pattern.port() {
         match target.port.as_deref() {
             // Голый `:*` — любой порт, включая отсутствие явного.
             Some(tp) if port_matches(pp, tp) => {}
             None if pp == "*" => {}
-            _ => return None,
+            _ => return Err(MissReason::Port),
         }
     }
     if let Some(pathp) = pattern.path()
         && !wild_match(pathp, &target.path, None, Some('/'))
     {
-        return None;
+        return Err(MissReason::Path);
     }
     let host_part = pattern.suffix();
     let literal = host_part.chars().filter(|c| *c != '*' && *c != '?').count() as i64;
     let wild = host_part.chars().filter(|c| *c == '*' || *c == '?').count() as i64;
-    Some((
+    Ok((
         pattern.rank(),
         port_score(pattern.port()),
         path_score(pattern.path()),
@@ -681,6 +702,287 @@ pub fn find_duplicate_rule(
     })
 }
 
+/// Вид шаблона для объяснения: только подпись, порядок приоритета не несёт
+/// (приоритет считает ключ [`ScoreKey`], вид — его человекочитаемая часть).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatternKind {
+    Exact,
+    Domain,
+    Zone,
+    Mask,
+}
+
+/// Человекочитаемые составляющие приоритета правила: вид шаблона, заданные
+/// порт/путь, число меток, точное ли совпадение хоста с суффиксом и есть ли
+/// у правила совпавшее условие по источнику. Числовой ключ маршрутизации
+/// (`ScoreKey` + флаг источника) из этих полей не собирается — он живёт в
+/// общем расчёте ниже; здесь — только показ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RulePriority {
+    pub kind: PatternKind,
+    pub port: Option<String>,
+    pub path: Option<String>,
+    pub labels: usize,
+    pub exact_host: bool,
+    pub source_specific: bool,
+}
+
+fn pattern_priority(target: &Target, pattern: &Pattern, source_specific: bool) -> RulePriority {
+    let exact_host = match pattern {
+        Pattern::Exact { host, .. } => target.host == *host,
+        Pattern::Domain { suffix, .. } => target.host == *suffix,
+        Pattern::Zone { .. } | Pattern::Mask { .. } => false,
+    };
+    RulePriority {
+        kind: pattern.kind(),
+        port: pattern.port().map(str::to_string),
+        path: pattern.path().map(str::to_string),
+        labels: pattern.labels(),
+        exact_host,
+        source_specific,
+    }
+}
+
+/// Итог проверки одного правила для адреса: выбрано оно, совпало, но слабее
+/// выбранного, или не участвует — и почему (порядок причин как в
+/// маршрутизации: выключено → источник → шаблон → хост → порт → путь).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleVerdict {
+    Winner,
+    Matched,
+    Disabled,
+    SourceMismatch,
+    InvalidPattern,
+    HostMismatch,
+    PortMismatch,
+    PathMismatch,
+}
+
+/// Ось приоритета, по которой совпавшее правило уступило выбранному: первая
+/// составляющая ключа, где ключи разошлись. `Order` — ключи равны целиком,
+/// решило положение в списке.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriorityAxis {
+    Class,
+    Port,
+    Path,
+    Labels,
+    ExactHost,
+    HostLiteral,
+    Source,
+    Order,
+}
+
+fn first_losing_axis(winner_key: &(ScoreKey, bool), key: &(ScoreKey, bool)) -> PriorityAxis {
+    let (w, l) = (winner_key.0, key.0);
+    if w.0 != l.0 {
+        PriorityAxis::Class
+    } else if w.1 != l.1 {
+        PriorityAxis::Port
+    } else if w.2 != l.2 {
+        PriorityAxis::Path
+    } else if w.3 != l.3 {
+        PriorityAxis::Labels
+    } else if w.4 != l.4 {
+        PriorityAxis::ExactHost
+    } else if w.5 != l.5 {
+        PriorityAxis::HostLiteral
+    } else if winner_key.1 != key.1 {
+        PriorityAxis::Source
+    } else {
+        PriorityAxis::Order
+    }
+}
+
+/// Объяснение одного правила из общего расчёта: вердикт, приоритет (когда
+/// шаблон разбирается), нормализованное условие по источнику и — для
+/// совпавших, но проигравших — ось, по которой они уступили выбранному.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleExplanation<'a> {
+    pub index: usize,
+    pub rule: &'a Rule,
+    pub verdict: RuleVerdict,
+    pub priority: Option<RulePriority>,
+    pub source_condition: Option<String>,
+    pub lost_by: Option<PriorityAxis>,
+}
+
+/// Полный итог общего расчёта правил для адреса: индекс выбранного правила,
+/// индексы равноценных ему кандидатов (тот же ключ целиком) и объяснение
+/// каждого правила в порядке списка.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleResolution<'a> {
+    pub winner: Option<usize>,
+    pub equivalent: Vec<usize>,
+    pub explanations: Vec<RuleExplanation<'a>>,
+}
+
+/// Одно разобранное правило общего расчёта до выбора победителя.
+struct Evaluated<'a> {
+    index: usize,
+    rule: &'a Rule,
+    verdict: RuleVerdict,
+    key: Option<(ScoreKey, bool)>,
+    priority: Option<RulePriority>,
+    source_condition: Option<String>,
+}
+
+/// Общий расчёт правил для адреса: маршрутизация (`best_rule_*`) и
+/// объяснение проверки ссылки (`resolve_rules`) читают один и тот же проход —
+/// отдельную копию логики совпадения/приоритета не заводить.
+fn evaluate_rules<'a>(
+    target: &Target,
+    rules: &'a [Rule],
+    source_exe: Option<&str>,
+) -> Vec<Evaluated<'a>> {
+    rules
+        .iter()
+        .enumerate()
+        .map(|(index, rule)| {
+            let source_condition = rule_source(rule);
+            let source_specific = source_condition.is_some();
+            // Приоритет для показа собираем и у неучаствующих (шаблон
+            // разбирается) — вердикт при этом решает порядок маршрутизации:
+            // выключенное правило не участвует, каким бы конкретным ни было.
+            let parsed = classify(&rule.pattern).ok();
+            let priority = parsed
+                .as_ref()
+                .map(|p| pattern_priority(target, p, source_specific));
+            if !rule.enabled {
+                return Evaluated {
+                    index,
+                    rule,
+                    verdict: RuleVerdict::Disabled,
+                    key: None,
+                    priority,
+                    source_condition,
+                };
+            }
+            if source_specific
+                && !crate::source_app::source_matches(source_condition.as_deref(), source_exe)
+            {
+                return Evaluated {
+                    index,
+                    rule,
+                    verdict: RuleVerdict::SourceMismatch,
+                    key: None,
+                    priority,
+                    source_condition,
+                };
+            }
+            let Some(pattern) = parsed else {
+                return Evaluated {
+                    index,
+                    rule,
+                    verdict: RuleVerdict::InvalidPattern,
+                    key: None,
+                    priority: None,
+                    source_condition,
+                };
+            };
+            match evaluate_pattern(target, &pattern) {
+                Ok(found) => Evaluated {
+                    index,
+                    rule,
+                    verdict: RuleVerdict::Matched,
+                    key: Some((found, source_specific)),
+                    priority,
+                    source_condition,
+                },
+                Err(miss) => Evaluated {
+                    index,
+                    rule,
+                    verdict: match miss {
+                        MissReason::Host => RuleVerdict::HostMismatch,
+                        MissReason::Port => RuleVerdict::PortMismatch,
+                        MissReason::Path => RuleVerdict::PathMismatch,
+                    },
+                    key: None,
+                    priority,
+                    source_condition,
+                },
+            }
+        })
+        .collect()
+}
+
+/// Выбирает ли кандидат взамен текущего лучшего. Точка стыковки с выбором
+/// равноценных кандидатов (#12): равенство ключа целиком сегодня решает
+/// порядок списка (строго большее — замена, при равенстве остаётся более
+/// раннее); объяснение читает тот же ключ, поэтому поменяется оно здесь же.
+fn beats(candidate: &(ScoreKey, bool), current: &(ScoreKey, bool)) -> bool {
+    candidate > current
+}
+
+/// Общий расчёт правил для адреса с объяснением каждого: маршрутизация
+/// берёт `winner`, проверка ссылки в настройках показывает все вердикты.
+pub fn resolve_rules<'a>(
+    target: &Target,
+    rules: &'a [Rule],
+    source_exe: Option<&str>,
+) -> RuleResolution<'a> {
+    let evaluated = evaluate_rules(target, rules, source_exe);
+    let mut winner: Option<usize> = None;
+    let mut winner_key: Option<(ScoreKey, bool)> = None;
+    for item in &evaluated {
+        let Some(key) = &item.key else { continue };
+        let replace = match &winner_key {
+            None => true,
+            Some(current) => beats(key, current),
+        };
+        if replace {
+            winner = Some(item.index);
+            winner_key = Some(*key);
+        }
+    }
+    let equivalent: Vec<usize> = match (winner, &winner_key) {
+        (Some(w), Some(wk)) => evaluated
+            .iter()
+            .filter(|item| item.index != w && item.key.as_ref() == Some(wk))
+            .map(|item| item.index)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let explanations = evaluated
+        .into_iter()
+        .map(|item| {
+            let is_winner = Some(item.index) == winner;
+            let lost_by = match (&item.key, &winner_key) {
+                (Some(key), Some(wk)) if !is_winner => Some(first_losing_axis(wk, key)),
+                _ => None,
+            };
+            RuleExplanation {
+                index: item.index,
+                rule: item.rule,
+                verdict: if is_winner {
+                    RuleVerdict::Winner
+                } else {
+                    item.verdict
+                },
+                priority: item.priority,
+                source_condition: item.source_condition,
+                lost_by,
+            }
+        })
+        .collect();
+    RuleResolution {
+        winner,
+        equivalent,
+        explanations,
+    }
+}
+
+/// Объяснение правил для текста ссылки при известном источнике входа:
+/// тот же общий расчёт (`resolve_rules`), адрес разобран [`target_of`].
+#[allow(dead_code)]
+pub fn explain_url_source<'a>(
+    url: &str,
+    rules: &'a [Rule],
+    source_exe: Option<&str>,
+) -> RuleResolution<'a> {
+    resolve_rules(&target_of(url), rules, source_exe)
+}
+
 /// Лучшее включённое правило для адреса при известном источнике — единый
 /// резолвер маршрутизации, IPC, тестера и превью запоминания: сначала
 /// специфичность URL (класс exact>domain>zone, порт, путь, метки, точный
@@ -693,33 +995,10 @@ pub fn best_rule_for_target_source<'a>(
     rules: &'a [Rule],
     source_exe: Option<&str>,
 ) -> Option<Match<'a>> {
-    let mut best: Option<((ScoreKey, bool), &Rule)> = None;
-    for rule in rules {
-        if !rule.enabled {
-            continue;
-        }
-        let rule_source = rule_source(rule);
-        if rule_source.is_some()
-            && !crate::source_app::source_matches(rule_source.as_deref(), source_exe)
-        {
-            continue;
-        }
-        let Ok(pattern) = classify(&rule.pattern) else {
-            continue;
-        };
-        let Some(found) = score(target, &pattern) else {
-            continue;
-        };
-        let found = (found, rule_source.is_some());
-        let replace = match best {
-            None => true,
-            Some((current, _)) => found > current,
-        };
-        if replace {
-            best = Some((found, rule));
-        }
-    }
-    best.map(|(_, rule)| Match { rule })
+    let resolution = resolve_rules(target, rules, source_exe);
+    resolution.winner.map(|index| Match {
+        rule: &rules[index],
+    })
 }
 
 /// Лучшее включённое правило для адреса без известного источника.
@@ -1629,6 +1908,134 @@ mod tests {
             .is_none()
         );
         assert!(best_rule_for_url("https://youtube.com:8443/watch", &only).is_none());
+    }
+
+    #[test]
+    fn resolution_explains_winner_and_loser_axes() {
+        let rules = [
+            rule("*.com"),
+            rule("youtube.com"),
+            rule("=ru.youtube.com"),
+            rule("example.org"),
+        ];
+        let resolution = explain_url_source("https://ru.youtube.com/watch", &rules, None);
+        assert_eq!(resolution.winner, Some(2));
+        assert!(resolution.equivalent.is_empty());
+        let verdicts: Vec<RuleVerdict> =
+            resolution.explanations.iter().map(|e| e.verdict).collect();
+        assert_eq!(
+            verdicts,
+            [
+                RuleVerdict::Matched,
+                RuleVerdict::Matched,
+                RuleVerdict::Winner,
+                RuleVerdict::HostMismatch,
+            ]
+        );
+        // Оба проигравших уступили уже классом шаблона.
+        assert_eq!(
+            resolution.explanations[0].lost_by,
+            Some(PriorityAxis::Class)
+        );
+        assert_eq!(
+            resolution.explanations[1].lost_by,
+            Some(PriorityAxis::Class)
+        );
+        assert_eq!(resolution.explanations[2].lost_by, None);
+        // Приоритет победителя читается по-человечески.
+        let priority = resolution.explanations[2].priority.as_ref().unwrap();
+        assert_eq!(priority.kind, PatternKind::Exact);
+        assert_eq!(priority.labels, 3);
+        assert!(priority.exact_host);
+        assert!(!priority.source_specific);
+        assert_eq!(priority.port, None);
+        assert_eq!(priority.path, None);
+    }
+
+    #[test]
+    fn resolution_reports_port_and_path_misses() {
+        let rules = [rule("example.org:3000/docs/*"), rule("example.org/docs/*")];
+        let by_port = explain_url_source("https://example.org/docs/a", &rules, None);
+        assert_eq!(by_port.winner, Some(1));
+        assert_eq!(by_port.explanations[0].verdict, RuleVerdict::PortMismatch);
+        let by_path = explain_url_source("https://example.org:3000/other", &rules, None);
+        assert_eq!(by_path.winner, None);
+        assert_eq!(by_path.explanations[0].verdict, RuleVerdict::PathMismatch);
+        assert_eq!(by_path.explanations[1].verdict, RuleVerdict::PathMismatch);
+        // Порт и путь видны в приоритете разобранного шаблона.
+        let priority = by_path.explanations[0].priority.as_ref().unwrap();
+        assert_eq!(priority.port.as_deref(), Some("3000"));
+        assert_eq!(priority.path.as_deref(), Some("/docs/*"));
+    }
+
+    #[test]
+    fn resolution_reports_disabled_source_and_invalid() {
+        let mut disabled = rule("=youtube.com");
+        disabled.enabled = false;
+        let sourced = rule_from("youtube.com", Some("mail.exe"));
+        let rules = [disabled, sourced, rule("not a host"), rule("youtube.com")];
+        // Неизвестный источник: источниковое не участвует, общее выигрывает;
+        // выключенное точное и непарсимое объяснены своими причинами.
+        let resolution = explain_url_source("https://youtube.com/", &rules, None);
+        let verdicts: Vec<RuleVerdict> =
+            resolution.explanations.iter().map(|e| e.verdict).collect();
+        assert_eq!(
+            verdicts,
+            [
+                RuleVerdict::Disabled,
+                RuleVerdict::SourceMismatch,
+                RuleVerdict::InvalidPattern,
+                RuleVerdict::Winner,
+            ]
+        );
+        assert_eq!(
+            resolution.explanations[1].source_condition.as_deref(),
+            Some("mail.exe")
+        );
+        // Выключенное правило приоритет для показа всё равно несёт.
+        assert_eq!(
+            resolution.explanations[0].priority.as_ref().unwrap().kind,
+            PatternKind::Exact
+        );
+        // Свой источник: источниковое правило побеждает общее тем же шаблоном.
+        let with_source =
+            explain_url_source("https://youtube.com/", &rules, Some(r"c:\tools\mail.exe"));
+        assert_eq!(with_source.winner, Some(1));
+        assert_eq!(
+            with_source.explanations[3].lost_by,
+            Some(PriorityAxis::Source)
+        );
+        assert!(
+            with_source.explanations[1]
+                .priority
+                .as_ref()
+                .unwrap()
+                .source_specific
+        );
+    }
+
+    #[test]
+    fn resolution_lists_equivalent_candidates() {
+        let mut first = rule("youtube.com");
+        first.target = "first".to_string();
+        let mut second = rule("*.youtube.com");
+        second.target = "second".to_string();
+        let rules = [first, second];
+        let resolution = explain_url_source("https://youtube.com/watch", &rules, None);
+        assert_eq!(resolution.winner, Some(0));
+        assert_eq!(resolution.equivalent, [1]);
+        assert_eq!(
+            resolution.explanations[1].lost_by,
+            Some(PriorityAxis::Order)
+        );
+        // Общий расчёт и прежняя точка входа дают того же победителя.
+        assert_eq!(
+            best_rule_for_url("https://youtube.com/watch", &rules)
+                .unwrap()
+                .rule
+                .target,
+            "first"
+        );
     }
 
     #[test]

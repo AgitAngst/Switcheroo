@@ -956,6 +956,9 @@ pub struct Shots {
     /// `--save-error`: снимок окна настроек с выдуманной ошибкой сохранения
     /// (только сцена настроек; picker ошибку показывает сценой `save-error`).
     pub(crate) save_error: bool,
+    /// `--test-details`: снимок настроек с раскрытыми подробностями проверки
+    /// ссылки (только сцена настроек, вкладка «Правила»).
+    pub(crate) test_details: bool,
     /// `--density large|compact`: плотность строк снимков picker (по умолчанию компактно).
     pub(crate) density: crate::config::PickerDensity,
     /// `--scale 1.0|1.25|1.5`: масштаб текста снимков (зум egui); размер
@@ -975,8 +978,8 @@ impl Shots {
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
     /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped] [--tab browsers|rules|program] [--scroll-bottom]
-    /// [--dialog editor|rule|about] [--remember] [--favicon] [--scale 1.0|1.25|1.5]
-    /// [--density large|compact]`.
+    /// [--dialog editor|rule|about] [--remember] [--favicon] [--test-details]
+    /// [--scale 1.0|1.25|1.5] [--density large|compact]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
     /// четыре сочетания светлой/тёмной темы с обоими языками (явный `--theme`
     /// — только он, с `--theme hc` имена файлов получают суффикс `-hc-`).
@@ -1052,6 +1055,7 @@ impl Shots {
         let remember_shot = args.iter().skip(1).any(|a| a == "--remember");
         let favicon_shot = args.iter().skip(1).any(|a| a == "--favicon");
         let save_error_shot = args.iter().skip(1).any(|a| a == "--save-error");
+        let test_details_shot = args.iter().skip(1).any(|a| a == "--test-details");
         let density_cfg = match value("--density").as_deref() {
             Some("large") => crate::config::PickerDensity::Large,
             _ => crate::config::PickerDensity::Compact,
@@ -1106,7 +1110,9 @@ impl Shots {
             // секция «Данные» уезжает под сгиб прокрутки и в снимок не попадает.
             Scene::Settings => [
                 WIDTH,
-                if tab == 2 {
+                if tab == 2 || test_details_shot {
+                    // Программная вкладка и подробности проверки — высотой
+                    // окна в максимуме, иначе низ группы уходит под сгиб.
                     crate::config::WINDOW_MAX_HEIGHT
                 } else {
                     420.0
@@ -1135,6 +1141,7 @@ impl Shots {
             remember: remember_shot,
             favicon: favicon_shot,
             save_error: save_error_shot,
+            test_details: test_details_shot,
             density: density_cfg,
             scale,
         })
