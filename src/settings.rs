@@ -266,6 +266,10 @@ const STRINGS: &[(&str, &str)] = &[
         "Если сочетание уже занято другой программой, Windows может не показать ошибку: ярлык создастся, но клавиша не сработает — выберите другое сочетание.",
         "If another program already uses the combination, Windows may show no error: the shortcut is created but the key will not work — choose a different combination.",
     ),
+    (
+        "Ярлык указывает на текущий exe: пересборка по тому же пути подхватится сама, после переезда exe нажмите «Обновить ярлык»; удалённый exe ярлык не запустит.",
+        "The shortcut points at the current exe: a rebuild in the same place is picked up automatically; after moving the exe, press “Update shortcut”; a deleted exe will not be launched by the shortcut.",
+    ),
 ];
 
 fn text(lang: Lang, key: &str) -> &str {
@@ -370,6 +374,32 @@ fn hotkey_from_key(
         _ => return None,
     };
     crate::hotkey_shortcut::Hotkey::new(modifiers, vk)
+}
+
+/// Исход одного нажатия во время записи сочетания. Недопустимое сочетание
+/// (`Invalid`) принципиально не несёт значения: сохранять в настройки и в
+/// ярлык нечего — вызывающий показывает причину и продолжает запись,
+/// прежнее выбранное сочетание не трогает. Занятость сочетания другой
+/// программой запись не определяет: Windows о конфликте при создании
+/// ярлыка не сообщает (предупреждение в карточке), а записанное слово
+/// ярлыка всегда ровно одно — обновление заменяет его целиком.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureDecision {
+    Recorded(crate::hotkey_shortcut::Hotkey),
+    Invalid,
+    Cancelled,
+}
+
+/// Решение по нажатой клавише записи: Esc — отмена, сочетание по
+/// `hotkey_from_key` — записано, остальное — недопустимо (без значения).
+fn capture_decision(key: Key, control: bool, alt: bool, shift: bool) -> CaptureDecision {
+    if key == Key::Escape {
+        return CaptureDecision::Cancelled;
+    }
+    match hotkey_from_key(key, control, alt, shift) {
+        Some(hotkey) => CaptureDecision::Recorded(hotkey),
+        None => CaptureDecision::Invalid,
+    }
 }
 
 /// Обрезать строку по измеренной ширине колонки многоточием: средняя колонка
@@ -803,12 +833,8 @@ impl SettingsApp {
                 ..
             } = event
             {
-                if key == Key::Escape {
-                    self.clipboard_capture = false;
-                    return;
-                }
-                match hotkey_from_key(key, modifiers.ctrl, modifiers.alt, modifiers.shift) {
-                    Some(hotkey) => {
+                match capture_decision(key, modifiers.ctrl, modifiers.alt, modifiers.shift) {
+                    CaptureDecision::Recorded(hotkey) => {
                         self.clipboard_hotkey = Some(hotkey);
                         self.clipboard_capture = false;
                         self.clipboard_result = None;
@@ -816,12 +842,18 @@ impl SettingsApp {
                         self.save();
                         return;
                     }
-                    None => {
+                    CaptureDecision::Invalid => {
+                        // Недопустимое сочетание не сохраняется: прежний
+                        // выбор и настройки не тронуты, запись продолжается.
                         self.clipboard_result = Some(Err(text(
                             self.lang,
                             "Нужно сочетание с Ctrl, Alt или Shift и буквой, цифрой или F1–F12",
                         )
                         .to_string()));
+                    }
+                    CaptureDecision::Cancelled => {
+                        self.clipboard_capture = false;
+                        return;
                     }
                 }
             }
@@ -4137,12 +4169,13 @@ impl SettingsApp {
             self.clipboard_status,
             crate::hotkey_shortcut::ShortcutStatus::Ours { .. }
         );
-        let can_change_shortcut = self.persist
-            && !matches!(
-                self.clipboard_status,
-                crate::hotkey_shortcut::ShortcutStatus::Foreign
-                    | crate::hotkey_shortcut::ShortcutStatus::Unreadable(_)
-            );
+        // Без гейта по persist: снимки не сохраняют (обработчики сами
+        // возвращаются без persist), кнопки в демо выглядят как живые.
+        let can_change_shortcut = !matches!(
+            self.clipboard_status,
+            crate::hotkey_shortcut::ShortcutStatus::Foreign
+                | crate::hotkey_shortcut::ShortcutStatus::Unreadable(_)
+        );
         rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -4299,6 +4332,14 @@ impl SettingsApp {
                 text(
                     lang,
                     "Если сочетание уже занято другой программой, Windows может не показать ошибку: ярлык создастся, но клавиша не сработает — выберите другое сочетание.",
+                ),
+            );
+            ui.add_space(4.0);
+            widgets::note(
+                ui,
+                text(
+                    lang,
+                    "Ярлык указывает на текущий exe: пересборка по тому же пути подхватится сама, после переезда exe нажмите «Обновить ярлык»; удалённый exe ярлык не запустит.",
                 ),
             );
         });
@@ -4750,17 +4791,19 @@ impl eframe::App for SettingsApp {
                         2 => self.program_tab(ui, &p),
                         _ => self.browsers_tab(ui, &p),
                     });
-                // Снимки с `--scroll-bottom`: тело вкладки к низу, чтобы группа
-                // «Системные настройки» попала в кадр (живое окно не трогаем).
-                let scroll_bottom = self
+                // Снимки с прокруткой (`--scroll-bottom`/`--scroll-frac`): тело
+                // вкладки на долю спуска, чтобы нужная группа попала в кадр
+                // целиком по частям (живое окно не трогаем).
+                let scroll_frac = self
                     .shots
                     .as_ref()
                     .and_then(|shots| shots.queue.front())
-                    .is_some_and(|item| item.scroll_bottom);
-                if scroll_bottom {
+                    .map_or(0.0, |item| item.scroll_frac);
+                if scroll_frac > 0.0 {
                     let mut state = scroll_output.state;
-                    state.offset.y =
+                    let span =
                         (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
+                    state.offset.y = span * scroll_frac.clamp(0.0, 1.0);
                     state.store(&ctx, scroll_output.id);
                 }
                 let _ = body_h;
@@ -4904,6 +4947,39 @@ mod tests {
         assert_eq!(hotkey_from_key(Key::Space, true, true, false), None);
         assert_eq!(hotkey_from_key(Key::Escape, true, true, true), None);
         assert_eq!(hotkey_from_key(Key::ArrowDown, true, false, false), None);
+    }
+
+    #[test]
+    fn capture_decision_never_carries_an_invalid_combination() {
+        use crate::hotkey_shortcut::{Hotkey, MOD_ALT, MOD_CONTROL};
+        // Допустимое сочетание — записано и только оно уйдёт в настройки.
+        assert_eq!(
+            capture_decision(Key::B, true, true, false),
+            CaptureDecision::Recorded(Hotkey {
+                modifiers: MOD_CONTROL | MOD_ALT,
+                vk: b'B',
+            })
+        );
+        // Недопустимые (без модификатора, служебные клавиши, голые
+        // модификаторы) — Invalid без значения: сохранять нечего, прежний
+        // выбор вызывающий не трогает.
+        for (key, ctrl, alt, shift) in [
+            (Key::B, false, false, false),
+            (Key::Space, true, true, false),
+            (Key::ArrowDown, true, false, false),
+            (Key::Tab, false, true, false),
+            (Key::Enter, true, false, true),
+        ] {
+            assert_eq!(
+                capture_decision(key, ctrl, alt, shift),
+                CaptureDecision::Invalid,
+                "{key:?} ctrl={ctrl} alt={alt} shift={shift}"
+            );
+        }
+        assert_eq!(
+            capture_decision(Key::Escape, false, false, false),
+            CaptureDecision::Cancelled
+        );
     }
 
     #[test]
