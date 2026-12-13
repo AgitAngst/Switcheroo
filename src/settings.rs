@@ -227,6 +227,40 @@ const STRINGS: &[(&str, &str)] = &[
         "Очистка применяется к настоящему адресу внутри оболочки; пока открывается исходная оболочка, очищенная ссылка не обещается и не запускается.",
         "Cleaning applies to the real address inside the wrapper; while the original wrapper opens, the cleaned link is neither promised nor launched.",
     ),
+    ("Если нет совпадений", "When nothing matches"),
+    ("Окно выбора", "Picker window"),
+    ("Единственный запущенный", "Only running"),
+    ("Выбранный браузер", "Chosen browser"),
+    ("Запасной браузер", "Fallback browser"),
+    ("Не выбран", "Not selected"),
+    (
+        "Если ни одно правило не совпало, а запустить нельзя однозначно, открывается окно выбора: несколько запущенных браузеров, недоступный запасной браузер или ошибка запуска. Удержанный Shift всегда показывает окно выбора.",
+        "When no rule matches and nothing can be launched unambiguously, the picker window opens: several running browsers, an unavailable fallback browser or a launch error. Holding Shift always shows the picker window.",
+    ),
+    (
+        "Откроется: {} — единственный запущенный браузер",
+        "Will open: {} — the only running browser",
+    ),
+    (
+        "Откроется: {} — запасной браузер",
+        "Will open: {} — fallback browser",
+    ),
+    (
+        "Откроется: окно выбора — запасной браузер недоступен",
+        "Will open: the picker window — fallback browser unavailable",
+    ),
+    (
+        "Откроется: окно выбора — запасной браузер не выбран",
+        "Will open: the picker window — fallback browser not selected",
+    ),
+    (
+        "Откроется: окно выбора — запущено несколько браузеров",
+        "Will open: the picker window — several browsers are running",
+    ),
+    (
+        "Откроется: окно выбора — ни один браузер не запущен",
+        "Will open: the picker window — no browser is running",
+    ),
 ];
 
 fn text(lang: Lang, key: &str) -> &str {
@@ -375,6 +409,14 @@ pub struct SettingsApp {
     /// Источник тестера текстом (пусто — неизвестный источник): правила с
     /// условием по источнику без него в проверке не совпадают.
     test_source_exe: String,
+    /// Снимок запущенных браузеров для проверки ссылки («единственный
+    /// запущенный»): живой маршрут берёт снимок на вход, здесь он
+    /// освежается при возврате фокуса и при правке полей проверки —
+    /// не на кадр.
+    test_running_names: std::collections::HashSet<String>,
+    /// Предыдущие тексты полей проверки: их изменение в `logic`
+    /// освежает снимок запущенных выше.
+    test_inputs_seen: (String, String),
     browser_editor: Option<BrowserEditor>,
     rule_editor: Option<RuleEditor>,
     delete_confirm: Option<DeleteKind>,
@@ -474,6 +516,8 @@ impl SettingsApp {
             tab: 0,
             test_url: "https://ru.youtube.com/watch".to_string(),
             test_source_exe: String::new(),
+            test_running_names: crate::running::snapshot_running_names(),
+            test_inputs_seen: ("https://ru.youtube.com/watch".to_string(), String::new()),
             browser_editor: None,
             rule_editor: None,
             delete_confirm: None,
@@ -531,6 +575,10 @@ impl SettingsApp {
             tab: 0,
             test_url: "https://ru.youtube.com/watch".to_string(),
             test_source_exe: String::new(),
+            // Снимки процессов не читают: «единственный запущенный» в демо
+            // не срабатывает, проверка показывает окно выбора.
+            test_running_names: std::collections::HashSet::new(),
+            test_inputs_seen: ("https://ru.youtube.com/watch".to_string(), String::new()),
             browser_editor: None,
             rule_editor: None,
             delete_confirm: None,
@@ -632,6 +680,14 @@ impl SettingsApp {
     fn refresh_system_diag(&mut self) {
         if self.shots.is_none() {
             self.system_diag = crate::doctor::collect_system_diagnostics();
+        }
+    }
+
+    /// Свежий снимок запущенных браузеров для проверки ссылки: живой
+    /// маршрут берёт такой же на входе; снимки сцен его не читают.
+    fn refresh_test_running(&mut self) {
+        if self.shots.is_none() {
+            self.test_running_names = crate::running::snapshot_running_names();
         }
     }
 
@@ -3600,14 +3656,20 @@ impl SettingsApp {
 
     /// «Браузер · Профиль · Контейнер» для правила (имя браузера, если цель не найдена — stem exe).
     fn rule_target_label(&self, rule: &crate::rules::Rule) -> String {
+        self.target_label(&rule.target, rule.profile.as_ref())
+    }
+
+    /// Та же видимая цель для запасного браузера настройки «если нет
+    /// совпадений»: нормализованный exe цели и её профиль/контейнер.
+    fn target_label(&self, target: &str, profile: Option<&crate::rules::ProfileRef>) -> String {
         let browser_name = self
-            .find_row(&rule.target)
+            .find_row(target)
             .map(|b| b.name.clone())
-            .unwrap_or_else(|| exe_stem(&rule.target));
-        let Some(pr) = &rule.profile else {
+            .unwrap_or_else(|| exe_stem(target));
+        let Some(pr) = profile else {
             return browser_name;
         };
-        let disc = self.discovered.get(&rule.target);
+        let disc = self.discovered.get(target);
         let profile_name = disc
             .and_then(|d| d.profile_by_id(&pr.profile))
             .map(|p| p.name.clone())
@@ -3645,36 +3707,132 @@ impl SettingsApp {
             &prepared.cleaned.url,
             &self.config.rules,
             prepared.source_exe.as_deref(),
-        );
-        match hit {
-            None => text(lang, "Откроется: окно выбора").to_string(),
-            Some(found) => {
-                if found.rule.action == crate::rules::RuleAction::DoNothing {
-                    return fill1(text(lang, "Не откроется — правило {}"), &found.rule.pattern);
+        )
+        .map(|m| m.rule);
+        // Проверка решает тем же ядром, что живой вход и IPC: кандидаты —
+        // строки настроек (полный список без удалённых), видимость — по
+        // скрытости в picker, запущенность — снимок в поле выше.
+        let candidates: Vec<crate::no_match::Candidate> = self
+            .rows
+            .iter()
+            .map(|r| {
+                let norm = normalize_exe(&r.browser.exe);
+                crate::no_match::Candidate {
+                    picker_visible: !self.config.is_hidden(&norm),
+                    running: crate::running::is_running(&r.browser.exe, &self.test_running_names),
+                    norm,
+                    exists: r.browser.exists,
                 }
-                match self.find_row(&found.rule.target) {
-                    Some(browser) if browser.exists => {
-                        if found.rule.action == crate::rules::RuleAction::ShowPicker {
-                            fill2(
-                                text(lang, "Откроется: окно выбора — правило {}, предвыбран {}"),
-                                &found.rule.pattern,
-                                &self.rule_target_label(found.rule),
-                            )
-                        } else {
-                            fill2(
-                                text(lang, "Откроется: {} — правило {}"),
-                                &self.rule_target_label(found.rule),
-                                &found.rule.pattern,
-                            )
+            })
+            .collect();
+        let decision = crate::no_match::decide(
+            hit,
+            false,
+            self.config.no_match,
+            self.config.no_match_fallback.as_ref(),
+            &candidates,
+            |target: &str, profile: Option<&crate::rules::ProfileRef>| {
+                let disc = self.discovered.get(target).cloned().unwrap_or_default();
+                let prefs = self.config.profiles_for(target).cloned();
+                let synthetic = crate::rules::Rule {
+                    pattern: String::new(),
+                    target: target.to_string(),
+                    enabled: true,
+                    profile: profile.cloned(),
+                    action: crate::rules::RuleAction::Open,
+                    source_exe: None,
+                };
+                crate::profiles::resolve_rule(&synthetic, &disc, prefs.as_ref()).0
+                    == crate::profiles::RuleResolve::Launch
+            },
+        );
+        match decision {
+            crate::no_match::RouteDecision::Suppress => {
+                // Совпадение есть всегда в этой ветке («Не открывать»).
+                let pattern = hit.map_or("", |r| r.pattern.as_str());
+                fill1(text(lang, "Не откроется — правило {}"), pattern)
+            }
+            crate::no_match::RouteDecision::Direct {
+                target,
+                profile,
+                cause,
+            } => {
+                let label = self.target_label(&target, profile.as_ref());
+                match cause {
+                    crate::no_match::DirectCause::Rule => {
+                        let pattern = hit.map_or("", |r| r.pattern.as_str());
+                        fill2(text(lang, "Откроется: {} — правило {}"), &label, pattern)
+                    }
+                    crate::no_match::DirectCause::OnlyRunningBrowser => fill1(
+                        text(lang, "Откроется: {} — единственный запущенный браузер"),
+                        &label,
+                    ),
+                    crate::no_match::DirectCause::FallbackBrowser => {
+                        fill1(text(lang, "Откроется: {} — запасной браузер"), &label)
+                    }
+                }
+            }
+            crate::no_match::RouteDecision::Picker { preselect, reason } => {
+                use crate::no_match::PickerReason;
+                match reason {
+                    PickerReason::RuleBrowserUnavailable | PickerReason::RuleProfileUnavailable => {
+                        let pattern = hit.map_or("", |r| r.pattern.as_str());
+                        fill1(
+                            text(
+                                lang,
+                                "Откроется: окно выбора — правило {}, браузер недоступен",
+                            ),
+                            pattern,
+                        )
+                    }
+                    PickerReason::FallbackUnavailable
+                    | PickerReason::FallbackProfileUnavailable => {
+                        text(lang, "Откроется: окно выбора — запасной браузер недоступен")
+                            .to_string()
+                    }
+                    PickerReason::FallbackNotSelected => {
+                        text(lang, "Откроется: окно выбора — запасной браузер не выбран")
+                            .to_string()
+                    }
+                    PickerReason::MultipleRunningBrowsers => text(
+                        lang,
+                        "Откроется: окно выбора — запущено несколько браузеров",
+                    )
+                    .to_string(),
+                    PickerReason::NoRunningBrowser => {
+                        text(lang, "Откроется: окно выбора — ни один браузер не запущен")
+                            .to_string()
+                    }
+                    PickerReason::Plain => {
+                        // «Показать выбор» совпавшего правила — прежний текст
+                        // с предвыбором; недоступный браузер правила — прежний
+                        // отказ. Прочего Plain с совпадением не бывает.
+                        match hit {
+                            Some(rule) if rule.action == crate::rules::RuleAction::ShowPicker => {
+                                match self.find_row(&rule.target) {
+                                    Some(browser) if browser.exists => fill2(
+                                        text(
+                                            lang,
+                                            "Откроется: окно выбора — правило {}, предвыбран {}",
+                                        ),
+                                        &rule.pattern,
+                                        &self.rule_target_label(rule),
+                                    ),
+                                    _ => fill1(
+                                        text(
+                                            lang,
+                                            "Откроется: окно выбора — правило {}, браузер недоступен",
+                                        ),
+                                        &rule.pattern,
+                                    ),
+                                }
+                            }
+                            _ => {
+                                let _ = preselect;
+                                text(lang, "Откроется: окно выбора").to_string()
+                            }
                         }
                     }
-                    _ => fill1(
-                        text(
-                            lang,
-                            "Откроется: окно выбора — правило {}, браузер недоступен",
-                        ),
-                        &found.rule.pattern,
-                    ),
                 }
             }
         }
@@ -3870,6 +4028,197 @@ impl SettingsApp {
                 self.config.open_safelinks_directly,
             );
         ui.add_space(14.0);
+        // Настройка «если нет совпадений»: что делать без совпавшего
+        // правила. Значение — пилюлей справа, как в «Оформлении»; запасной
+        // браузер с профилем/контейнером — селектами редактора правила.
+        // Цель хранится и при других режимах: уход с запасного режима и
+        // возврат к нему выбор не стирают.
+        group_label(ui, p, text(lang, "Если нет совпадений"));
+        ui.add_space(6.0);
+        let mut no_match = self.config.no_match;
+        let mut fallback_choice: usize = self
+            .config
+            .no_match_fallback
+            .as_ref()
+            .and_then(|fb| {
+                self.rows
+                    .iter()
+                    .position(|r| normalize_exe(&r.browser.exe) == fb.browser)
+            })
+            .map_or(0, |i| i + 1);
+        let (mut fallback_profile_choice, mut fallback_container_choice) = (0usize, 0usize);
+        if let Some(fb) = &self.config.no_match_fallback
+            && let Some(disc) = self.discovered.get(&fb.browser)
+            && let Some(pr) = &fb.profile
+        {
+            if let Some(pos) = disc.profiles.iter().position(|p| p.id == pr.profile) {
+                fallback_profile_choice = pos + 1;
+            }
+            if let Some(cid) = &pr.container
+                && let Some(cpos) = disc
+                    .containers_of(&pr.profile)
+                    .iter()
+                    .position(|c| &c.id == cid)
+            {
+                fallback_container_choice = cpos + 1;
+            }
+        }
+        let mut fallback_candidate = self.config.no_match_fallback.clone();
+        let mut no_match_touched = false;
+        rest_group_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                row_label(ui, text(lang, "Действие"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    no_match_touched = pill_select(
+                        ui,
+                        &mut no_match,
+                        &[
+                            (
+                                crate::config::NoMatchAction::Picker,
+                                text(lang, "Окно выбора"),
+                            ),
+                            (
+                                crate::config::NoMatchAction::OnlyRunningBrowser,
+                                text(lang, "Единственный запущенный"),
+                            ),
+                            (
+                                crate::config::NoMatchAction::FallbackBrowser,
+                                text(lang, "Выбранный браузер"),
+                            ),
+                        ],
+                    ) || no_match_touched;
+                });
+            });
+            if no_match == crate::config::NoMatchAction::FallbackBrowser {
+                group_divider(ui, p);
+                let fb_options: Vec<(usize, String)> = {
+                    let mut v = vec![(0usize, text(lang, "Не выбран").to_string())];
+                    for (i, row) in self.rows.iter().enumerate() {
+                        v.push((i + 1, row.browser.name.clone()));
+                    }
+                    v
+                };
+                let fb_option_refs: Vec<(usize, &str)> =
+                    fb_options.iter().map(|(i, s)| (*i, s.as_str())).collect();
+                anvil_ui::chrome::setting_row(ui, text(lang, "Запасной браузер"), |ui| {
+                    no_match_touched =
+                        widgets::select(ui, &mut fallback_choice, &fb_option_refs, 210.0)
+                            .changed()
+                            || no_match_touched;
+                });
+                let fb_norm = if fallback_choice > 0 {
+                    self.rows
+                        .get(fallback_choice - 1)
+                        .map(|r| normalize_exe(&r.browser.exe))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                // Смена запасного браузера сбрасывает профиль/контейнер —
+                // как редактор правила: чужой профиль цели не принадлежит.
+                let stored_norm = self
+                    .config
+                    .no_match_fallback
+                    .as_ref()
+                    .map_or("", |fb| fb.browser.as_str());
+                if fb_norm != stored_norm {
+                    fallback_profile_choice = 0;
+                    fallback_container_choice = 0;
+                }
+                let fb_disc = self.discovered.get(&fb_norm).cloned();
+                let profile_options: Vec<(usize, String)> = {
+                    let mut v = vec![(0usize, text(lang, "По умолчанию").to_string())];
+                    if let Some(d) = &fb_disc {
+                        for (i, profile) in d.profiles.iter().enumerate() {
+                            v.push((i + 1, profile.name.clone()));
+                        }
+                    }
+                    v
+                };
+                let profile_option_refs: Vec<(usize, &str)> = profile_options
+                    .iter()
+                    .map(|(i, s)| (*i, s.as_str()))
+                    .collect();
+                if fallback_profile_choice >= profile_options.len() {
+                    fallback_profile_choice = 0;
+                }
+                let container_profile_id: Option<String> = if fallback_profile_choice > 0 {
+                    fb_disc
+                        .as_ref()
+                        .and_then(|d| d.profiles.get(fallback_profile_choice - 1))
+                        .map(|pr| pr.id.clone())
+                } else {
+                    fb_disc.as_ref().and_then(|d| d.single_profile.clone())
+                };
+                let container_options: Vec<(usize, String)> = {
+                    let mut v = vec![(0usize, text(lang, "По умолчанию").to_string())];
+                    if let (Some(d), Some(pid)) = (&fb_disc, &container_profile_id) {
+                        for (i, cont) in d.containers_of(pid).iter().enumerate() {
+                            v.push((i + 1, cont.name.clone()));
+                        }
+                    }
+                    v
+                };
+                let container_option_refs: Vec<(usize, &str)> = container_options
+                    .iter()
+                    .map(|(i, s)| (*i, s.as_str()))
+                    .collect();
+                if fallback_container_choice >= container_options.len() {
+                    fallback_container_choice = 0;
+                }
+                if profile_options.len() > 1 {
+                    anvil_ui::chrome::setting_row(ui, text(lang, "Профиль"), |ui| {
+                        no_match_touched = widgets::select(
+                            ui,
+                            &mut fallback_profile_choice,
+                            &profile_option_refs,
+                            210.0,
+                        )
+                        .changed()
+                            || no_match_touched;
+                    });
+                }
+                if container_options.len() > 1 {
+                    anvil_ui::chrome::setting_row(ui, text(lang, "Контейнер"), |ui| {
+                        no_match_touched = widgets::select(
+                            ui,
+                            &mut fallback_container_choice,
+                            &container_option_refs,
+                            210.0,
+                        )
+                        .changed()
+                            || no_match_touched;
+                    });
+                }
+                let candidate_profile = rule_editor_profile_ref(
+                    fb_disc.as_ref(),
+                    container_profile_id.as_deref(),
+                    fallback_profile_choice,
+                    fallback_container_choice,
+                );
+                fallback_candidate = if fallback_choice > 0 && !fb_norm.is_empty() {
+                    Some(crate::config::FallbackTarget {
+                        browser: fb_norm.clone(),
+                        profile: candidate_profile,
+                    })
+                } else {
+                    None
+                };
+            }
+            ui.add_space(4.0);
+            widgets::note(
+                ui,
+                text(
+                    lang,
+                    "Если ни одно правило не совпало, а запустить нельзя однозначно, открывается окно выбора: несколько запущенных браузеров, недоступный запасной браузер или ошибка запуска. Удержанный Shift всегда показывает окно выбора.",
+                ),
+            );
+        });
+        let no_match_changed = no_match_touched
+            && (no_match != self.config.no_match
+                || fallback_candidate != self.config.no_match_fallback);
+        ui.add_space(14.0);
         group_label(ui, p, anvil_ui::lang::tr(&ctx, "Обновления"));
         ui.add_space(6.0);
         let updates_before = (common.check_updates, common.prerelease);
@@ -3899,12 +4248,22 @@ impl SettingsApp {
         });
         let updates_changed = (common.check_updates, common.prerelease) != updates_before;
         let clean_changed = clean_tracking != self.config.clean_tracking;
-        if dirty || appearance_changed || updates_changed || clean_changed || links_changed {
+        if dirty
+            || appearance_changed
+            || updates_changed
+            || clean_changed
+            || links_changed
+            || no_match_changed
+        {
             let theme_before = self.config.theme;
             crate::updates::apply_common_settings(&mut self.config, &common);
             self.config.clean_tracking = clean_tracking;
             self.config.unwrap_known_links = unwrap_known_links;
             self.config.open_safelinks_directly = open_safelinks_directly;
+            if no_match_changed {
+                self.config.no_match = no_match;
+                self.config.no_match_fallback = fallback_candidate;
+            }
             if appearance_changed {
                 self.config.theme = theme_cfg;
                 crate::accent::apply_theme(&ctx, theme_cfg);
@@ -4175,6 +4534,16 @@ fn demo_config() -> Settings {
             default_containers: Vec::new(),
             hidden_containers: Vec::new(),
         }],
+        // Демо снимка программной вкладки: запасной режим с целью — видны
+        // селекты браузера/профиля; браузер выдуманный.
+        no_match: crate::config::NoMatchAction::FallbackBrowser,
+        no_match_fallback: Some(crate::config::FallbackTarget {
+            browser: norm(0),
+            profile: Some(crate::rules::ProfileRef {
+                profile: "Default".to_string(),
+                container: None,
+            }),
+        }),
         ..Settings::default()
     };
     settings.set_hidden(&norm(2), true);
@@ -4228,8 +4597,16 @@ impl eframe::App for SettingsApp {
             let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
             if focused && !self.system_focused {
                 self.refresh_system_diag();
+                self.refresh_test_running();
             }
             self.system_focused = focused;
+            // Правка полей проверки — повод освежить снимок запущенных:
+            // проверка ссылки обещает тот же маршрут, что живой вход.
+            let inputs = (self.test_url.clone(), self.test_source_exe.clone());
+            if inputs != self.test_inputs_seen {
+                self.test_inputs_seen = inputs;
+                self.refresh_test_running();
+            }
         }
     }
 

@@ -1436,12 +1436,6 @@ enum EscapeAction {
     CloseWindow,
 }
 
-/// Принятый по IPC адрес без `force_picker` правило может открыть напрямую;
-/// с ним — только предвыбор в уже открытом окне (Shift при открытии).
-fn incoming_may_direct_launch(force_picker: bool) -> bool {
-    !force_picker
-}
-
 fn escape_action(editing_url: bool, help_open: bool, search_visible: bool) -> EscapeAction {
     if editing_url {
         EscapeAction::CancelUrlEdit
@@ -3713,9 +3707,11 @@ impl PickerApp {
 }
 
 impl PickerApp {
-    /// Принятый по IPC адрес: сброс запоминания и поиска, правило решает как
-    /// в run_url — совпало и доступно → прямой запуск и закрытие (`true`),
-    /// иначе новый URL с предвыбором браузера правила и пересчётом высоты.
+    /// Принятый по IPC адрес: сброс запоминания и поиска, единое ядро решает
+    /// как в run_url — прямой запуск по правилу или запасной настройке при
+    /// доступной цели → запуск и закрытие (`true`), «Не открывать» →
+    /// закрытие без запуска, иначе новый URL с предвыбором цели решения
+    /// и пересчётом высоты.
     fn apply_incoming_message(
         &mut self,
         ctx: &egui::Context,
@@ -3767,49 +3763,119 @@ impl PickerApp {
         self.help_scroll_focus = false;
         ctx.memory_mut(|m| m.surrender_focus(search_id()));
         let mut preselect_browser: Option<usize> = None;
-        // Тот же единый резолвер, что у CLI-входа: полный адрес + источник
-        // принятого сообщения (Shift предвыбирает ту же цель, но не запускает).
-        if let Some(hit) = crate::rules::best_rule_for_url_source(
+        // Единое ядро маршрута — то же, что у CLI-входа (`main::route_once`
+        // и `no_match::decide`): полный адрес + источник принятого сообщения,
+        // кандидаты — видимый список открытого окна со снимком запущенности
+        // показа. Правило старше запасной настройки, Shift старше обоих;
+        // «Не открывать» гасит запуск и здесь.
+        let hit = crate::rules::best_rule_for_url_source(
             &url,
             &self.config.rules,
             self.source_exe.as_deref(),
-        ) && let Some(bi) = self
+        )
+        .map(|m| m.rule);
+        let candidates: Vec<crate::no_match::Candidate> = self
             .browsers
             .iter()
-            .position(|b| crate::browsers::normalize_exe(&b.exe) == hit.rule.target)
-        {
-            preselect_browser = Some(bi);
-            let browser = self.browsers[bi].clone();
-            // `force_picker` (Shift у отправителя): прямого запуска нет —
-            // окно остаётся с предвыбором браузера правила ниже.
-            if browser.exists && incoming_may_direct_launch(self.force_picker) {
-                let norm = crate::browsers::normalize_exe(&browser.exe);
-                let disc = self.discovered.get(&norm).cloned().unwrap_or_default();
-                let prefs = self.config.profiles_for(&norm).cloned();
-                let (status, resolved) =
-                    crate::profiles::resolve_rule(hit.rule, &disc, prefs.as_ref());
-                if status == crate::profiles::RuleResolve::Launch {
-                    let launch_url = self.launch_url().to_string();
-                    let transformed = resolved
-                        .container_name
-                        .as_ref()
-                        .map(|name| crate::profiles::container_url(&launch_url, name));
-                    match crate::browsers::launch_choice(
-                        &browser,
-                        &launch_url,
-                        &resolved.args,
-                        transformed.as_deref(),
-                        &current_env(),
-                    ) {
-                        Ok(_child) => {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                            return true;
-                        }
-                        Err(err) => {
-                            eprintln!("switcheroo: rule launch failed: {err}");
+            .enumerate()
+            .map(|(i, b)| crate::no_match::Candidate {
+                norm: crate::browsers::normalize_exe(&b.exe),
+                exists: b.exists,
+                picker_visible: true,
+                running: self.running.get(i).copied().unwrap_or(false),
+            })
+            .collect();
+        let decision = crate::no_match::decide(
+            hit,
+            self.force_picker,
+            self.config.no_match,
+            self.config.no_match_fallback.as_ref(),
+            &candidates,
+            |target: &str, profile: Option<&crate::rules::ProfileRef>| {
+                let disc = self.discovered.get(target).cloned().unwrap_or_default();
+                let prefs = self.config.profiles_for(target).cloned();
+                let synthetic = crate::rules::Rule {
+                    pattern: String::new(),
+                    target: target.to_string(),
+                    enabled: true,
+                    profile: profile.cloned(),
+                    action: crate::rules::RuleAction::Open,
+                    source_exe: None,
+                };
+                crate::profiles::resolve_rule(&synthetic, &disc, prefs.as_ref()).0
+                    == crate::profiles::RuleResolve::Launch
+            },
+        );
+        match decision {
+            crate::no_match::RouteDecision::Suppress => {
+                // «Не открывать» без Shift: запуск завершён без открытия —
+                // окно закрывается, как завершает маршрут CLI-входа.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return true;
+            }
+            crate::no_match::RouteDecision::Direct {
+                target,
+                profile,
+                cause,
+            } => {
+                if let Some(bi) = self
+                    .browsers
+                    .iter()
+                    .position(|b| crate::browsers::normalize_exe(&b.exe) == target)
+                {
+                    preselect_browser = Some(bi);
+                    let browser = self.browsers[bi].clone();
+                    let disc = self.discovered.get(&target).cloned().unwrap_or_default();
+                    let prefs = self.config.profiles_for(&target).cloned();
+                    let synthetic = crate::rules::Rule {
+                        pattern: String::new(),
+                        target: target.clone(),
+                        enabled: true,
+                        profile,
+                        action: crate::rules::RuleAction::Open,
+                        source_exe: None,
+                    };
+                    let (status, resolved) =
+                        crate::profiles::resolve_rule(&synthetic, &disc, prefs.as_ref());
+                    if status == crate::profiles::RuleResolve::Launch {
+                        let launch_url = self.launch_url().to_string();
+                        let transformed = resolved
+                            .container_name
+                            .as_ref()
+                            .map(|name| crate::profiles::container_url(&launch_url, name));
+                        match crate::browsers::launch_choice(
+                            &browser,
+                            &launch_url,
+                            &resolved.args,
+                            transformed.as_deref(),
+                            &current_env(),
+                        ) {
+                            Ok(_child) => {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                return true;
+                            }
+                            Err(err) => {
+                                let what = match cause {
+                                    crate::no_match::DirectCause::Rule => "rule",
+                                    crate::no_match::DirectCause::OnlyRunningBrowser => {
+                                        "only-running fallback"
+                                    }
+                                    crate::no_match::DirectCause::FallbackBrowser => {
+                                        "fallback browser"
+                                    }
+                                };
+                                eprintln!("switcheroo: {what} launch failed: {err}");
+                            }
                         }
                     }
                 }
+            }
+            crate::no_match::RouteDecision::Picker { preselect, .. } => {
+                preselect_browser = preselect.and_then(|pre| {
+                    self.browsers
+                        .iter()
+                        .position(|b| crate::browsers::normalize_exe(&b.exe) == pre.target)
+                });
             }
         }
         self.selected = preselect_browser
@@ -7025,8 +7091,6 @@ mod tests {
         // источнике побеждает источниковое правило «Не открывать» (цель —
         // второй демо-браузер), force не даёт прямому запуску закрыть окно;
         // при чужом источнике то же сообщение предвыбирает общее правило.
-        assert!(incoming_may_direct_launch(false));
-        assert!(!incoming_may_direct_launch(true));
         let ctx = egui::Context::default();
         let demos = demo_browsers();
         let generic_target = crate::browsers::normalize_exe(&demos[2].exe);
@@ -7091,6 +7155,59 @@ mod tests {
         );
         assert!(!closed);
         assert_eq!(app.selected, want, "предвыбран браузер общего правила");
+    }
+
+    #[test]
+    fn incoming_do_nothing_closes_without_launch_and_no_match_failure_preselects() {
+        // Единое ядро и в открытом окне: «Не открывать» без Shift по IPC не
+        // запускает браузер (раньше этот путь правило игнорировал) и
+        // завершает показ; без совпавшего правила единственный запущенный
+        // пробуется напрямую, а ошибка запуска оставляет окно с его
+        // предвыбором — без угадывания другого браузера.
+        let ctx = egui::Context::default();
+        let demos = demo_browsers();
+        let target0 = crate::browsers::normalize_exe(&demos[0].exe);
+        let mut app = test_picker_app();
+        app.config.rules = vec![crate::rules::Rule {
+            pattern: "example.com".to_string(),
+            target: target0.clone(),
+            enabled: true,
+            profile: None,
+            action: crate::rules::RuleAction::DoNothing,
+            source_exe: None,
+        }];
+        let closed = app.apply_incoming_message(
+            &ctx,
+            crate::ipc::Incoming {
+                url: "https://example.com/suppressed".to_string(),
+                source_exe: None,
+                force_picker: false,
+            },
+        );
+        assert!(closed, "«Не открывать» по IPC завершает показ без запуска");
+        assert!(app.error.is_none());
+
+        let mut app = test_picker_app();
+        app.config.rules = Vec::new();
+        app.config.no_match = crate::config::NoMatchAction::OnlyRunningBrowser;
+        app.running[0] = true; // единственный запущенный и доступный (exists=true)
+        let want = app
+            .choices
+            .iter()
+            .position(|c| c.browser == 0 && c.kind == crate::profiles::ChoiceKind::Browser)
+            .expect("строка первого демо-браузера");
+        let closed = app.apply_incoming_message(
+            &ctx,
+            crate::ipc::Incoming {
+                url: "https://no-match.example/".to_string(),
+                source_exe: None,
+                force_picker: false,
+            },
+        );
+        // Выдуманный exe на диске отсутствует: запуск отклоняется, окно
+        // остаётся с предвыбором запущенного браузера.
+        assert!(!closed, "ошибка прямого запуска не закрывает окно");
+        assert_eq!(app.selected, want, "предвыбран единственный запущенный");
     }
 
     #[test]

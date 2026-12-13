@@ -26,6 +26,7 @@ mod favicon;
 mod ipc;
 mod link_unwrap;
 mod mru;
+mod no_match;
 mod picker;
 mod profile_icons;
 mod profiles;
@@ -164,36 +165,121 @@ where
     }
 }
 
-/// Маршрут совпавшего правила по его действию: `Open` — прямой запуск
-/// (при неудаче вызывающий всё равно уходит в окно выбора), `ShowPicker` —
-/// окно выбора с предвыбором цели, `DoNothing` — ничего не открывать.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UrlRoute {
-    Direct,
-    PickerWithPreselect,
-    Suppress,
-}
-
-fn route_for_action(action: rules::RuleAction) -> UrlRoute {
-    match action {
-        rules::RuleAction::Open => UrlRoute::Direct,
-        rules::RuleAction::ShowPicker => UrlRoute::PickerWithPreselect,
-        rules::RuleAction::DoNothing => UrlRoute::Suppress,
+/// Временный носитель профиля для переиспользования чистой логики правил
+/// (`resolve_rule`/`rule_target_choice`) запасной целью настройки «если нет
+/// совпадений»: шаблон и действие у цели нет.
+fn synthetic_rule(target: &str, profile: Option<rules::ProfileRef>) -> rules::Rule {
+    rules::Rule {
+        pattern: String::new(),
+        target: target.to_string(),
+        enabled: true,
+        profile,
+        action: rules::RuleAction::Open,
+        source_exe: None,
     }
 }
 
-/// Маршрут с одноразовым `force_picker` (Shift при открытии ссылки): любое
-/// действие совпавшего правила на это открытие повышается до окна выбора с
-/// предвыбором цели правила — в том числе «Открыть сразу» и «Не открывать».
-/// Сохранённое правило при этом не меняется; без Shift — прежний маршрут.
-/// Совпадение правила до этого уже разрешено с источником
-/// (`best_rule_for_source`): Shift не воскрешает правило чужого источника.
-fn effective_route(action: rules::RuleAction, force_picker: bool) -> UrlRoute {
-    if force_picker {
-        UrlRoute::PickerWithPreselect
+/// Обнаружение профилей браузера для маршрута: свои записи профилей не
+/// имеют (P5), у найденных — обнаружение по exe, как у правил.
+fn route_discovered(
+    config: &config::Settings,
+    browser: &browsers::Browser,
+) -> profiles::Discovered {
+    let norm = browsers::normalize_exe(&browser.exe);
+    if config
+        .custom
+        .iter()
+        .any(|c| config::custom_norm(&c.command) == norm)
+    {
+        profiles::Discovered::default()
     } else {
-        route_for_action(action)
+        profiles::discover(browser)
     }
+}
+
+/// Прямой запуск решения `no_match::decide`: браузер полного списка
+/// (скрытый правилу/запасной цели не помеха — как раньше у правил),
+/// профиль разрешён тем же `resolve_rule`; ошибка — текстом вызывающему
+/// в окно выбора.
+fn try_direct_launch(
+    config: &config::Settings,
+    full: &[browsers::Browser],
+    target_norm: &str,
+    profile: &Option<rules::ProfileRef>,
+    launch_url: &str,
+) -> Result<(), String> {
+    let browser = full
+        .iter()
+        .find(|b| browsers::normalize_exe(&b.exe) == target_norm)
+        .ok_or_else(|| "browser not found".to_string())?;
+    if !browser.exists {
+        return Err("browser unavailable".to_string());
+    }
+    let disc = route_discovered(config, browser);
+    let prefs = config.profiles_for(target_norm).cloned();
+    let synthetic = synthetic_rule(target_norm, profile.clone());
+    let (status, resolved) = profiles::resolve_rule(&synthetic, &disc, prefs.as_ref());
+    if status != profiles::RuleResolve::Launch {
+        return Err("profile not found".to_string());
+    }
+    let transformed = resolved
+        .container_name
+        .as_ref()
+        .map(|name| profiles::container_url(launch_url, name));
+    browsers::launch_choice(
+        browser,
+        launch_url,
+        &resolved.args,
+        transformed.as_deref(),
+        &browsers::current_env(),
+    )
+    .map(|_child| ())
+    .map_err(|err| err.to_string())
+}
+
+/// Точный выбор предвыбора для открытого окна: профиль/контейнер цели,
+/// только если он виден в picker целиком (иначе строка браузера —
+/// `selected` вызывающего), как у правила «Показать выбор».
+fn preselect_target_choice(
+    config: &config::Settings,
+    picked: &[browsers::Browser],
+    preselect: &no_match::PreselectTarget,
+) -> Option<profiles::Choice> {
+    let idx = picked
+        .iter()
+        .position(|b| browsers::normalize_exe(&b.exe) == preselect.target)?;
+    preselect.profile.as_ref()?;
+    let browser = &picked[idx];
+    let disc = route_discovered(config, browser);
+    let prefs = config.profiles_for(&preselect.target).cloned();
+    let synthetic = synthetic_rule(&preselect.target, preselect.profile.clone());
+    profiles::rule_target_choice(idx, &synthetic, &disc, prefs.as_ref())
+}
+
+/// Шаг маршрута в окно выбора с необязательным предвыбором цели решения:
+/// `selected` — строка браузера цели в видимом списке (нет её — 0), точный
+/// профиль/контейнер — `preselect_target_choice`.
+fn open_picker_step(
+    prepared: picker::PreparedUrl,
+    picked: Vec<browsers::Browser>,
+    config: config::Settings,
+    preselect: Option<no_match::PreselectTarget>,
+    empty_reason: Option<config::PickerEmptyReason>,
+) -> RouteStep {
+    let selected = preselect
+        .as_ref()
+        .and_then(|pre| {
+            picked
+                .iter()
+                .position(|b| browsers::normalize_exe(&b.exe) == pre.target)
+        })
+        .unwrap_or(0);
+    let choice = preselect
+        .as_ref()
+        .and_then(|pre| preselect_target_choice(&config, &picked, pre));
+    let (code, retry) =
+        picker::run_picker_with_preselect(prepared, picked, config, selected, choice, empty_reason);
+    picker_step(code, retry)
 }
 
 /// Ссылка целиком: singleton захватывается один раз на входе (второй
@@ -212,14 +298,15 @@ fn run_url(message: ipc::Incoming) -> ExitCode {
     })
 }
 
-/// Один проход маршрута ссылки: правила решают до окна выбора. Совпало и exe
-/// существует — прямой запуск без окна; ошибка запуска — окно выбора с
-/// предвыбором браузера правила (если он виден в списке), недоступный браузер
-/// или отсутствие совпадения — окно выбора как раньше. Действие правила
-/// «Не открывать» завершает запуск без окна и без открытия; «Показать выбор»
-/// сразу ведёт в окно с предвыбором точного выбора правила (недоступный
-/// профиль/контейнер — строка браузера). Пустой picker может вернуть шаг
-/// `OpenSettings` — цикл в `run_url` откроет настройки и повторит проход.
+/// Один проход маршрута ссылки. Решение — единое ядро `no_match::decide`
+/// (то же для IPC в открытое окно и проверки ссылки): совпавшее правило
+/// старше всего («Не открывать» гасит запуск, «Открыть сразу» запускает
+/// при доступной цели и разрешённом профиле, «Показать выбор» — окно с
+/// предвыбором), Shift старше правила и запасной настройки (окно с
+/// предвыбором цели), без совпавшего правила — настройка «если нет
+/// совпадений». Ошибка прямого запуска — окно выбора с предвыбором
+/// неудавшейся цели. Пустой picker может вернуть шаг `OpenSettings` —
+/// цикл в `run_url` откроет настройки и повторит проход.
 fn route_once(message: ipc::Incoming) -> RouteStep {
     let url = message.url.clone();
     let config = config::Settings::load();
@@ -244,90 +331,84 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
     if lower.starts_with("http://") || lower.starts_with("https://") {
         // Единый резолвер полного адреса и источника (CLI-вход; IPC-путь в
         // picker идёт тем же вызовом по принятому сообщению).
-        if let Some(hit) =
+        let hit =
             rules::best_rule_for_url_source(&url, &config.rules, prepared.source_exe.as_deref())
-        {
-            match effective_route(hit.rule.action, prepared.force_picker) {
-                UrlRoute::Suppress => return RouteStep::Done(ExitCode::SUCCESS),
-                UrlRoute::PickerWithPreselect => {
-                    let target_norm = hit.rule.target.as_str();
-                    let picked_idx = picked
-                        .iter()
-                        .position(|b| browsers::normalize_exe(&b.exe) == target_norm);
-                    let preselect = picked_idx.and_then(|idx| {
-                        let browser = &picked[idx];
-                        let disc = if hit.rule.profile.is_none()
-                            || config
-                                .custom
-                                .iter()
-                                .any(|c| config::custom_norm(&c.command) == target_norm)
-                        {
-                            profiles::Discovered::default()
-                        } else {
-                            profiles::discover(browser)
-                        };
-                        let prefs = config.profiles_for(target_norm).cloned();
-                        profiles::rule_target_choice(idx, hit.rule, &disc, prefs.as_ref())
-                    });
-                    let (code, retry) = picker::run_picker_with_preselect(
-                        prepared,
-                        picked,
-                        config,
-                        picked_idx.unwrap_or(0),
-                        preselect,
-                        empty_reason,
-                    );
-                    return picker_step(code, retry);
+                .map(|m| m.rule);
+        // Кандидаты ядра: полный список для прямого запуска (как раньше у
+        // правил), видимость — по picker-списку, запущенность — один
+        // свежий снимок процессов на этот вход.
+        let running_names = running::snapshot_running_names();
+        let picked_norms: std::collections::HashSet<String> = picked
+            .iter()
+            .map(|b| browsers::normalize_exe(&b.exe))
+            .collect();
+        let candidates: Vec<no_match::Candidate> = full
+            .iter()
+            .map(|b| {
+                let norm = browsers::normalize_exe(&b.exe);
+                no_match::Candidate {
+                    picker_visible: picked_norms.contains(&norm),
+                    running: running::is_running(&b.exe, &running_names),
+                    norm,
+                    exists: b.exists,
                 }
-                UrlRoute::Direct => {}
-            }
-            let target_norm = hit.rule.target.as_str();
-            if let Some(browser) = full
-                .iter()
-                .find(|b| browsers::normalize_exe(&b.exe) == target_norm)
-            {
-                if browser.exists {
-                    // Свои записи профилей не имеют (P5): правило на свою запись
-                    // с профилем уходит в picker (профиль не найден).
-                    let disc = if config
-                        .custom
+            })
+            .collect();
+        let decision = {
+            let full_ref = &full;
+            let config_ref = &config;
+            no_match::decide(
+                hit,
+                prepared.force_picker,
+                config.no_match,
+                config.no_match_fallback.as_ref(),
+                &candidates,
+                |target: &str, profile: Option<&rules::ProfileRef>| {
+                    let Some(browser) = full_ref
                         .iter()
-                        .any(|c| config::custom_norm(&c.command) == target_norm)
-                    {
-                        profiles::Discovered::default()
-                    } else {
-                        profiles::discover(browser)
+                        .find(|b| browsers::normalize_exe(&b.exe) == target)
+                    else {
+                        return false;
                     };
-                    let prefs = config.profiles_for(target_norm).cloned();
-                    let (status, resolved) =
-                        profiles::resolve_rule(hit.rule, &disc, prefs.as_ref());
-                    if status == profiles::RuleResolve::Launch {
-                        let launch_url = prepared.launch_url().to_string();
-                        let transformed = resolved
-                            .container_name
-                            .as_ref()
-                            .map(|name| profiles::container_url(&launch_url, name));
-                        match browsers::launch_choice(
-                            browser,
-                            &launch_url,
-                            &resolved.args,
-                            transformed.as_deref(),
-                            &browsers::current_env(),
-                        ) {
-                            Ok(_child) => return RouteStep::Done(ExitCode::SUCCESS),
-                            Err(err) => {
-                                eprintln!("switcheroo: rule launch failed: {err}");
-                            }
-                        }
+                    let disc = route_discovered(config_ref, browser);
+                    let prefs = config_ref.profiles_for(target).cloned();
+                    let synthetic = synthetic_rule(target, profile.cloned());
+                    profiles::resolve_rule(&synthetic, &disc, prefs.as_ref()).0
+                        == profiles::RuleResolve::Launch
+                },
+            )
+        };
+        match decision {
+            no_match::RouteDecision::Suppress => return RouteStep::Done(ExitCode::SUCCESS),
+            no_match::RouteDecision::Direct {
+                target,
+                profile,
+                cause,
+            } => {
+                let launch_url = prepared.launch_url().to_string();
+                match try_direct_launch(&config, &full, &target, &profile, &launch_url) {
+                    Ok(()) => return RouteStep::Done(ExitCode::SUCCESS),
+                    Err(err) => {
+                        // Не угадывать повторно: неудача прямого запуска —
+                        // окно выбора с предвыбором этой цели.
+                        let what = match cause {
+                            no_match::DirectCause::Rule => "rule",
+                            no_match::DirectCause::OnlyRunningBrowser => "only-running fallback",
+                            no_match::DirectCause::FallbackBrowser => "fallback browser",
+                        };
+                        eprintln!("switcheroo: {what} launch failed: {err}");
+                        return open_picker_step(
+                            prepared,
+                            picked,
+                            config,
+                            Some(no_match::PreselectTarget { target, profile }),
+                            empty_reason,
+                        );
                     }
                 }
-                let selected = picked
-                    .iter()
-                    .position(|b| browsers::normalize_exe(&b.exe) == target_norm)
-                    .unwrap_or(0);
-                let (code, retry) =
-                    picker::run_picker(prepared, picked, config, selected, empty_reason);
-                return picker_step(code, retry);
+            }
+            no_match::RouteDecision::Picker { preselect, .. } => {
+                return open_picker_step(prepared, picked, config, preselect, empty_reason);
             }
         }
     }
@@ -424,10 +505,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        RouteStep, UrlRoute, drive_routes, effective_route, pick_url, picker_step,
-        route_for_action, settings_retry_message,
-    };
+    use super::{RouteStep, drive_routes, pick_url, picker_step, settings_retry_message};
     use crate::rules;
     use std::cell::{Cell, RefCell};
     use std::process::ExitCode;
@@ -453,19 +531,6 @@ mod tests {
         assert_eq!(pick_url(&args).as_deref(), Some("https://example.com/"));
     }
 
-    #[test]
-    fn rule_action_routes_to_direct_picker_or_suppress() {
-        assert_eq!(route_for_action(rules::RuleAction::Open), UrlRoute::Direct);
-        assert_eq!(
-            route_for_action(rules::RuleAction::ShowPicker),
-            UrlRoute::PickerWithPreselect
-        );
-        assert_eq!(
-            route_for_action(rules::RuleAction::DoNothing),
-            UrlRoute::Suppress
-        );
-    }
-
     fn ctx_message(url: &str) -> crate::ipc::Incoming {
         crate::ipc::Incoming {
             url: url.to_string(),
@@ -486,28 +551,6 @@ mod tests {
             settings_retry_message(Some(named.clone()), preserved),
             named
         );
-    }
-
-    #[test]
-    fn force_picker_overrides_every_rule_action_once() {
-        // Без Shift — прежняя матрица; с Shift — picker поверх любого действия,
-        // включая «Не открывать» (Suppress) и «Открыть сразу» (Direct).
-        for action in [
-            rules::RuleAction::Open,
-            rules::RuleAction::ShowPicker,
-            rules::RuleAction::DoNothing,
-        ] {
-            assert_eq!(
-                effective_route(action, false),
-                route_for_action(action),
-                "без Shift маршрут прежний: {action:?}"
-            );
-            assert_eq!(
-                effective_route(action, true),
-                UrlRoute::PickerWithPreselect,
-                "с Shift picker поверх: {action:?}"
-            );
-        }
     }
 
     #[test]
@@ -539,9 +582,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(hit.rule.target, "specific");
+        // Единое ядро с force: окно с предвыбором именно этого победителя.
+        let candidates = [
+            crate::no_match::Candidate {
+                norm: "specific".to_string(),
+                exists: true,
+                picker_visible: true,
+                running: false,
+            },
+            crate::no_match::Candidate {
+                norm: "generic".to_string(),
+                exists: true,
+                picker_visible: true,
+                running: false,
+            },
+        ];
         assert_eq!(
-            effective_route(hit.rule.action, true),
-            UrlRoute::PickerWithPreselect
+            crate::no_match::decide(
+                Some(hit.rule),
+                true,
+                crate::config::NoMatchAction::Picker,
+                None,
+                &candidates,
+                |_, _| true
+            ),
+            crate::no_match::RouteDecision::Picker {
+                preselect: Some(crate::no_match::PreselectTarget {
+                    target: "specific".to_string(),
+                    profile: None,
+                }),
+                reason: crate::no_match::PickerReason::Plain,
+            }
         );
         // Чужой источник на том же адресе — общее правило, Shift предвыбирает его же.
         let hit = crate::rules::best_rule_for_url_source(
@@ -551,10 +622,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(hit.rule.target, "generic");
-        assert_eq!(
-            effective_route(hit.rule.action, true),
-            UrlRoute::PickerWithPreselect
-        );
         // Свой источник, но чужой порт — тоже общее: URL-специфичность старше.
         let hit = crate::rules::best_rule_for_url_source(
             "https://example.com:9999/docs/a",

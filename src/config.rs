@@ -101,6 +101,40 @@ pub enum PickerPosition {
     Last,
 }
 
+/// Что делать, когда ни одно правило не совпало (решение владельца,
+/// пункт #10): обычный показ окна выбора (прежнее поведение и значение по
+/// умолчанию; старый `settings.json` без поля читается так же и в файл
+/// значение не пишется), прямой запуск единственного запущенного доступного
+/// браузера (видимого в окне выбора, с exe на диске; ноль или несколько —
+/// снова окно выбора, без угадывания) или прямой запуск выбранного
+/// запасного браузера с его профилем ([`FallbackTarget`]; недоступность
+/// цели, профиля или ошибка запуска — окно выбора). Совпавшее правило —
+/// в том числе «Не открывать» — всегда старше этой настройки, а удержанный
+/// Shift при открытии ссылки старше её: показ окна выбора. Единый алгоритм
+/// решения — `no_match::decide` (CLI, IPC и проверка ссылки в настройках).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum NoMatchAction {
+    #[default]
+    Picker,
+    OnlyRunningBrowser,
+    FallbackBrowser,
+}
+
+fn no_match_is_picker(action: &NoMatchAction) -> bool {
+    *action == NoMatchAction::Picker
+}
+
+/// Запасной браузер (нормализованный exe) и его необязательный
+/// профиль/контейнер для [`NoMatchAction::FallbackBrowser`]; без профиля —
+/// эффективный профиль по умолчанию браузера, как у правила без профиля.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FallbackTarget {
+    pub browser: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<crate::rules::ProfileRef>,
+}
+
 /// Своя запись браузера: имя, команда (путь к exe), шаблон аргументов с `%1`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomEntry {
@@ -211,6 +245,15 @@ pub struct Settings {
     /// прямой переход — только эта опция или явное переключение в picker.
     #[serde(default)]
     pub open_safelinks_directly: bool,
+    /// Что делать при отсутствии совпавшего правила; отсутствует в старом
+    /// файле (и не пишется при `Picker`) — обычное окно выбора.
+    #[serde(default, skip_serializing_if = "no_match_is_picker")]
+    pub no_match: NoMatchAction,
+    /// Запасной браузер с профилем для режима `FallbackBrowser`; хранится и
+    /// при других режимах (переключение режима цель не стирает), без
+    /// выбранной цели запасной режим на маршруте ведёт в окно выбора.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_match_fallback: Option<FallbackTarget>,
 }
 
 fn default_unwrap_known_links() -> bool {
@@ -248,6 +291,8 @@ impl Default for Settings {
             clean_tracking: false,
             unwrap_known_links: true,
             open_safelinks_directly: false,
+            no_match: NoMatchAction::Picker,
+            no_match_fallback: None,
         }
     }
 }
@@ -909,6 +954,40 @@ mod tests {
         let loaded: Settings = serde_json::from_str(&text).unwrap();
         assert!(loaded.clean_tracking);
         assert_eq!(loaded, on);
+    }
+
+    #[test]
+    fn no_match_defaults_to_picker_and_only_non_default_is_written() {
+        // Старый файл без поля — обычное окно выбора, запасной цели нет.
+        let old: Settings = serde_json::from_str(r#"{"theme":"dark","language":"en"}"#).unwrap();
+        assert_eq!(old.no_match, NoMatchAction::Picker);
+        assert_eq!(old.no_match_fallback, None);
+        assert_eq!(Settings::default().no_match, NoMatchAction::Picker);
+        // Picker в файл не пишется (как `Open` у правила): прежний формат
+        // у тех, кто настройку не трогал, не меняется.
+        let picker_text = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(!picker_text.contains("no_match"));
+        // Недефолтные режимы пишутся camelCase и читаются обратно с целью.
+        let target = FallbackTarget {
+            browser: normalize_exe(r"C:\Tools\mine.exe"),
+            profile: Some(crate::rules::ProfileRef {
+                profile: "Profile 1".to_string(),
+                container: Some("2".to_string()),
+            }),
+        };
+        let settings = Settings {
+            no_match: NoMatchAction::FallbackBrowser,
+            no_match_fallback: Some(target.clone()),
+            ..Settings::default()
+        };
+        let text = serde_json::to_string(&settings).unwrap();
+        assert!(text.contains("\"no_match\":\"fallbackBrowser\""));
+        assert!(text.contains("\"no_match_fallback\""));
+        let loaded: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded, settings);
+        let running: Settings =
+            serde_json::from_str(r#"{"no_match":"onlyRunningBrowser"}"#).unwrap();
+        assert_eq!(running.no_match, NoMatchAction::OnlyRunningBrowser);
     }
 
     #[test]
