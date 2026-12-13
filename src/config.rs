@@ -211,6 +211,12 @@ pub struct Settings {
     /// прямой переход — только эта опция или явное переключение в picker.
     #[serde(default)]
     pub open_safelinks_directly: bool,
+    /// Выбранное пользователем сочетание горячей клавиши собственного
+    /// ярлыка `--clipboard` (канонический вид `Ctrl+Alt+B`); отсутствие —
+    /// программа предложит `Ctrl+Alt+B`, но ярлык сам не создаёт.
+    /// Старый файл без поля читается без выбора.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard_hotkey: Option<String>,
 }
 
 fn default_unwrap_known_links() -> bool {
@@ -248,6 +254,7 @@ impl Default for Settings {
             clean_tracking: false,
             unwrap_known_links: true,
             open_safelinks_directly: false,
+            clipboard_hotkey: None,
         }
     }
 }
@@ -909,6 +916,24 @@ mod tests {
         let loaded: Settings = serde_json::from_str(&text).unwrap();
         assert!(loaded.clean_tracking);
         assert_eq!(loaded, on);
+    }
+
+    #[test]
+    fn clipboard_hotkey_defaults_none_and_roundtrips() {
+        // Старый файл без поля — выбора нет (ярлык никто не создавал).
+        let old: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(old.clipboard_hotkey, None);
+        let chosen = Settings {
+            clipboard_hotkey: Some("Ctrl+Alt+B".to_string()),
+            ..Settings::default()
+        };
+        let text = serde_json::to_string(&chosen).unwrap();
+        assert!(text.contains("\"clipboard_hotkey\":\"Ctrl+Alt+B\""));
+        let loaded: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded.clipboard_hotkey.as_deref(), Some("Ctrl+Alt+B"));
+        // Без выбора поле в файл не пишется (прежний вид файла не меняется).
+        let plain = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(!plain.contains("clipboard_hotkey"));
     }
 
     #[test]

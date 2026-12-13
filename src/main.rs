@@ -2,7 +2,10 @@
 //!
 //! По ссылке первым позиционным аргументом показывает окно выбора браузера
 //! (или сразу открывает браузер по правилу из настроек). Без ссылки и по
-//! флагу `--settings` открывает окно настроек. `--version`/`-V` печатают
+//! флагу `--settings` открывает окно настроек. Флаг `--clipboard` берёт
+//! одну валидную http/https ссылку из буфера обмена и показывает окно
+//! выбора без автозапуска по правилам (см. `clipboard`).
+//! `--version`/`-V` печатают
 //! версию. Регистрация обработчиком http/https — `--register` /
 //! `--unregister` (только HKCU), список найденных браузеров без окна —
 //! `--list-browsers`, диагностика без окна — `--doctor`, снимки окон для
@@ -18,11 +21,13 @@
 
 mod accent;
 mod browsers;
+mod clipboard;
 mod config;
 mod cursor_placement;
 mod doctor;
 mod exe_icons;
 mod favicon;
+mod hotkey_shortcut;
 mod ipc;
 mod link_unwrap;
 mod mru;
@@ -212,6 +217,31 @@ fn run_url(message: ipc::Incoming) -> ExitCode {
     })
 }
 
+/// Режим `--clipboard`: прочитать буфер один раз, взять ровно одну
+/// валидную http/https ссылку и пройти общим маршрутом с
+/// `force_picker` (без источника): правила ничего не запускают и не
+/// запрещают сами — совпавшее общее правило лишь предвыбирает цель в
+/// окне выбора. Уже открытому экземпляру адрес уходит по IPC тем же
+/// путём, что ссылка аргументом (`run_url`), и окно там адрес заменяет.
+/// Негодный буфер — код 1 и строка в журнал, окно не открывается;
+/// позиционный адрес рядом с флагом игнорируется (флаг главнее).
+fn run_clipboard() -> ExitCode {
+    let text = match clipboard::read_clipboard_text() {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("switcheroo: clipboard: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    match clipboard::parse_clipboard_url(&text) {
+        Ok(url) => run_url(clipboard::message_for(url)),
+        Err(err) => {
+            eprintln!("switcheroo: clipboard: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 /// Один проход маршрута ссылки: правила решают до окна выбора. Совпало и exe
 /// существует — прямой запуск без окна; ошибка запуска — окно выбора с
 /// предвыбором браузера правила (если он виден в списке), недоступный браузер
@@ -396,6 +426,13 @@ fn main() -> ExitCode {
 
     if let Some(shots) = picker::Shots::from_args(&args) {
         return picker::run_screenshots(shots);
+    }
+
+    // Буферный режим — до настроек и позиционного адреса: ярлык горячей
+    // клавиши зовёт именно `--clipboard`, а снимок Shift при входе здесь
+    // не нужен (окно выбора принудительно в самом сообщении).
+    if has_flag(&args, "--clipboard") {
+        return run_clipboard();
     }
 
     if has_flag(&args, "--settings") {
@@ -694,6 +731,10 @@ mod tests {
         );
         assert_eq!(
             pick_url(&["switcheroo".to_string(), "--doctor".to_string()]),
+            None
+        );
+        assert_eq!(
+            pick_url(&["switcheroo".to_string(), "--clipboard".to_string()]),
             None
         );
     }
