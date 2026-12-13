@@ -223,6 +223,11 @@ const STRINGS: &[(&str, &str)] = &[
     ),
     ("Показать все", "Show all"),
     ("Только совпавшие", "Only the tied rules"),
+    (
+        "Показаны только совпавшие правила",
+        "Showing only tied rules",
+    ),
+    ("Показаны все браузеры", "Showing all browsers"),
 ];
 
 /// Id поля поиска picker — по нему Ctrl+F/Ctrl+K передают фокус полю.
@@ -395,7 +400,20 @@ const CLEANED_ZONE_H: f32 = 24.0;
 /// видна, только когда активна ничья разных целей при спрашивающей
 /// настройке и список отфильтрован до соперничающих вариантов (или
 /// развёрнут пользователем обратно ко всем — действие переключает).
+/// Одна строка — короткое объяснение, «·» и действие (суд 96707e1:
+/// длинная строка у кромки резалась многоточием посреди слова);
+/// длинная локаль переносится целиком, действие — отдельной строкой
+/// справа с полем 8 (высота по `tie_zone_height`).
 const TIE_ZONE_H: f32 = 24.0;
+/// Потолок суммарной длины короткого объяснения с разделителем и
+/// действием в одну строку (символы, точки окна 440 при 12,5pt):
+/// обе локали и оба режима нынешних текстов влезают с запасом.
+const TIE_LINE_MAX_CHARS: usize = 56;
+/// Символов объяснения на строку в переносе длинной локали (оценка
+/// высоты без painter: окно скорее выше на строку, чем режет текст).
+const TIE_WRAP_CHARS: f32 = 48.0;
+/// Высота одной перенесённой строки объяснения (12,5pt с запасом).
+const TIE_WRAP_LINE_H: f32 = 16.0;
 /// Выдуманный текст отказа сохранения для снимков `--save-error` и сцены
 /// `save-error` (только демо-окно; реальный файл снимками не трогается).
 pub(crate) const SHOT_SAVE_ERROR: &str = "The system cannot find the path specified. (os error 3)";
@@ -711,6 +729,49 @@ pub(crate) fn tie_filtered_indices(
         .filter(|(_, choice)| keys.iter().any(|key| key.matches(choice)))
         .map(|(idx, _)| idx)
         .collect()
+}
+
+/// Тексты строки ничьи: короткое объяснение видимой строки (целиком в
+/// одну строку с действием обеими локалями), подпись действия и полный
+/// текст причины для подсказки по строке (прежняя длинная формулировка
+/// «Несколько правил совпало одинаково точно — …» из 96707e1 целиком
+/// ушла в подсказку, а не режется посреди слова на экране).
+pub(crate) fn tie_banner_texts(
+    lang: Lang,
+    show_all: bool,
+) -> (&'static str, &'static str, &'static str) {
+    if show_all {
+        (
+            text(lang, "Показаны все браузеры"),
+            text(lang, "Только совпавшие"),
+            text(
+                lang,
+                "Несколько правил совпало одинаково точно — показаны все браузеры",
+            ),
+        )
+    } else {
+        (
+            text(lang, "Показаны только совпавшие правила"),
+            text(lang, "Показать все"),
+            text(
+                lang,
+                "Несколько правил совпало одинаково точно — показаны только их варианты",
+            ),
+        )
+    }
+}
+
+/// Высота зоны строки ничьи по текстам: одна строка (`TIE_ZONE_H`), пока
+/// объяснение с «·» и действием влезает в `TIE_LINE_MAX_CHARS`; длиннее —
+/// перенос объяснения целиком (`TIE_WRAP_CHARS` на строку) плюс строка
+/// действия 20 (прежняя строка 20 зоны 24 минус зазор 4).
+pub(crate) fn tie_zone_height(explain: &str, action: &str) -> f32 {
+    let total = explain.chars().count() + 3 + action.chars().count();
+    if total <= TIE_LINE_MAX_CHARS {
+        TIE_ZONE_H
+    } else {
+        4.0 + 20.0 + (explain.chars().count() as f32 / TIE_WRAP_CHARS).ceil() * TIE_WRAP_LINE_H
+    }
 }
 
 /// Демо-варианты сцены `tie`: профиль Default у первого демо-браузера и
@@ -2133,6 +2194,45 @@ impl PickerApp {
         !self.tie_targets.is_empty() && !self.browsers.is_empty() && !self.editing_url
     }
 
+    /// Высота зоны строки ничьи сейчас (язык и режим показа — из состояния):
+    /// одна строка либо перенос длинной локали (`tie_zone_height`).
+    fn tie_banner_height(&self) -> f32 {
+        let (explain, action, _tip) = tie_banner_texts(self.lang, self.tie_show_all);
+        tie_zone_height(explain, action)
+    }
+
+    /// Действие строки ничьи («Показать все»/«Только совпавшие» кликом или
+    /// с клавиатуры при фокусе): переключает фильтр этого показа, выбор
+    /// клампится в новый фильтр, окно следует за высотой списка.
+    /// Тот же обработчик, что у клика в кадре (тест гоняет его напрямую).
+    fn on_tie_toggle_clicked(&mut self, ctx: &egui::Context) {
+        self.tie_show_all = !self.tie_show_all;
+        self.clamp_selected_to_filter();
+        let search_visible = self.search_visible();
+        self.apply_height(ctx, search_visible);
+    }
+
+    /// Текстовое действие строки ничьи акцентом (тот же приём, что у
+    /// индикатора очистки): хит-зона по измеренной ширине подписи,
+    /// доступное имя — подпись действия. `true` — клик/клавиатура в этом кадре.
+    fn tie_action(ui: &mut egui::Ui, p: &Palette, label: &str) -> bool {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(label.to_string(), anvil_ui::semibold(12.5), p.accent_text);
+        let w = galley.size().x.max(20.0);
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(w, 20.0), Sense::click());
+        ui.painter().galley(
+            egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
+            galley,
+            p.accent_text,
+        );
+        let response = response.on_hover_cursor(CursorIcon::PointingHand);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.to_string())
+        });
+        response.clicked() || crate::switcheroo_ui::keyboard_activated(ui, &response)
+    }
+
     /// Выбор после смены фильтра/развёрнутости: прежний, если проходит фильтр,
     /// иначе первый отфильтрованный; пустой фильтр выбор не трогает.
     fn clamp_selected_to_filter(&mut self) {
@@ -2172,7 +2272,7 @@ impl PickerApp {
             h += CLEANED_ZONE_H;
         }
         if self.tie_banner_visible() {
-            h += TIE_ZONE_H;
+            h += self.tie_banner_height();
         }
         if let Some(message) = &self.save_error {
             h += save_error_block_height(message);
@@ -4430,77 +4530,73 @@ impl eframe::App for PickerApp {
                     });
                 }
                 // Строка ничьи под подписью группы (и под полем поиска,
-                // когда оно занимает слот): слева объяснение, справа
-                // текстовое действие переключения фильтра акцентом —
-                // тот же приём, что у индикатора очистки выше; зона
-                // TIE_ZONE_H в формуле высоты. В правке адреса скрыта.
+                // когда оно занимает слот): короткое объяснение целиком,
+                // «·», действие акцентом следом в ту же строку (суд
+                // 96707e1: длинное объяснение с прижатым к кромке
+                // действием резалось посреди слова). Полная причина —
+                // в подсказке по строке. Не влезает (длинная локаль):
+                // объяснение переносится целиком, действие — отдельной
+                // строкой справа с полем 8 от кромки; высота зоны —
+                // `tie_banner_height` в формуле окна. В правке скрыта.
                 if self.tie_banner_visible() {
                     ui.add_space(4.0);
-                    let (explain, action_label) = if self.tie_show_all {
-                        (
-                            text(
-                                lang,
-                                "Несколько правил совпало одинаково точно — показаны все браузеры",
-                            ),
-                            text(lang, "Только совпавшие"),
-                        )
-                    } else {
-                        (
-                            text(
-                                lang,
-                                "Несколько правил совпало одинаково точно — показаны только их варианты",
-                            ),
-                            text(lang, "Показать все"),
-                        )
-                    };
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        let action_font = anvil_ui::semibold(12.5);
-                        let action_galley = ui.painter().layout_no_wrap(
+                    let (explain, action_label, tip) = tie_banner_texts(lang, self.tie_show_all);
+                    let explain_w = ui
+                        .painter()
+                        .layout_no_wrap(explain.to_string(), FontId::proportional(12.5), p.weak)
+                        .size()
+                        .x;
+                    let action_w = ui
+                        .painter()
+                        .layout_no_wrap(
                             action_label.to_string(),
-                            action_font,
+                            anvil_ui::semibold(12.5),
                             p.accent_text,
-                        );
-                        let action_w = action_galley.size().x.max(20.0);
-                        let text_w = (ui.available_width() - action_w - 10.0).max(40.0);
-                        let fitted = crate::settings::fit_to_width(
-                            ui,
-                            explain,
-                            FontId::proportional(12.5),
-                            text_w,
-                        );
-                        ui.label(
-                            RichText::new(fitted)
-                                .font(FontId::proportional(12.5))
-                                .color(p.weak),
                         )
-                        .on_hover_text(explain);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let (rect, response) =
-                                ui.allocate_exact_size(Vec2::new(action_w, 20.0), Sense::click());
-                            ui.painter().galley(
-                                egui::pos2(
-                                    rect.left(),
-                                    rect.center().y - action_galley.size().y / 2.0,
-                                ),
-                                action_galley,
-                                p.accent_text,
+                        .size()
+                        .x;
+                    let sep_w = ui
+                        .painter()
+                        .layout_no_wrap("·".to_string(), FontId::proportional(12.5), p.weak)
+                        .size()
+                        .x;
+                    // Зазоры 8 по бокам «·» и запас 8 справа от кромки контента.
+                    let one_line =
+                        explain_w + 8.0 + sep_w + 8.0 + action_w <= ui.available_width() - 8.0;
+                    if one_line {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.label(
+                                RichText::new(explain)
+                                    .font(FontId::proportional(12.5))
+                                    .color(p.weak),
+                            )
+                            .on_hover_text(tip);
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("·")
+                                    .font(FontId::proportional(12.5))
+                                    .color(p.weak),
                             );
-                            let response = response.on_hover_cursor(CursorIcon::PointingHand);
-                            response.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::Button,
-                                    true,
-                                    action_label.to_string(),
-                                )
-                            });
-                            if response.clicked()
-                                || crate::switcheroo_ui::keyboard_activated(ui, &response)
-                            {
+                            ui.add_space(8.0);
+                            if Self::tie_action(ui, &p, action_label) {
                                 tie_toggled = true;
                             }
                         });
-                    });
+                    } else {
+                        ui.label(
+                            RichText::new(explain)
+                                .font(FontId::proportional(12.5))
+                                .color(p.weak),
+                        )
+                        .on_hover_text(tip);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_space(8.0);
+                            if Self::tie_action(ui, &p, action_label) {
+                                tie_toggled = true;
+                            }
+                        });
+                    }
                 }
                 ui.add_space(12.0);
 
@@ -5211,14 +5307,9 @@ impl eframe::App for PickerApp {
             self.start_url_edit(&ctx);
         }
         if tie_toggled && !self.editing_url {
-            // Переключение фильтра ничьи на этот показ: варианты и строка
-            // остаются, список разворачивается ко всем или обратно к
-            // соперничающим; выбор клампится в новый фильтр, окно следует
-            // за высотой отфильтрованного списка.
-            self.tie_show_all = !self.tie_show_all;
-            self.clamp_selected_to_filter();
-            let search_visible = self.search_visible();
-            self.apply_height(&ctx, search_visible);
+            // Переключение фильтра ничьи на этот показ — тем же обработчиком,
+            // что гоняет тест клика (`on_tie_toggle_clicked`).
+            self.on_tie_toggle_clicked(&ctx);
         }
         if cleaned_toggled && !self.editing_url && !self.open_wrapper {
             // Переключение очищенный/до-очистный внутренний адрес: высота окна
@@ -7668,6 +7759,75 @@ mod tests {
         );
         assert!(!closed);
         assert!(app.error.is_none(), "«Не открывать» ничего не запустило");
+        assert_eq!(app.choices[app.selected].browser, 0);
+    }
+
+    #[test]
+    fn tie_banner_short_texts_fit_one_line_in_both_languages() {
+        // Суд 96707e1: видимая строка — короткое объяснение целиком с действием
+        // через «·» в одну строку в RU и EN, в обоих режимах; полная причина
+        // длинной формулировки живёт в подсказке, а не режется на экране.
+        for lang in [Lang::Ru, Lang::En] {
+            for show_all in [false, true] {
+                let (explain, action, tip) = tie_banner_texts(lang, show_all);
+                assert_eq!(
+                    tie_zone_height(explain, action),
+                    TIE_ZONE_H,
+                    "не влезает в одну строку: {lang:?} show_all={show_all}: {explain} · {action}"
+                );
+                assert!(
+                    !explain.contains('…'),
+                    "многоточие в видимом тексте: {explain}"
+                );
+                assert!(
+                    tip.contains("одинаково точно") || tip.contains("equally precisely"),
+                    "полная причина в подсказке потеряна: {tip}"
+                );
+            }
+        }
+        // Длинная локаль: высота растёт переносом целиком, а не обрезкой —
+        // 120 символов объяснения = 3 строки по TIE_WRAP_CHARS/строке.
+        let long = "a".repeat(120);
+        assert_eq!(tie_zone_height(&long, "Показать все"), 24.0 + 3.0 * 16.0);
+        assert_eq!(tie_zone_height("коротко", "Показать все"), TIE_ZONE_H);
+    }
+
+    #[test]
+    fn tie_toggle_action_flips_filter_and_clamps_selection() {
+        // Путь клика «Показать все»/«Только совпавшие»: тот же обработчик, что
+        // вызывает кадр по клику (`on_tie_toggle_clicked`).
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        let demos = demo_browsers();
+        app.config.rules = vec![
+            tie_rule("example.com", &demos[0].exe),
+            tie_rule("*.example.com", &demos[2].exe),
+        ];
+        app.sync_tie_for_url(true);
+        assert!(!app.tie_show_all);
+        assert!(app.filtered().len() < app.choices.len());
+        // Клик «Показать все»: полный список, прежний выбор не тронут.
+        let demo_row = app
+            .choices
+            .iter()
+            .position(|choice| {
+                choice.browser == 1 && choice.kind == crate::profiles::ChoiceKind::Browser
+            })
+            .unwrap();
+        app.selected = demo_row;
+        app.on_tie_toggle_clicked(&ctx);
+        assert!(app.tie_show_all);
+        assert_eq!(app.filtered().len(), app.choices.len());
+        assert_eq!(app.selected, demo_row);
+        // Клик «Только совпавшие»: фильтр вернулся, выбор клампится в вариант.
+        app.on_tie_toggle_clicked(&ctx);
+        assert!(!app.tie_show_all);
+        assert!(app.filtered().len() < app.choices.len());
+        assert!(
+            app.filtered().contains(&app.selected),
+            "выбор обязан быть видимым вариантом после обратного клика"
+        );
         assert_eq!(app.choices[app.selected].browser, 0);
     }
 
