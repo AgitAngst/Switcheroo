@@ -184,6 +184,14 @@ const STRINGS: &[(&str, &str)] = &[
         "Приватный запуск недоступен: нет известного флага приватного запуска для этого браузера; ссылка не открыта. Откройте ссылку обычным выбором строки.",
         "Private launch unavailable: there is no known private-launch flag for this browser; the link was not opened. Open the link with a normal row choice.",
     ),
+    ("Оригинал: {}", "Original: {}"),
+    ("Откроется через Safe Links", "Opens via Safe Links"),
+    ("Откроется напрямую", "Opens directly"),
+    ("Откроется через оригинал", "Opens via the original link"),
+    ("Открыть напрямую", "Open directly"),
+    ("Открыть через Safe Links", "Open via Safe Links"),
+    ("Открыть оригинал", "Open the original link"),
+    ("Оригинал / напрямую", "Original / directly"),
 ];
 
 /// Id поля поиска picker — по нему Ctrl+F/Ctrl+K передают фокус полю.
@@ -641,6 +649,10 @@ pub(crate) fn demo_expanded_profiles() -> std::collections::HashSet<String> {
     .collect()
 }
 
+/// Выдуманная корпоративная ссылка сцены `wrapped`: настоящий адрес внутри
+/// — тот же демо-`example.com`, что у остальных сцен снимков.
+pub(crate) const DEMO_WRAPPED_URL: &str = "https://nam04.safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.com%2Fsome%2Flong%2Fpath%3Fquery%3D1&data=demo";
+
 pub(crate) fn demo_picker_config() -> crate::config::Settings {
     crate::config::Settings {
         language: crate::config::LangCfg::Ru,
@@ -733,6 +745,9 @@ pub(crate) enum Scene {
     /// Отмеченное запоминание, но существующее точное правило реально
     /// побеждает новое: предупреждение в карточке запоминания.
     RememberWarning,
+    /// Корпоративная ссылка Safe Links: шапка показывает настоящий адрес,
+    /// рядом с подписью — режим запуска «Откроется через Safe Links».
+    Wrapped,
 }
 
 impl Scene {
@@ -750,6 +765,7 @@ impl Scene {
             "help-min" => Scene::HelpMin,
             "save-error" => Scene::SaveError,
             "remember-warning" => Scene::RememberWarning,
+            "wrapped" => Scene::Wrapped,
             _ => Scene::List,
         }
     }
@@ -769,6 +785,7 @@ impl Scene {
             Scene::HelpMin => "help-min",
             Scene::SaveError => "save-error",
             Scene::RememberWarning => "remember-warning",
+            Scene::Wrapped => "wrapped",
         }
     }
 }
@@ -850,7 +867,7 @@ impl Shots {
 
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
-    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min] [--tab browsers|rules|program] [--scroll-bottom]
+    /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|wrapped] [--tab browsers|rules|program] [--scroll-bottom]
     /// [--dialog editor|rule|about] [--remember] [--favicon] [--scale 1.0|1.25|1.5]
     /// [--density large|compact]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
@@ -948,7 +965,7 @@ impl Shots {
                 choices_height(&[], true, remember_shot, true, density),
             ],
             // Демо-ссылка снимков — example.com: строка запоминания видима, Example развёрнут.
-            Scene::List | Scene::Help => [width, shots_list_h],
+            Scene::List | Scene::Help | Scene::Wrapped => [width, shots_list_h],
             Scene::HelpSmall => [width, 240.0],
             // Минимальная высота окна выбора (180, как в `run_picker`).
             Scene::HelpMin => [width, 180.0],
@@ -1035,7 +1052,18 @@ fn parse_shot_scale(value: Option<&str>) -> f32 {
 }
 
 struct PickerApp {
+    /// Адрес показа и правил: настоящий (распутанный), если вход был
+    /// известной обёрткой; иначе вход как есть.
     url: String,
+    /// Исходная обёртка целиком, когда вход распознан (`link_unwrap`);
+    /// доступна переключением запуска и подсказкой у шапки.
+    original_url: Option<String>,
+    /// В цепочке есть слой Outlook Safe Links (подпись режима запуска).
+    wrapped_outlook: bool,
+    /// Открывать исходную обёртку, а не настоящий адрес: по умолчанию —
+    /// политика настроек для корпоративных ссылок; переключение здесь
+    /// (подпись у шапки или Ctrl+O) — только текущий показ.
+    open_original: bool,
     browsers: Vec<Browser>,
     choices: Vec<crate::profiles::Choice>,
     discovered: std::collections::HashMap<String, crate::profiles::Discovered>,
@@ -1199,12 +1227,24 @@ impl PickerApp {
         let lang = config.language.to_kit();
         crate::accent::install_with_appearance(&cc.egui_ctx, config.theme, config.font_scale_pct());
         anvil_ui::lang::set_language(&cc.egui_ctx, lang);
-        let remember_visible_flag = remember_visible(&url, browsers.len());
+        // Известная обёртка распутывается один раз здесь: показ, правила,
+        // MRU и запоминание дальше живут по настоящему адресу, а исходная
+        // обёртка сохраняется для запуска/переключения (см. `apply_link`).
+        let resolved = crate::link_unwrap::ResolvedLink::resolve(
+            &url,
+            config.unwrap_known_links,
+            config.open_safelinks_directly,
+        );
+        let effective_url = resolved.effective.clone();
+        let wrapped_outlook = resolved.contains_outlook();
+        let open_original = resolved.open_original;
+        let remember_visible_flag = remember_visible(&effective_url, browsers.len());
         // MRU по хосту ссылки: предвыбор правила («Показать выбор») сильнее и
         // порядок не трогает; без него недавний выбор разворачивает свою
         // группу, уходит первым и выбирается сам (см. mru.rs).
         let mru_entry = if preselect.is_none() {
-            mru.entry_for_host(&crate::rules::host_of(&url)).cloned()
+            mru.entry_for_host(&crate::rules::host_of(&effective_url))
+                .cloned()
         } else {
             None
         };
@@ -1258,7 +1298,13 @@ impl PickerApp {
             &running_names,
         );
         PickerApp {
-            url,
+            url: effective_url,
+            original_url: resolved
+                .wrapped
+                .is_some()
+                .then(|| resolved.original.clone()),
+            wrapped_outlook: wrapped_outlook,
+            open_original: open_original,
             browsers,
             choices,
             discovered,
@@ -1295,6 +1341,64 @@ impl PickerApp {
             save_error: None,
             warning_on: false,
             persist_path: None,
+        }
+    }
+
+    /// Применить входящий адрес: известная обёртка распутывается по
+    /// настройкам окна (`unwrap_known_links`/`open_safelinks_directly`),
+    /// `url` становится настоящим адресом, исходная обёртка и режим запуска
+    /// по умолчанию сохраняются для этого показа.
+    fn apply_link(&mut self, original: &str) {
+        let resolved = crate::link_unwrap::ResolvedLink::resolve(
+            original,
+            self.config.unwrap_known_links,
+            self.config.open_safelinks_directly,
+        );
+        let wrapped_outlook = resolved.contains_outlook();
+        let open_original = resolved.open_original;
+        self.url = resolved.effective;
+        self.original_url = resolved.wrapped.is_some().then(|| resolved.original);
+        self.wrapped_outlook = wrapped_outlook;
+        self.open_original = open_original;
+    }
+
+    /// Адрес фактического запуска: исходная обёртка в режиме «через
+    /// оригинал», иначе настоящий адрес.
+    fn launch_url(&self) -> &str {
+        if self.open_original {
+            self.original_url.as_deref().unwrap_or(&self.url)
+        } else {
+            &self.url
+        }
+    }
+
+    /// Переключить адрес запуска между настоящим и исходной обёрткой
+    /// (только текущий показ; без обёртки — без действия).
+    fn toggle_open_original(&mut self) {
+        if self.original_url.is_some() {
+            self.open_original = !self.open_original;
+        }
+    }
+
+    /// Подпись текущего режима запуска у шапки.
+    fn open_mode_label(&self, lang: Lang) -> String {
+        if !self.open_original {
+            text(lang, "Откроется напрямую").to_string()
+        } else if self.wrapped_outlook {
+            text(lang, "Откроется через Safe Links").to_string()
+        } else {
+            text(lang, "Откроется через оригинал").to_string()
+        }
+    }
+
+    /// Подпись противоположного действия (подсказка переключателя).
+    fn toggle_action_label(&self, lang: Lang) -> String {
+        if self.open_original {
+            text(lang, "Открыть напрямую").to_string()
+        } else if self.wrapped_outlook {
+            text(lang, "Открыть через Safe Links").to_string()
+        } else {
+            text(lang, "Открыть оригинал").to_string()
         }
     }
 
@@ -1536,6 +1640,9 @@ impl PickerApp {
             icons: crate::exe_icons::IconCache::default(),
             avatars,
             url: demo_url.to_string(),
+            original_url: None,
+            wrapped_outlook: false,
+            open_original: false,
             browsers: demo_list,
             choices,
             discovered,
@@ -1680,13 +1787,17 @@ impl PickerApp {
             is_custom,
             privacy,
         );
+        // Запуск — по адресу запуска (корпоративная обёртка целиком, пока
+        // не переключено на настоящий); хост/MRU/правило ниже — по
+        // настоящему адресу в `self.url`.
+        let launch_url = self.launch_url().to_string();
         let transformed = resolved
             .container_name
             .as_ref()
-            .map(|name| crate::profiles::container_url(&self.url, name));
+            .map(|name| crate::profiles::container_url(&launch_url, name));
         match crate::browsers::launch_choice(
             &browser,
-            &self.url,
+            &launch_url,
             &resolved.args,
             transformed.as_deref(),
             &current_env(),
@@ -1787,7 +1898,7 @@ impl PickerApp {
         };
         if shots.frame == 0 {
             match item.scene {
-                Scene::List | Scene::Help | Scene::HelpSmall | Scene::HelpMin => {
+                Scene::List | Scene::Help | Scene::HelpSmall | Scene::HelpMin | Scene::Wrapped => {
                     self.browsers = demo_browsers();
                     self.error = None;
                     self.error_retry_privacy = false;
@@ -1852,6 +1963,27 @@ impl PickerApp {
             self.launched = false;
             self.save_error = None;
             self.warning_on = false;
+            if item.scene == Scene::Wrapped {
+                // Выдуманная обёртка: шапка показывает настоящий демо-адрес,
+                // подпись — режим через Safe Links (см. `DEMO_WRAPPED_URL`).
+                // Поля — напрямую, без `apply_link`: здесь `shots` держит
+                // `&mut self.shots`, и метод с `&mut self` не встанет рядом.
+                let resolved = crate::link_unwrap::ResolvedLink::resolve(
+                    DEMO_WRAPPED_URL,
+                    self.config.unwrap_known_links,
+                    self.config.open_safelinks_directly,
+                );
+                let wrapped_outlook = resolved.contains_outlook();
+                let open_original = resolved.open_original;
+                self.url = resolved.effective;
+                self.original_url = resolved.wrapped.is_some().then_some(resolved.original);
+                self.wrapped_outlook = wrapped_outlook;
+                self.open_original = open_original;
+            } else {
+                self.original_url = None;
+                self.wrapped_outlook = false;
+                self.open_original = false;
+            }
             if item.scene == Scene::SaveError {
                 // Выдуманный показ: браузер открыт, запоминание отмечено,
                 // запись правила отказала — блок ошибки сохранения.
@@ -2027,7 +2159,7 @@ impl PickerApp {
             }
         }
         // Alt+цифры съедаем раньше голых цифр, чтобы Alt-вариант не ушёл обычным.
-        let (escape, down, up, enter, f1, copy, search_shortcut, digit, alt_digit) =
+        let (escape, down, up, enter, f1, copy, toggle_original, search_shortcut, digit, alt_digit) =
             ctx.input_mut(|i| {
                 let escape = i.consume_key(egui::Modifiers::NONE, Key::Escape);
                 // Tab — фокус по кнопкам (маска, шеврон, «Все клавиши»);
@@ -2041,6 +2173,9 @@ impl PickerApp {
                 let copy = !search_focused
                     && (i.consume_key(egui::Modifiers::CTRL, Key::C)
                         || i.consume_key(egui::Modifiers::COMMAND, Key::C));
+                let toggle_original = !search_focused
+                    && (i.consume_key(egui::Modifiers::CTRL, Key::O)
+                        || i.consume_key(egui::Modifiers::COMMAND, Key::O));
                 let search_shortcut = i.consume_key(egui::Modifiers::CTRL, Key::F)
                     || i.consume_key(egui::Modifiers::CTRL, Key::K);
                 let mut alt_digit = None;
@@ -2068,6 +2203,7 @@ impl PickerApp {
                     enter,
                     f1,
                     copy,
+                    toggle_original,
                     search_shortcut,
                     digit,
                     alt_digit,
@@ -2110,7 +2246,15 @@ impl PickerApp {
         }
         if copy {
             // Молча, без визуального подтверждения (как mortenn CopyUrl).
+            // Копируется показанный (настоящий) адрес; исходная обёртка
+            // доступна переключателем и подсказкой у шапки.
             ctx.copy_text(self.url.clone());
+            return;
+        }
+        if toggle_original {
+            // Явное переключение адреса запуска этого показа (настоящий /
+            // исходная обёртка); без обёртки клавиша ничего не делает.
+            self.toggle_open_original();
             return;
         }
         if self.choices.is_empty() {
@@ -2228,6 +2372,7 @@ impl PickerApp {
             (&["Alt+1–9"], "Открыть приватно"),
             (&["Ctrl+F", "Ctrl+K"], "Поиск"),
             (&["Ctrl+C"], "Копировать ссылку"),
+            (&["Ctrl+O"], "Оригинал / напрямую"),
             (&["F1"], "Закрепить / открепить"),
             (&["Tab"], "Перейти к кнопкам"),
             (&["Esc"], "Закрыть"),
@@ -2937,9 +3082,12 @@ impl PickerApp {
     /// в run_url — совпало и доступно → прямой запуск и закрытие (`true`),
     /// иначе новый URL с предвыбором браузера правила и пересчётом высоты.
     fn apply_incoming_url(&mut self, ctx: &egui::Context, url: String) -> bool {
-        self.url = url.clone();
+        // Принятый адрес — тот же вход, что стартовый: известная обёртка
+        // распутывается, показ/правила/MRU — по настоящему адресу,
+        // переключение запуска сбрасывается политикой настроек.
+        self.apply_link(&url);
         self.remember = false;
-        self.remember_visible_flag = remember_visible(&url, self.browsers.len());
+        self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
         self.error = None;
         self.error_retry_privacy = false;
         // Новый адрес — новый показ по смыслу: прежний успешный запуск и его
@@ -2953,7 +3101,7 @@ impl PickerApp {
         self.help_focus = 0;
         self.help_scroll_focus = false;
         ctx.memory_mut(|m| m.surrender_focus(search_id()));
-        let host = crate::rules::host_of(&url);
+        let host = crate::rules::host_of(&self.url);
         let mut preselect_browser: Option<usize> = None;
         if let Some(hit) = crate::rules::best_rule(&host, &self.config.rules)
             && let Some(bi) = self
@@ -2970,13 +3118,14 @@ impl PickerApp {
                 let (status, resolved) =
                     crate::profiles::resolve_rule(hit.rule, &disc, prefs.as_ref());
                 if status == crate::profiles::RuleResolve::Launch {
+                    let launch_url = self.launch_url().to_string();
                     let transformed = resolved
                         .container_name
                         .as_ref()
-                        .map(|name| crate::profiles::container_url(&url, name));
+                        .map(|name| crate::profiles::container_url(&launch_url, name));
                     match crate::browsers::launch_choice(
                         &browser,
-                        &url,
+                        &launch_url,
                         &resolved.args,
                         transformed.as_deref(),
                         &current_env(),
@@ -3069,6 +3218,18 @@ impl eframe::App for PickerApp {
         let mut remember_changed = false;
         let mut empty_height_dirty = false;
         let mut warning_now = false;
+        let mut link_toggle_clicked = false;
+        // Подсказка шапки: показанный настоящий адрес; у распознанной
+        // обёртки следом — исходная ссылка целиком и текущий режим запуска.
+        let header_tip = match &self.original_url {
+            Some(original) => format!(
+                "{}\n{}\n{}",
+                self.url,
+                text(lang, "Оригинал: {}").replacen("{}", original, 1),
+                self.open_mode_label(lang)
+            ),
+            None => self.url.clone(),
+        };
         egui::Frame::new()
             .fill(p.bg)
             .inner_margin(Margin::same(14))
@@ -3087,7 +3248,7 @@ impl eframe::App for PickerApp {
                     egui::pos2(ui.cursor().max.x, ui.cursor().min.y),
                 );
                 ui.interact(line, ui.id().with("picker-url"), Sense::hover())
-                    .on_hover_text(self.url.clone());
+                    .on_hover_text(header_tip.clone());
                 ui.add_space(4.0);
                 // Слот под титулом: подпись или активное поле поиска (не поверх неё).
                 if self.search_visible() {
@@ -3103,11 +3264,47 @@ impl eframe::App for PickerApp {
                 } else {
                     // Заголовок группы — мелкий полужирный вторичный, как
                     // подписи разделов настроек («Порядок в окне выбора»).
-                    ui.label(
-                        RichText::new(text(lang, "Выберите браузер"))
-                            .font(anvil_ui::semibold(12.0))
-                            .color(p.weak),
-                    );
+                    // У известной обёртки справа в том же слоте — режим
+                    // запуска текстом кнопки: клик переключает настоящий
+                    // адрес ↔ исходная обёртка (тот же Ctrl+O); высота
+                    // слота не растёт, подпись не сдвигается.
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(
+                            RichText::new(text(lang, "Выберите браузер"))
+                                .font(anvil_ui::semibold(12.0))
+                                .color(p.weak),
+                        );
+                        if self.original_url.is_some() {
+                            let mode = self.open_mode_label(lang);
+                            let action_tip = self.toggle_action_label(lang);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let resp = ui.label(
+                                    RichText::new(mode.clone())
+                                        .font(anvil_ui::semibold(12.0))
+                                        .color(p.accent_text),
+                                );
+                                let hit = ui.interact(
+                                    resp.rect,
+                                    ui.make_persistent_id("picker-link-mode"),
+                                    Sense::click(),
+                                );
+                                let hit = hit
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text(action_tip.clone());
+                                hit.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        action_tip.clone(),
+                                    )
+                                });
+                                if hit.clicked() {
+                                    link_toggle_clicked = true;
+                                }
+                            });
+                        }
+                    });
                 }
                 ui.add_space(12.0);
 
@@ -3806,6 +4003,11 @@ impl eframe::App for PickerApp {
             });
 
         self.pending_scroll = false;
+        if link_toggle_clicked {
+            // Режим запуска не меняет высоту окна (подпись живёт в слоте
+            // заголовка группы) — только адрес следующего запуска.
+            self.toggle_open_original();
+        }
         if remember_changed && self.shots.is_none() {
             // Галочка меняет высоту (предпросмотр правила): окно следует за ней.
             let search_visible = self.search_visible();
@@ -3870,7 +4072,14 @@ impl eframe::App for PickerApp {
                 if self.shots.is_none()
                     && let Ok(mut slot) = self.outcome.lock()
                 {
-                    *slot = Some(self.url.clone());
+                    // Повторный маршрут — от исходного адреса: настройки
+                    // могли изменить распознавание, а настоящий адрес
+                    // выведет тот же резолвер заново.
+                    *slot = Some(
+                        self.original_url
+                            .clone()
+                            .unwrap_or_else(|| self.url.clone()),
+                    );
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -3928,7 +4137,11 @@ pub fn run_picker_with_preselect(
     empty_reason: Option<PickerEmptyReason>,
 ) -> (ExitCode, Option<String>) {
     crate::ipc::start_server_once();
-    let remember_row = remember_visible(&url, browsers.len());
+    // Высота и MRU — по настоящему адресу, как показ внутри окна:
+    // карточка запоминания для `localhost`-цели обёртки не нужна, а
+    // недавний выбор ищется по хосту настоящего адреса.
+    let effective_for_height = crate::link_unwrap::effective_url(&url, config.unwrap_known_links);
+    let remember_row = remember_visible(&effective_for_height, browsers.len());
     let custom_norms: std::collections::HashSet<String> = config
         .custom
         .iter()
@@ -3952,7 +4165,7 @@ pub fn run_picker_with_preselect(
     let mru_state = crate::mru::MruState::load();
     let mru_entry = if preselect.is_none() {
         mru_state
-            .entry_for_host(&crate::rules::host_of(&url))
+            .entry_for_host(&crate::rules::host_of(&effective_for_height))
             .cloned()
     } else {
         None
@@ -4265,6 +4478,9 @@ mod tests {
         );
         PickerApp {
             url: "https://example.com/".to_string(),
+            original_url: None,
+            wrapped_outlook: false,
+            open_original: false,
             running: vec![false; browsers.len()],
             browsers,
             choices,
@@ -4381,6 +4597,75 @@ mod tests {
         assert!(app.save_error.is_none(), "повторная запись сняла ошибку");
         assert!(good.exists(), "повтор записал временный файл настроек");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wrapped_link_shows_real_url_and_launches_via_safelinks_until_toggled() {
+        // Корпоративная обёртка: показ/хост — настоящие, запуск по
+        // умолчанию — исходный Safe Links; переключение (Ctrl+O/подпись)
+        // ведёт напрямую только для этого показа.
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        let launched = app.apply_incoming_url(&ctx, DEMO_WRAPPED_URL.to_string());
+        assert!(!launched);
+        assert_eq!(app.url, "https://example.com/some/long/path?query=1");
+        assert_eq!(
+            crate::rules::host_of(&app.url),
+            "example.com",
+            "правила и MRU — по настоящему хосту"
+        );
+        assert_eq!(app.original_url.as_deref(), Some(DEMO_WRAPPED_URL));
+        assert!(app.wrapped_outlook);
+        assert_eq!(app.launch_url(), DEMO_WRAPPED_URL);
+        assert_eq!(app.open_mode_label(Lang::Ru), "Откроется через Safe Links");
+        app.toggle_open_original();
+        assert_eq!(
+            app.launch_url(),
+            "https://example.com/some/long/path?query=1"
+        );
+        assert_eq!(app.open_mode_label(Lang::En), "Opens directly");
+        // Ctrl+O — тот же явный переключатель, обратно к Safe Links.
+        let ctrl_o = egui::Event::Key {
+            key: Key::O,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        };
+        let _ = run_keys(&ctx, &mut app, vec![ctrl_o]);
+        assert_eq!(
+            app.launch_url(),
+            DEMO_WRAPPED_URL,
+            "Ctrl+O вернул запуск через Safe Links"
+        );
+    }
+
+    #[test]
+    fn facebook_link_opens_directly_by_default() {
+        let mut app = test_picker_app();
+        app.apply_link("https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.org%2Fpost&h=AT1");
+        assert_eq!(app.url, "https://example.org/post");
+        assert!(!app.wrapped_outlook);
+        assert_eq!(app.launch_url(), "https://example.org/post");
+        assert_eq!(app.open_mode_label(Lang::Ru), "Откроется напрямую");
+        app.toggle_open_original();
+        assert!(
+            app.launch_url()
+                .starts_with("https://l.facebook.com/l.php?"),
+            "явное переключение открывает исходную обёртку: {}",
+            app.launch_url()
+        );
+    }
+
+    #[test]
+    fn unwrap_disabled_setting_keeps_original_everywhere() {
+        let mut app = test_picker_app();
+        app.config.unwrap_known_links = false;
+        app.apply_link(DEMO_WRAPPED_URL);
+        assert_eq!(app.url, DEMO_WRAPPED_URL);
+        assert!(app.original_url.is_none());
+        assert_eq!(app.launch_url(), DEMO_WRAPPED_URL);
     }
 
     #[test]
@@ -5051,7 +5336,7 @@ mod tests {
     #[test]
     fn help_lists_only_declared_actions() {
         let items = PickerApp::help_items();
-        assert_eq!(items.len(), 9);
+        assert_eq!(items.len(), 10);
         for (keys, label) in items {
             assert!(!keys.is_empty());
             assert_ne!(text(Lang::En, label), *label, "нет перевода: {label}");

@@ -24,6 +24,7 @@ mod doctor;
 mod exe_icons;
 mod favicon;
 mod ipc;
+mod link_unwrap;
 mod mru;
 mod picker;
 mod profile_icons;
@@ -205,7 +206,18 @@ fn route_once(url: String) -> RouteStep {
     let picked = config::effective_browsers(found, &config, false);
     let lower = url.to_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        let host = rules::host_of(&url);
+        // Известные обёртки распутываются локально до правил: совпадение и
+        // запуск — по настоящему адресу, но корпоративная ссылка по
+        // умолчанию открывается через исходный Safe Links (политика модуля
+        // `link_unwrap`); picker получит исходный адрес и разрешит его сам
+        // тем же путём и с явным переключением показа.
+        let link = crate::link_unwrap::ResolvedLink::resolve(
+            &url,
+            config.unwrap_known_links,
+            config.open_safelinks_directly,
+        );
+        let launch_url = link.launch_url(false).to_string();
+        let host = rules::host_of(&link.effective);
         if let Some(hit) = rules::best_rule(&host, &config.rules) {
             match route_for_action(hit.rule.action) {
                 UrlRoute::Suppress => return RouteStep::Done(ExitCode::SUCCESS),
@@ -265,10 +277,10 @@ fn route_once(url: String) -> RouteStep {
                         let transformed = resolved
                             .container_name
                             .as_ref()
-                            .map(|name| profiles::container_url(&url, name));
+                            .map(|name| profiles::container_url(&launch_url, name));
                         match browsers::launch_choice(
                             browser,
-                            &url,
+                            &launch_url,
                             &resolved.args,
                             transformed.as_deref(),
                             &browsers::current_env(),

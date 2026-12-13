@@ -194,6 +194,19 @@ const STRINGS: &[(&str, &str)] = &[
     ("У курсора", "At cursor"),
     ("По центру экрана", "Centered on screen"),
     ("Последнее положение", "Last position"),
+    ("Ссылки", "Links"),
+    (
+        "Распаковывать известные редиректы",
+        "Unwrap known redirects",
+    ),
+    (
+        "Открывать Outlook Safe Links напрямую",
+        "Open Outlook Safe Links directly",
+    ),
+    (
+        "Outlook Safe Links и Facebook распознаются локально: в окне выбора и правилах — настоящий адрес. Корпоративную ссылку по умолчанию открываем через Safe Links; напрямую — только этой опцией или переключением в окне выбора. Facebook открывается сразу на настоящий адрес.",
+        "Outlook Safe Links and Facebook are recognised locally: the picker and rules use the real address. Corporate links open via Safe Links by default; directly only with this option or the picker toggle. Facebook opens the real address right away.",
+    ),
 ];
 
 fn text(lang: Lang, key: &str) -> &str {
@@ -3406,7 +3419,11 @@ impl SettingsApp {
             Err(TestUrlError::Invalid) => return text(lang, "Неверный адрес").to_string(),
             Ok(url) => url,
         };
-        let host = host_of(&url);
+        // Известная обёртка проверяется по настоящему адресу — как маршрут
+        // после кнопки «Открыть» (он получит исходный адрес и разрешит его
+        // с теми же настройками ещё раз).
+        let effective = crate::link_unwrap::effective_url(&url, self.config.unwrap_known_links);
+        let host = host_of(&effective);
         let hit = best_rule(&host, &self.config.rules);
         match hit {
             None => text(lang, "Откроется: окно выбора").to_string(),
@@ -3573,6 +3590,42 @@ impl SettingsApp {
             });
         });
         ui.add_space(14.0);
+        // Известные обёртки: распознавание локально в модуле `link_unwrap`;
+        // корпоративную ссылку по умолчанию ведём через Safe Links.
+        group_label(ui, p, text(lang, "Ссылки"));
+        ui.add_space(6.0);
+        let mut unwrap_known_links = self.config.unwrap_known_links;
+        let mut open_safelinks_directly = self.config.open_safelinks_directly;
+        rest_group_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            widgets::switch(
+                ui,
+                &mut unwrap_known_links,
+                text(lang, "Распаковывать известные редиректы"),
+            );
+            group_divider(ui, p);
+            ui.add_enabled_ui(unwrap_known_links, |ui| {
+                widgets::switch(
+                    ui,
+                    &mut open_safelinks_directly,
+                    text(lang, "Открывать Outlook Safe Links напрямую"),
+                );
+            });
+            ui.add_space(4.0);
+            widgets::note(
+                ui,
+                text(
+                    lang,
+                    "Outlook Safe Links и Facebook распознаются локально: в окне выбора и правилах — настоящий адрес. Корпоративную ссылку по умолчанию открываем через Safe Links; напрямую — только этой опцией или переключением в окне выбора. Facebook открывается сразу на настоящий адрес.",
+                ),
+            );
+        });
+        let links_changed = (unwrap_known_links, open_safelinks_directly)
+            != (
+                self.config.unwrap_known_links,
+                self.config.open_safelinks_directly,
+            );
+        ui.add_space(14.0);
         group_label(ui, p, anvil_ui::lang::tr(&ctx, "Обновления"));
         ui.add_space(6.0);
         let updates_before = (common.check_updates, common.prerelease);
@@ -3601,9 +3654,11 @@ impl SettingsApp {
             );
         });
         let updates_changed = (common.check_updates, common.prerelease) != updates_before;
-        if dirty || appearance_changed || updates_changed {
+        if dirty || appearance_changed || updates_changed || links_changed {
             let theme_before = self.config.theme;
             crate::updates::apply_common_settings(&mut self.config, &common);
+            self.config.unwrap_known_links = unwrap_known_links;
+            self.config.open_safelinks_directly = open_safelinks_directly;
             if appearance_changed {
                 self.config.theme = theme_cfg;
                 crate::accent::apply_theme(&ctx, theme_cfg);
