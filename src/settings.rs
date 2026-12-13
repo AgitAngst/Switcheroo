@@ -278,6 +278,45 @@ const STRINGS: &[(&str, &str)] = &[
         "Откроется: окно выбора — ни один браузер не запущен",
         "Will open: the picker window — no browser is running",
     ),
+    ("Горячая клавиша", "Hotkey"),
+    ("Ссылка из буфера обмена", "Link from the clipboard"),
+    (
+        "Создаёт собственный ярлык в меню «Пуск» (программы → Switcheroo) с горячей клавишей: нажатие запускает Switcheroo с --clipboard, и только тогда читается буфер. Фонового процесса нет, чужие ярлыки не меняются.",
+        "Creates its own shortcut in the Start menu (Programs → Switcheroo) with a hotkey: pressing it launches Switcheroo with --clipboard, and the clipboard is read only then. There is no background process and other shortcuts are not touched.",
+    ),
+    ("Сочетание", "Combination"),
+    ("Записать", "Record"),
+    (
+        "Нажмите сочетание клавиш… Esc — отмена",
+        "Press a key combination… Esc cancels",
+    ),
+    (
+        "Нужно сочетание с Ctrl, Alt или Shift и буквой, цифрой или F1–F12",
+        "A combination with Ctrl, Alt or Shift and a letter, digit or F1–F12 is required",
+    ),
+    ("Создать ярлык", "Create shortcut"),
+    ("Обновить ярлык", "Update shortcut"),
+    ("Удалить ярлык", "Remove shortcut"),
+    ("Ярлык не создан", "Shortcut not created"),
+    ("Ярлык создан: {}", "Shortcut created: {}"),
+    (
+        "Ярлык создан, горячая клавиша не задана",
+        "Shortcut created, no hotkey set",
+    ),
+    (
+        "Файл по этому пути уже есть, но это не наш ярлык — он не будет изменён.",
+        "A file already exists at this path, but it is not our shortcut — it will not be changed.",
+    ),
+    (
+        "Состояние ярлыка неизвестно: {}",
+        "Shortcut state is unknown: {}",
+    ),
+    ("Ярлык создан", "Shortcut created"),
+    ("Ярлык удалён", "Shortcut removed"),
+    (
+        "Если сочетание уже занято другой программой, Windows может не показать ошибку: ярлык создастся, но клавиша не сработает — выберите другое сочетание.",
+        "If another program already uses the combination, Windows may show no error: the shortcut is created but the key will not work — choose a different combination.",
+    ),
 ];
 
 fn text(lang: Lang, key: &str) -> &str {
@@ -298,6 +337,90 @@ fn fill1(template: &str, arg: &str) -> String {
 /// Подставить два аргумента в шаблон перевода (`{}`, по порядку).
 fn fill2(template: &str, first: &str, second: &str) -> String {
     template.replacen("{}", first, 1).replacen("{}", second, 1)
+}
+
+/// Выбранное в настройках сочетание ярлыка буфера; нет поля или оно не
+/// разбирается — предлагаемое сочетание (ярлык при этом сам не создаётся).
+fn stored_clipboard_hotkey(config: &Settings) -> crate::hotkey_shortcut::Hotkey {
+    config
+        .clipboard_hotkey
+        .as_deref()
+        .and_then(crate::hotkey_shortcut::Hotkey::parse)
+        .unwrap_or_else(crate::hotkey_shortcut::Hotkey::suggested)
+}
+
+/// Сочетание по нажатой клавише записи: модификаторы события + клавиша
+/// букв/цифр/F1–F12. Прочие клавиши и отсутствие модификатора — отказ
+/// (`None` вызывающий показывает причину и продолжает запись).
+fn hotkey_from_key(
+    key: Key,
+    control: bool,
+    alt: bool,
+    shift: bool,
+) -> Option<crate::hotkey_shortcut::Hotkey> {
+    use crate::hotkey_shortcut::{MOD_ALT, MOD_CONTROL, MOD_SHIFT};
+    let mut modifiers = 0u8;
+    if control {
+        modifiers |= MOD_CONTROL;
+    }
+    if alt {
+        modifiers |= MOD_ALT;
+    }
+    if shift {
+        modifiers |= MOD_SHIFT;
+    }
+    let vk = match key {
+        Key::A => b'A',
+        Key::B => b'B',
+        Key::C => b'C',
+        Key::D => b'D',
+        Key::E => b'E',
+        Key::F => b'F',
+        Key::G => b'G',
+        Key::H => b'H',
+        Key::I => b'I',
+        Key::J => b'J',
+        Key::K => b'K',
+        Key::L => b'L',
+        Key::M => b'M',
+        Key::N => b'N',
+        Key::O => b'O',
+        Key::P => b'P',
+        Key::Q => b'Q',
+        Key::R => b'R',
+        Key::S => b'S',
+        Key::T => b'T',
+        Key::U => b'U',
+        Key::V => b'V',
+        Key::W => b'W',
+        Key::X => b'X',
+        Key::Y => b'Y',
+        Key::Z => b'Z',
+        Key::Num0 => b'0',
+        Key::Num1 => b'1',
+        Key::Num2 => b'2',
+        Key::Num3 => b'3',
+        Key::Num4 => b'4',
+        Key::Num5 => b'5',
+        Key::Num6 => b'6',
+        Key::Num7 => b'7',
+        Key::Num8 => b'8',
+        Key::Num9 => b'9',
+        Key::F1 => 0x70,
+        Key::F2 => 0x71,
+        Key::F3 => 0x72,
+        Key::F4 => 0x73,
+        Key::F5 => 0x74,
+        Key::F6 => 0x75,
+        Key::F7 => 0x76,
+        Key::F8 => 0x77,
+        Key::F9 => 0x78,
+        Key::F10 => 0x79,
+        Key::F11 => 0x7A,
+        Key::F12 => 0x7B,
+        _ => return None,
+    };
+    crate::hotkey_shortcut::Hotkey::new(modifiers, vk)
 }
 
 /// Обрезать строку по измеренной ширине колонки многоточием: средняя колонка
@@ -498,6 +621,16 @@ pub struct SettingsApp {
     /// Видно ли окно сейчас (фокус viewport): на возврате фокуса после
     /// Параметров/регистрации диагностика перечитывается.
     system_focused: bool,
+    /// Выбранное сочетание ярлыка буфера (из настроек или предлагаемое)
+    /// и идёт ли сейчас запись сочетания с клавиатуры.
+    clipboard_hotkey: Option<crate::hotkey_shortcut::Hotkey>,
+    clipboard_capture: bool,
+    /// Состояние собственного ярлыка в меню «Пуск» на момент открытия и
+    /// после последнего действия здесь (снимки держат демо-значение и
+    /// меню «Пуск» не читают).
+    clipboard_status: crate::hotkey_shortcut::ShortcutStatus,
+    /// Итог последнего действия с ярлыком строкой в той же карточке.
+    clipboard_result: Option<Result<String, String>>,
 }
 
 impl SettingsApp {
@@ -530,6 +663,7 @@ impl SettingsApp {
         } else {
             None
         };
+        let clipboard_hotkey_chosen = stored_clipboard_hotkey(&config);
         SettingsApp {
             config,
             lang,
@@ -573,6 +707,10 @@ impl SettingsApp {
             awaiting_zoom_height: None,
             system_diag: crate::doctor::collect_system_diagnostics(),
             system_focused: false,
+            clipboard_hotkey: Some(clipboard_hotkey_chosen),
+            clipboard_capture: false,
+            clipboard_status: crate::hotkey_shortcut::status_current(),
+            clipboard_result: None,
         }
     }
 
@@ -647,6 +785,12 @@ impl SettingsApp {
                 https: crate::doctor::DefaultChoiceStatus::Other("ExampleHTML".to_string()),
             },
             system_focused: false,
+            clipboard_hotkey: Some(crate::hotkey_shortcut::Hotkey::suggested()),
+            clipboard_capture: false,
+            clipboard_status: crate::hotkey_shortcut::ShortcutStatus::Ours {
+                hotkey: Some(crate::hotkey_shortcut::Hotkey::suggested()),
+            },
+            clipboard_result: None,
         }
     }
 
@@ -712,6 +856,106 @@ impl SettingsApp {
         }
     }
 
+    /// Перечитать состояние собственного ярлыка (фокус вернулся в окно —
+    /// файл могли создать/удалить снаружи). Снимки меню «Пуск» не читают.
+    fn refresh_clipboard_status(&mut self) {
+        if self.shots.is_none() {
+            self.clipboard_status = crate::hotkey_shortcut::status_current();
+        }
+    }
+
+    /// Запись сочетания: нажатая клавиша события ввода становится
+    /// выбранным сочетанием и сохраняется; Esc отменяет, неподходящая
+    /// клавиша показывает причину и запись продолжается.
+    fn poll_clipboard_capture(&mut self, ui: &egui::Ui) {
+        if !self.clipboard_capture {
+            return;
+        }
+        let events: Vec<egui::Event> = ui.input(|i| i.events.clone());
+        for event in events {
+            if let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            {
+                if key == Key::Escape {
+                    self.clipboard_capture = false;
+                    return;
+                }
+                match hotkey_from_key(key, modifiers.ctrl, modifiers.alt, modifiers.shift) {
+                    Some(hotkey) => {
+                        self.clipboard_hotkey = Some(hotkey);
+                        self.clipboard_capture = false;
+                        self.clipboard_result = None;
+                        self.config.clipboard_hotkey = Some(hotkey.display());
+                        self.save();
+                        return;
+                    }
+                    None => {
+                        self.clipboard_result = Some(Err(text(
+                            self.lang,
+                            "Нужно сочетание с Ctrl, Alt или Shift и буквой, цифрой или F1–F12",
+                        )
+                        .to_string()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Создать/обновить собственный ярлык выбранным сочетанием
+    /// (только явной кнопкой; в снимках действий нет).
+    fn create_clipboard_shortcut(&mut self) {
+        self.clipboard_result = None;
+        if !self.persist {
+            return;
+        }
+        let Some(hotkey) = self.clipboard_hotkey else {
+            self.clipboard_result = Some(Err(text(
+                self.lang,
+                "Нужно сочетание с Ctrl, Alt или Shift и буквой, цифрой или F1–F12",
+            )
+            .to_string()));
+            return;
+        };
+        match crate::hotkey_shortcut::create_or_update_current(hotkey) {
+            Ok(status) => {
+                self.clipboard_status = status;
+                self.config.clipboard_hotkey = Some(hotkey.display());
+                self.save();
+                self.clipboard_result = Some(Ok(fill1(
+                    text(self.lang, "Ярлык создан: {}"),
+                    &hotkey.display(),
+                )));
+            }
+            Err(err) => {
+                self.refresh_clipboard_status();
+                self.clipboard_result = Some(Err(format!("{}: {err}", text(self.lang, "Ошибка"))));
+            }
+        }
+    }
+
+    /// Удалить собственный ярлык (чужие и непрочитанные файлы метод
+    /// сам не трогает — отказ с причиной в строке результата).
+    fn remove_clipboard_shortcut(&mut self) {
+        self.clipboard_result = None;
+        if !self.persist {
+            return;
+        }
+        match crate::hotkey_shortcut::remove_current() {
+            Ok(()) => {
+                self.clipboard_status = crate::hotkey_shortcut::ShortcutStatus::Missing;
+                self.clipboard_result = Some(Ok(text(self.lang, "Ярлык удалён").to_string()));
+            }
+            Err(err) => {
+                self.refresh_clipboard_status();
+                self.clipboard_result = Some(Err(format!("{}: {err}", text(self.lang, "Ошибка"))));
+            }
+        }
+    }
+
     fn found_now(&self) -> Vec<Browser> {
         if self.shots.is_some() {
             crate::picker::demo_browsers()
@@ -766,6 +1010,16 @@ impl SettingsApp {
         self.rule_editor = None;
         self.delete_confirm = None;
         self.expanded_browsers.clear();
+        self.clipboard_hotkey = Some(stored_clipboard_hotkey(&self.config));
+        self.clipboard_capture = false;
+        self.clipboard_result = None;
+        if self.shots.is_some() {
+            self.clipboard_status = crate::hotkey_shortcut::ShortcutStatus::Ours {
+                hotkey: Some(crate::hotkey_shortcut::Hotkey::suggested()),
+            };
+        } else {
+            self.clipboard_status = crate::hotkey_shortcut::status_current();
+        }
         self.rebuild_rows();
         self.discovered = if self.shots.is_some() {
             crate::picker::demo_discovered()
@@ -4346,7 +4600,7 @@ impl SettingsApp {
                 } else {
                     None
                 };
-            }
+                }
             ui.add_space(4.0);
             widgets::note(
                 ui,
@@ -4359,6 +4613,195 @@ impl SettingsApp {
         let no_match_changed = no_match_touched
             && (no_match != self.config.no_match
                 || fallback_candidate != self.config.no_match_fallback);
+        ui.add_space(14.0);
+        // Горячая клавиша буфера: собственный ярлык в меню «Пуск» создаётся
+        // только кнопкой здесь и только по своему пути (см. hotkey_shortcut);
+        // запись сочетания слушает события ввода, пока идёт.
+        self.poll_clipboard_capture(ui);
+        group_label(ui, p, text(lang, "Горячая клавиша"));
+        ui.add_space(6.0);
+        let mut record_clicked = false;
+        let mut create_clicked = false;
+        let mut remove_clicked = false;
+        let shortcut_exists = matches!(
+            self.clipboard_status,
+            crate::hotkey_shortcut::ShortcutStatus::Ours { .. }
+        );
+        let can_change_shortcut = self.persist
+            && !matches!(
+                self.clipboard_status,
+                crate::hotkey_shortcut::ShortcutStatus::Foreign
+                    | crate::hotkey_shortcut::ShortcutStatus::Unreadable(_)
+            );
+        rest_group_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(text(lang, "Ссылка из буфера обмена"))
+                        .font(anvil_ui::semibold(14.0))
+                        .color(p.text),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let chosen = self
+                        .clipboard_hotkey
+                        .map(|h| h.display())
+                        .unwrap_or_else(|| "—".to_string());
+                    widgets::mono(ui, &chosen, None);
+                });
+            });
+            ui.add_space(4.0);
+            widgets::note(
+                ui,
+                text(
+                    lang,
+                    "Создаёт собственный ярлык в меню «Пуск» (программы → Switcheroo) с горячей клавишей: нажатие запускает Switcheroo с --clipboard, и только тогда читается буфер. Фонового процесса нет, чужие ярлыки не меняются.",
+                ),
+            );
+            if self.clipboard_capture {
+                ui.add_space(4.0);
+                widgets::note(
+                    ui,
+                    text(lang, "Нажмите сочетание клавиш… Esc — отмена"),
+                );
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if widgets::button(ui, widgets::Kind::Secondary, None, text(lang, "Записать"))
+                    .clicked()
+                {
+                    record_clicked = true;
+                }
+                ui.add_enabled_ui(can_change_shortcut && !self.clipboard_capture, |ui| {
+                    let label = if shortcut_exists {
+                        text(lang, "Обновить ярлык")
+                    } else {
+                        text(lang, "Создать ярлык")
+                    };
+                    if widgets::button(ui, widgets::Kind::Primary, None, label).clicked() {
+                        create_clicked = true;
+                    }
+                });
+                ui.add_enabled_ui(can_change_shortcut && shortcut_exists, |ui| {
+                    if widgets::button(
+                        ui,
+                        widgets::Kind::Secondary,
+                        None,
+                        text(lang, "Удалить ярлык"),
+                    )
+                    .clicked()
+                    {
+                        remove_clicked = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            // Состояние своего файла рядом с местом действия: чужой и
+            // непрочитанный файл виден сразу, кнопки при этом недоступны.
+            match &self.clipboard_status {
+                crate::hotkey_shortcut::ShortcutStatus::Missing => {
+                    ui.label(
+                        RichText::new(text(lang, "Ярлык не создан"))
+                            .size(13.0)
+                            .color(p.weak),
+                    );
+                }
+                crate::hotkey_shortcut::ShortcutStatus::Ours { hotkey: Some(hk) } => {
+                    ui.horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        anvil_ui::icons::paint(ui.painter(), rect, Icon::Check, p.success);
+                        ui.add_space(5.0);
+                        ui.label(
+                            RichText::new(fill1(text(lang, "Ярлык создан: {}"), &hk.display()))
+                                .size(13.0)
+                                .color(p.success),
+                        );
+                    });
+                }
+                crate::hotkey_shortcut::ShortcutStatus::Ours { hotkey: None } => {
+                    ui.horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        anvil_ui::icons::paint(ui.painter(), rect, Icon::Warning, p.warning);
+                        ui.add_space(5.0);
+                        ui.label(
+                            RichText::new(text(lang, "Ярлык создан, горячая клавиша не задана"))
+                                .size(13.0)
+                                .color(p.warning),
+                        );
+                    });
+                }
+                crate::hotkey_shortcut::ShortcutStatus::Foreign => {
+                    ui.horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        anvil_ui::icons::paint(ui.painter(), rect, Icon::Warning, p.warning);
+                        ui.add_space(5.0);
+                        ui.label(
+                            RichText::new(text(
+                                lang,
+                                "Файл по этому пути уже есть, но это не наш ярлык — он не будет изменён.",
+                            ))
+                            .size(13.0)
+                            .color(p.warning),
+                        )
+                        .on_hover_text(text(
+                            lang,
+                            "Файл по этому пути уже есть, но это не наш ярлык — он не будет изменён.",
+                        ));
+                    });
+                }
+                crate::hotkey_shortcut::ShortcutStatus::Unreadable(detail) => {
+                    ui.horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        anvil_ui::icons::paint(ui.painter(), rect, Icon::Warning, p.danger);
+                        ui.add_space(5.0);
+                        let line =
+                            fill1(text(lang, "Состояние ярлыка неизвестно: {}"), detail);
+                        ui.label(RichText::new(line.clone()).size(13.0).color(p.danger))
+                            .on_hover_text(line);
+                    });
+                }
+            }
+            // Итог последнего действия — тут же, ошибка целиком в подсказке.
+            match &self.clipboard_result {
+                Some(Ok(message)) => {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(message).size(13.0).color(p.success));
+                }
+                Some(Err(message)) => {
+                    ui.add_space(4.0);
+                    let fitted = fit_to_width(
+                        ui,
+                        message,
+                        FontId::proportional(13.0),
+                        ui.available_width(),
+                    );
+                    ui.label(RichText::new(fitted).size(13.0).color(p.danger))
+                        .on_hover_text(message.clone());
+                }
+                None => {}
+            }
+            ui.add_space(4.0);
+            widgets::note(
+                ui,
+                text(
+                    lang,
+                    "Если сочетание уже занято другой программой, Windows может не показать ошибку: ярлык создастся, но клавиша не сработает — выберите другое сочетание.",
+                ),
+            );
+        });
+        if record_clicked {
+            self.clipboard_capture = !self.clipboard_capture;
+            self.clipboard_result = None;
+        }
+        if create_clicked {
+            self.create_clipboard_shortcut();
+        }
+        if remove_clicked {
+            self.remove_clipboard_shortcut();
+        }
         ui.add_space(14.0);
         group_label(ui, p, anvil_ui::lang::tr(&ctx, "Обновления"));
         ui.add_space(6.0);
@@ -4743,6 +5186,7 @@ impl eframe::App for SettingsApp {
             if focused && !self.system_focused {
                 self.refresh_system_diag();
                 self.refresh_test_running();
+                self.refresh_clipboard_status();
             }
             self.system_focused = focused;
             // Правка полей проверки — повод освежить снимок запущенных:
@@ -4957,6 +5401,63 @@ pub fn run_screenshots(shots: Shots) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_hotkey_maps_keys_and_requires_a_modifier() {
+        use crate::hotkey_shortcut::{Hotkey, MOD_ALT, MOD_CONTROL, MOD_SHIFT};
+        assert_eq!(
+            hotkey_from_key(Key::B, true, true, false),
+            Some(Hotkey {
+                modifiers: MOD_CONTROL | MOD_ALT,
+                vk: b'B',
+            })
+        );
+        assert_eq!(
+            hotkey_from_key(Key::Num7, false, false, true),
+            Some(Hotkey {
+                modifiers: MOD_SHIFT,
+                vk: b'7',
+            })
+        );
+        assert_eq!(
+            hotkey_from_key(Key::F12, true, false, false),
+            Some(Hotkey {
+                modifiers: MOD_CONTROL,
+                vk: 0x7B,
+            })
+        );
+        // Без модификатора и служебные клавиши записью не становятся.
+        assert_eq!(hotkey_from_key(Key::B, false, false, false), None);
+        assert_eq!(hotkey_from_key(Key::Space, true, true, false), None);
+        assert_eq!(hotkey_from_key(Key::Escape, true, true, true), None);
+        assert_eq!(hotkey_from_key(Key::ArrowDown, true, false, false), None);
+    }
+
+    #[test]
+    fn stored_hotkey_falls_back_to_suggested() {
+        // Нет выбора или он не разбирается — предлагается Ctrl+Alt+B,
+        // но сам ярлык от этого не появляется.
+        assert_eq!(
+            stored_clipboard_hotkey(&Settings::default()),
+            crate::hotkey_shortcut::Hotkey::suggested()
+        );
+        let broken = Settings {
+            clipboard_hotkey: Some("Hyper+B".to_string()),
+            ..Settings::default()
+        };
+        assert_eq!(
+            stored_clipboard_hotkey(&broken),
+            crate::hotkey_shortcut::Hotkey::suggested()
+        );
+        let chosen = Settings {
+            clipboard_hotkey: Some("Shift+F5".to_string()),
+            ..Settings::default()
+        };
+        assert_eq!(
+            stored_clipboard_hotkey(&chosen),
+            crate::hotkey_shortcut::Hotkey::parse("Shift+F5").unwrap()
+        );
+    }
 
     #[test]
     fn every_string_has_english_translation() {

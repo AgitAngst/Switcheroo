@@ -2,7 +2,10 @@
 //!
 //! По ссылке первым позиционным аргументом показывает окно выбора браузера
 //! (или сразу открывает браузер по правилу из настроек). Без ссылки и по
-//! флагу `--settings` открывает окно настроек. `--version`/`-V` печатают
+//! флагу `--settings` открывает окно настроек. Флаг `--clipboard` берёт
+//! одну валидную http/https ссылку из буфера обмена и показывает окно
+//! выбора без автозапуска по правилам (см. `clipboard`).
+//! `--version`/`-V` печатают
 //! версию. Регистрация обработчиком http/https — `--register` /
 //! `--unregister` (только HKCU), список найденных браузеров без окна —
 //! `--list-browsers`, диагностика без окна — `--doctor`, снимки окон для
@@ -18,11 +21,13 @@
 
 mod accent;
 mod browsers;
+mod clipboard;
 mod config;
 mod cursor_placement;
 mod doctor;
 mod exe_icons;
 mod favicon;
+mod hotkey_shortcut;
 mod ipc;
 mod link_unwrap;
 mod mru;
@@ -372,6 +377,31 @@ fn run_url(message: ipc::Incoming) -> ExitCode {
     })
 }
 
+/// Режим `--clipboard`: прочитать буфер один раз, взять ровно одну
+/// валидную http/https ссылку и пройти общим маршрутом с
+/// `force_picker` (без источника): правила ничего не запускают и не
+/// запрещают сами — совпавшее общее правило лишь предвыбирает цель в
+/// окне выбора. Уже открытому экземпляру адрес уходит по IPC тем же
+/// путём, что ссылка аргументом (`run_url`), и окно там адрес заменяет.
+/// Негодный буфер — код 1 и строка в журнал, окно не открывается;
+/// позиционный адрес рядом с флагом игнорируется (флаг главнее).
+fn run_clipboard() -> ExitCode {
+    let text = match clipboard::read_clipboard_text() {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("switcheroo: clipboard: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    match clipboard::parse_clipboard_url(&text) {
+        Ok(url) => run_url(clipboard::message_for(url)),
+        Err(err) => {
+            eprintln!("switcheroo: clipboard: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 /// Один проход маршрута ссылки. Решение — единое ядро `no_match::decide`
 /// (то же для IPC в открытое окно и проверки ссылки): совпавшее правило
 /// старше всего («Не открывать» гасит запуск, «Открыть сразу» запускает
@@ -570,6 +600,13 @@ fn main() -> ExitCode {
         return picker::run_screenshots(shots);
     }
 
+    // Буферный режим — до настроек и позиционного адреса: ярлык горячей
+    // клавиши зовёт именно `--clipboard`, а снимок Shift при входе здесь
+    // не нужен (окно выбора принудительно в самом сообщении).
+    if has_flag(&args, "--clipboard") {
+        return run_clipboard();
+    }
+
     if has_flag(&args, "--settings") {
         // Источник определяется при входе, до фокуса окна настроек: переднее
         // окно сейчас принадлежит вызывающему приложению, не нам.
@@ -728,6 +765,87 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_message_goes_through_common_decision_without_app_leak() {
+        // Пересечение #8×#9×#10 у входа: ссылка из буфера — то же сообщение
+        // с force_picker, решает общее ядро. Совпавшее правило ничего не
+        // запускает и не гасит показ; app-намерение — только от matched
+        // app-правила; без правила запасной предвыбор app не наследует.
+        let url = crate::clipboard::parse_clipboard_url("  https://example.com/a  ").unwrap();
+        let message = crate::clipboard::message_for(url);
+        assert!(message.force_picker);
+        assert_eq!(message.source_exe, None);
+        let candidates = [
+            crate::no_match::Candidate {
+                norm: "rule".to_string(),
+                exists: true,
+                picker_visible: true,
+                running: false,
+            },
+            crate::no_match::Candidate {
+                norm: "fb".to_string(),
+                exists: true,
+                picker_visible: true,
+                running: false,
+            },
+        ];
+        let fb = crate::config::FallbackTarget {
+            browser: "fb".to_string(),
+            profile: None,
+        };
+        let decide = |hit: Option<&crate::rules::Rule>| {
+            crate::no_match::decide(
+                hit,
+                message.force_picker,
+                crate::config::NoMatchAction::FallbackBrowser,
+                Some(&fb),
+                &candidates,
+                |_, _| true,
+            )
+        };
+        let mut nothing_app = crate::rules::Rule {
+            pattern: "example.com".to_string(),
+            target: "rule".to_string(),
+            enabled: true,
+            profile: None,
+            action: rules::RuleAction::DoNothing,
+            source_exe: None,
+            app_window: true,
+        };
+        assert_eq!(
+            decide(Some(&nothing_app)),
+            crate::no_match::RouteDecision::Picker {
+                preselect: Some(crate::no_match::PreselectTarget {
+                    target: "rule".to_string(),
+                    profile: None,
+                }),
+                reason: crate::no_match::PickerReason::Plain,
+                app_window: false,
+            },
+            "«Не открывать» из буфера: показ с предвыбором, без app и без запуска"
+        );
+        nothing_app.action = rules::RuleAction::Open;
+        assert!(matches!(
+            decide(Some(&nothing_app)),
+            crate::no_match::RouteDecision::Picker {
+                app_window: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            decide(None),
+            crate::no_match::RouteDecision::Picker {
+                preselect: Some(crate::no_match::PreselectTarget {
+                    target: "fb".to_string(),
+                    profile: None,
+                }),
+                reason: crate::no_match::PickerReason::Plain,
+                app_window: false,
+            },
+            "без правила буфер предвыбирает запасной браузер без app"
+        );
+    }
+
+    #[test]
     fn picker_outcome_maps_to_done_or_open_settings() {
         // Esc/отмена в picker — обычный выход, настроек за ним нет.
         assert_eq!(
@@ -856,6 +974,10 @@ mod tests {
         );
         assert_eq!(
             pick_url(&["switcheroo".to_string(), "--doctor".to_string()]),
+            None
+        );
+        assert_eq!(
+            pick_url(&["switcheroo".to_string(), "--clipboard".to_string()]),
             None
         );
     }
