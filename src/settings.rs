@@ -10,8 +10,8 @@ use crate::rules::{
 };
 use anvil_ui::{Icon, Lang, Palette, ThemeChoice, Tone, dialogs_ext, widgets};
 use eframe::egui::{
-    self, Align, Align2, CornerRadius, CursorIcon, FontId, Key, Layout, Margin, RichText, Sense,
-    Stroke, TextEdit, Vec2,
+    self, Align, CornerRadius, CursorIcon, FontId, Key, Layout, Margin, RichText, Sense, Stroke,
+    TextEdit, Vec2,
 };
 use std::path::PathBuf;
 use std::process::ExitCode;

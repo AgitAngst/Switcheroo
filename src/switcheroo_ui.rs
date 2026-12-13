@@ -14,8 +14,7 @@
 use anvil_ui::theme::radius;
 use anvil_ui::{Icon, Lang, Palette, Tone, hints_ext::KeyHint, widgets};
 use eframe::egui::{
-    self, Align, Align2, CornerRadius, CursorIcon, FontId, Layout, Margin, Rect, RichText, Sense,
-    Stroke, StrokeKind, Vec2,
+    self, Align2, CornerRadius, CursorIcon, FontId, Margin, Rect, RichText, Sense, Stroke, Vec2,
 };
 
 use crate::picker::text;
@@ -426,7 +425,7 @@ pub(crate) fn row_rail(
 /// без второй строки имя центрируется по высоте. Возвращает rect имени.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn two_line_text(
-    ui: &egui::Ui,
+    ui: &mut egui::Ui,
     p: &Palette,
     area: Rect,
     name: &str,
@@ -651,108 +650,102 @@ pub(crate) fn remember_card(
             "Запоминать для этого сайта"
         },
     );
-    anvil_ui::fields_ext::switch_card(
-        ui,
-        ui.make_persistent_id("picker-remember-card"),
-        remember,
-        title,
-        |ui| {
-            anvil_ui::fields_ext::bookmark_tile(ui, 44.0);
-            ui.add_space(10.0);
-            ui.vertical(|ui| {
-                // Текстовый столбец ограничен: подпись переносится, а не
-                // уезжает под тумблер (иначе длинная RU-подпись режется краем).
-                let text_budget = (ui.available_width() - 58.0).max(80.0);
-                ui.set_width(text_budget);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(
-                    RichText::new(title)
-                        .font(anvil_ui::semibold(15.0))
-                        .color(p.text),
-                );
+    let card_id = ui.make_persistent_id("picker-remember-card");
+    anvil_ui::fields_ext::switch_card(ui, card_id, remember, title, |ui| {
+        anvil_ui::fields_ext::bookmark_tile(ui, 44.0);
+        ui.add_space(10.0);
+        ui.vertical(|ui| {
+            // Текстовый столбец ограничен: подпись переносится, а не
+            // уезжает под тумблер (иначе длинная RU-подпись режется краем).
+            let text_budget = (ui.available_width() - 58.0).max(80.0);
+            ui.set_width(text_budget);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(
+                RichText::new(title)
+                    .font(anvil_ui::semibold(15.0))
+                    .color(p.text),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(text(
+                    lang,
+                    if folder_mode {
+                        "Ваш выбор будет запомнен для файлов из этой папки и подпапок"
+                    } else {
+                        "Ваш выбор будет запомнен для следующих визитов"
+                    },
+                ))
+                .font(FontId::proportional(12.0))
+                .color(p.weak),
+            );
+            if let Some((host, browser_name)) = preview {
+                ui.add_space(4.0);
+                let tmpl = text(lang, "Создастся правило: {} → {}");
+                let mut parts = tmpl.split("{}");
+                let prefix = parts.next().unwrap_or("").to_string();
+                let mid = parts.next().unwrap_or(" → ").to_string();
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 16.0), Sense::hover());
+                // Субъект превью подгоняется под ширину карточки: длинный
+                // хост/папка режется серединой, а не уезжает за кромку
+                // (сегменты рисуются без переноса и без обрезки по rect).
+                let painter = ui.painter().clone();
+                let measure = |s: &str, font: &FontId, color: egui::Color32| {
+                    painter
+                        .layout_no_wrap(s.to_string(), font.clone(), color)
+                        .size()
+                        .x
+                };
+                let suffix_w = measure(&prefix, &FontId::proportional(12.5), p.weak)
+                    + measure(&mid, &FontId::proportional(12.5), p.weak)
+                    + measure(browser_name, &anvil_ui::semibold(12.5), p.accent_text);
+                let budget = (rect.width() - suffix_w - 4.0).max(24.0);
+                let subject = elide_middle_to_budget(host, budget, |s| {
+                    measure(s, &FontId::monospace(12.5), p.accent_text)
+                });
+                let mut x = rect.min.x;
+                let segs = [
+                    (prefix.as_str(), FontId::proportional(12.5), p.weak),
+                    (subject.as_str(), FontId::monospace(12.5), p.accent_text),
+                    (mid.as_str(), FontId::proportional(12.5), p.weak),
+                    (browser_name, anvil_ui::semibold(12.5), p.accent_text),
+                ];
+                for (txt, font, color) in segs {
+                    let galley = ui.painter().layout_no_wrap(txt.to_string(), font, color);
+                    ui.painter().galley(
+                        egui::pos2(x, rect.min.y + (16.0 - galley.size().y) / 2.0),
+                        galley.clone(),
+                        color,
+                    );
+                    x += galley.size().x;
+                }
+            }
+            if let Some(warning) = warning {
                 ui.add_space(2.0);
-                ui.label(
-                    RichText::new(text(
-                        lang,
-                        if folder_mode {
-                            "Ваш выбор будет запомнен для файлов из этой папки и подпапок"
-                        } else {
-                            "Ваш выбор будет запомнен для следующих визитов"
-                        },
-                    ))
-                    .font(FontId::proportional(12.0))
-                    .color(p.weak),
-                );
-                if let Some((host, browser_name)) = preview {
-                    ui.add_space(4.0);
-                    let tmpl = text(lang, "Создастся правило: {} → {}");
-                    let mut parts = tmpl.split("{}");
-                    let prefix = parts.next().unwrap_or("").to_string();
-                    let mid = parts.next().unwrap_or(" → ").to_string();
-                    let (rect, _) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 16.0), Sense::hover());
-                    // Субъект превью подгоняется под ширину карточки: длинный
-                    // хост/папка режется серединой, а не уезжает за кромку
-                    // (сегменты рисуются без переноса и без обрезки по rect).
-                    let painter = ui.painter().clone();
-                    let measure = |s: &str, font: &FontId, color: egui::Color32| {
-                        painter
-                            .layout_no_wrap(s.to_string(), font.clone(), color)
-                            .size()
-                            .x
-                    };
-                    let suffix_w = measure(&prefix, &FontId::proportional(12.5), p.weak)
-                        + measure(&mid, &FontId::proportional(12.5), p.weak)
-                        + measure(browser_name, &anvil_ui::semibold(12.5), p.accent_text);
-                    let budget = (rect.width() - suffix_w - 4.0).max(24.0);
-                    let subject = elide_middle_to_budget(host, budget, |s| {
-                        measure(s, &FontId::monospace(12.5), p.accent_text)
-                    });
-                    let mut x = rect.min.x;
-                    let segs = [
-                        (prefix.as_str(), FontId::proportional(12.5), p.weak),
-                        (subject.as_str(), FontId::monospace(12.5), p.accent_text),
-                        (mid.as_str(), FontId::proportional(12.5), p.weak),
-                        (browser_name, anvil_ui::semibold(12.5), p.accent_text),
-                    ];
-                    for (txt, font, color) in segs {
-                        let galley = ui.painter().layout_no_wrap(txt.to_string(), font, color);
-                        ui.painter().galley(
-                            egui::pos2(x, rect.min.y + (16.0 - galley.size().y) / 2.0),
-                            galley.clone(),
-                            color,
-                        );
-                        x += galley.size().x;
-                    }
-                }
-                if let Some(warning) = warning {
-                    ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        let (icon_rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                        anvil_ui::icons::paint(
-                            ui.painter(),
-                            icon_rect,
-                            anvil_ui::Icon::Warning,
-                            p.danger,
-                        );
-                        ui.add_space(5.0);
-                        // В горизонтальной строке метка иначе не
-                        // переносится и уезжает за край карточки.
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(warning)
-                                    .font(FontId::proportional(12.5))
-                                    .color(p.danger),
-                            )
-                            .wrap_mode(egui::TextWrapMode::Wrap),
-                        );
-                    });
-                }
-            });
-        },
-    )
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    anvil_ui::icons::paint(
+                        ui.painter(),
+                        icon_rect,
+                        anvil_ui::Icon::Warning,
+                        p.danger,
+                    );
+                    ui.add_space(5.0);
+                    // В горизонтальной строке метка иначе не
+                    // переносится и уезжает за край карточки.
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(warning)
+                                .font(FontId::proportional(12.5))
+                                .color(p.danger),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Wrap),
+                    );
+                });
+            }
+        });
+    })
 }
 
 /// Нижняя строка окна: слева «↑ ↓ Выбор · Enter Открыть», справа кнопка

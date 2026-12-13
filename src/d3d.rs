@@ -14,6 +14,8 @@
 //! `Screenshot` по-прежнему уходят через `egui` (`ViewportCommand`), потому
 //! что их обрабатывает сам цикл `anvil_d3d`.
 
+use eframe::egui;
+
 /// Параметры окна; значения — как у исходного `ViewportBuilder`.
 pub(crate) struct Options {
     pub(crate) title: String,

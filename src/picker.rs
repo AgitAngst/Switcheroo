@@ -9,8 +9,7 @@ use crate::browsers::{Browser, current_env};
 use crate::config::PickerEmptyReason;
 use anvil_ui::{Icon, Lang, Palette, ThemeChoice, Tone, widgets};
 use eframe::egui::{
-    self, Align, Align2, CornerRadius, CursorIcon, FontId, Key, Layout, Margin, Rect, RichText,
-    Sense, Vec2,
+    self, Align, CornerRadius, CursorIcon, FontId, Key, Layout, Margin, Rect, RichText, Sense, Vec2,
 };
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -1211,6 +1210,8 @@ pub(crate) struct ShotItem {
 /// Очередь снимков `--screenshot`: сцена, язык, тёмная ли тема, куда сохранить.
 pub struct Shots {
     pub(crate) size: [f32; 2],
+    /// Читается eframe-путём снимков (не-Windows); на Windows поле не нужно.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) persist_path: PathBuf,
     pub(crate) queue: VecDeque<ShotItem>,
     pub(crate) frame: u32,
@@ -3913,18 +3914,16 @@ impl PickerApp {
         anvil_ui::hints_ext::help_focus_id(Self::HELP_SALT, index)
     }
 
-    const HELP_PAD: f32 = anvil_ui::hints_ext::HELP_PAD;
-    const HELP_HEADER_H: f32 = anvil_ui::hints_ext::HELP_HEADER_H;
-    const HELP_GAP: f32 = anvil_ui::hints_ext::HELP_GAP;
+    #[cfg(test)]
     const HELP_ROW_H: f32 = anvil_ui::hints_ext::HELP_ROW_H;
+    #[cfg(test)]
     const HELP_ROW_GAP: f32 = anvil_ui::hints_ext::HELP_ROW_GAP;
-    const HELP_NOTE_GAP: f32 = anvil_ui::hints_ext::HELP_NOTE_GAP;
-    const HELP_NOTE_H: f32 = anvil_ui::hints_ext::HELP_NOTE_H;
 
     /// Высота панели и оставшаяся высота прокручиваемого списка при окне
     /// `window_h`: панель не выше места над футером, шапка и примечание
     /// фиксированы, прокручивается только список (геометрия —
     /// `anvil_ui::hints_ext::help_layout`, резерв снизу — футер окна).
+    #[cfg(test)]
     fn help_layout(window_h: f32, rows: usize) -> (f32, f32) {
         anvil_ui::hints_ext::help_layout(window_h, rows, HINT_ZONE_H)
     }
@@ -8470,40 +8469,48 @@ mod tests {
         crate::accent::install(&ctx, ThemeChoice::Dark);
         let mut remember = false;
         let mut card_id: Option<egui::Id> = None;
-        let mut frame = |events: Vec<egui::Event>| {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(440.0, 600.0),
-                )),
-                events,
-                ..Default::default()
+        let frame =
+            |remember: &mut bool, card_id: &mut Option<egui::Id>, events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(440.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut toggled = false;
+                let mut out = ctx.run_ui(input, |ui| {
+                    if card_id.is_none() {
+                        *card_id = Some(ui.make_persistent_id("picker-remember-card"));
+                    }
+                    let p = Palette::of_ctx(ui.ctx());
+                    toggled = crate::switcheroo_ui::remember_card(
+                        ui,
+                        &p,
+                        Lang::Ru,
+                        remember,
+                        None,
+                        None,
+                        false,
+                    );
+                });
+                out.textures_delta.clear();
+                toggled
             };
-            let mut toggled = false;
-            let _ = ctx.run_ui(input, |ui| {
-                if card_id.is_none() {
-                    card_id = Some(ui.make_persistent_id("picker-remember-card"));
-                }
-                let p = Palette::of_ctx(ui.ctx());
-                toggled = crate::switcheroo_ui::remember_card(
-                    ui,
-                    &p,
-                    Lang::Ru,
-                    &mut remember,
-                    None,
-                    None,
-                    false,
-                );
-            });
-            toggled
-        };
-        let _ = frame(vec![]);
+        let _ = frame(&mut remember, &mut card_id, vec![]);
         let id = card_id.expect("кадр узнал id карточки");
         ctx.memory_mut(|m| m.request_focus(id));
-        assert!(frame(vec![key_event(Key::Enter)]), "Enter карточку переключает");
+        assert!(
+            frame(&mut remember, &mut card_id, vec![key_event(Key::Enter)]),
+            "Enter карточку переключает"
+        );
         assert!(remember, "ровно одно переключение: false → true");
         ctx.memory_mut(|m| m.request_focus(id));
-        assert!(frame(vec![key_event(Key::Space)]), "Space карточку переключает");
+        assert!(
+            frame(&mut remember, &mut card_id, vec![key_event(Key::Space)]),
+            "Space карточку переключает"
+        );
         assert!(!remember, "ровно одно переключение обратно: true → false");
     }
 
