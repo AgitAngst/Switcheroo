@@ -5270,7 +5270,8 @@ impl PickerApp {
                         Some("Ctrl+F"),
                     );
                     if cleared {
-                        self.search_query.clear();
+                        // Значение уже опустошил сам `fields_ext` (его контракт);
+                        // здесь только возвращаем фокус полю — без дубля очистки.
                         ctx.memory_mut(|m| m.request_focus(search_id()));
                     }
                     if resp.changed() || cleared {
@@ -8370,6 +8371,140 @@ mod tests {
         let out = run_keys(&ctx, &mut app, vec![key_event(Key::Enter)]);
         assert!(app.help_open, "Enter на кнопке открывает помощь");
         assert!(!has_close(&out), "активация помощи не закрывает picker");
+    }
+
+    #[test]
+    fn enter_space_on_focused_card_or_clear_never_launch() {
+        // Фокус на карточке запоминания или крестике очистки поиска (любой
+        // виджет кроме поля поиска): глобальные Enter/Space браузер не
+        // запускают и не выполняют другое действие; сама логика карточку
+        // не переключает и поиск не очищает — это работа виджета в кадре
+        // UI. Enter при этом не съедается: событие остаётся виджету.
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        app.search_active = true;
+        app.search_query = "exa".to_string();
+        assert!(!app.filtered().is_empty(), "предусловие: фильтр непуст");
+        let card_or_clear = egui::Id::new("test-card-or-clear");
+        for key in [Key::Enter, Key::Space] {
+            ctx.memory_mut(|m| m.request_focus(card_or_clear));
+            let out = run_keys(&ctx, &mut app, vec![key_event(key)]);
+            assert!(
+                !app.launched && app.error.is_none(),
+                "Enter/Space на сфокусированном виджете браузер не запускают"
+            );
+            assert!(!has_close(&out), "окно не закрывается");
+            assert_eq!(app.search_query, "exa", "логика поиск сама не очищает");
+            assert!(!app.remember, "логика карточку сама не переключает");
+        }
+        // Enter не съеден handle_keys: в том же кадре виджет его ещё видит
+        // (активация крестика/карточки из `fields_ext` сработает один раз).
+        ctx.memory_mut(|m| m.request_focus(card_or_clear));
+        let mut enter_left = false;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(440.0, 600.0),
+            )),
+            events: vec![key_event(Key::Enter)],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| {
+            app.handle_keys(ui.ctx());
+            enter_left = ui.input(|i| i.key_pressed(Key::Enter));
+        });
+        assert!(enter_left, "Enter остаётся сфокусированному виджету");
+        assert!(!app.launched && app.error.is_none());
+    }
+
+    #[test]
+    fn space_on_help_button_opens_help_not_launch() {
+        let ctx = egui::Context::default();
+        let mut app = test_picker_app();
+        let id = egui::Id::new("test-help-button-space");
+        app.help_button_id = Some(id);
+        ctx.memory_mut(|m| m.request_focus(id));
+        let out = run_keys(&ctx, &mut app, vec![key_event(Key::Space)]);
+        assert!(app.help_open, "Space на кнопке открывает помощь");
+        assert!(
+            !app.launched && app.error.is_none(),
+            "Space на кнопке браузер не запускает"
+        );
+        assert!(!has_close(&out));
+    }
+
+    #[test]
+    fn enter_in_search_launches_space_does_not() {
+        // Контраст к фокусу на виджете: в поле поиска Enter — запуск
+        // отфильтрованного выбора (задокументировано), Space уходит в
+        // текст поля и глобально ничего не запускает.
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        app.search_active = true;
+        app.search_query = "exa".to_string();
+        assert!(!app.filtered().is_empty(), "предусловие: фильтр непуст");
+        ctx.memory_mut(|m| m.request_focus(search_id()));
+        let out = run_keys(&ctx, &mut app, vec![key_event(Key::Space)]);
+        assert!(
+            !app.launched && app.error.is_none(),
+            "Space в поиске не запускает"
+        );
+        assert!(!has_close(&out));
+        assert_eq!(app.search_query, "exa", "логика запрос не меняет");
+        ctx.memory_mut(|m| m.request_focus(search_id()));
+        let _out = run_keys(&ctx, &mut app, vec![key_event(Key::Enter)]);
+        assert!(
+            app.launched || app.error.is_some(),
+            "Enter в поиске запускает отфильтрованный выбор"
+        );
+    }
+
+    #[test]
+    fn remember_card_keyboard_toggles_exactly_once() {
+        // Карточка запоминания (`fields_ext::switch_card` через обёртку):
+        // Enter при фокусе переключает ровно один раз, Space — ровно один
+        // раз обратно; двойного переключения (виджет + вызывающий) нет.
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut remember = false;
+        let mut card_id: Option<egui::Id> = None;
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(440.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut toggled = false;
+            let _ = ctx.run_ui(input, |ui| {
+                if card_id.is_none() {
+                    card_id = Some(ui.make_persistent_id("picker-remember-card"));
+                }
+                let p = Palette::of_ctx(ui.ctx());
+                toggled = crate::switcheroo_ui::remember_card(
+                    ui,
+                    &p,
+                    Lang::Ru,
+                    &mut remember,
+                    None,
+                    None,
+                    false,
+                );
+            });
+            toggled
+        };
+        let _ = frame(vec![]);
+        let id = card_id.expect("кадр узнал id карточки");
+        ctx.memory_mut(|m| m.request_focus(id));
+        assert!(frame(vec![key_event(Key::Enter)]), "Enter карточку переключает");
+        assert!(remember, "ровно одно переключение: false → true");
+        ctx.memory_mut(|m| m.request_focus(id));
+        assert!(frame(vec![key_event(Key::Space)]), "Space карточку переключает");
+        assert!(!remember, "ровно одно переключение обратно: true → false");
     }
 
     #[test]
