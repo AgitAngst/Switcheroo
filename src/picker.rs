@@ -1009,13 +1009,13 @@ pub(crate) fn demo_picker_config() -> crate::config::Settings {
 
 /// Высота блока ошибки запуска по длине текста: моноширинная строка в окне
 /// 440 держит около 48 символов — длинный текст занимает несколько строк,
-/// и окно должно вырасти ровно под него, не фиксированно на 132.
+/// и окно должно вырасти ровно под него, не фиксированно на 132. Сама
+/// формула блока — `anvil_ui::hints_ext::message_block_height` (замер по
+/// снимку: заголовок + строки по 16 + кнопки ≈ 126px на 2 строки; прежняя
+/// формула (168+24*строки) оставляла ~50px мёртвого низа в блоке).
 fn error_block_height(name: &str, message: &str) -> f32 {
     let chars = name.chars().count() + 2 + message.chars().count();
-    let lines = (chars as f32 / 48.0).ceil().max(1.0);
-    // Замер по снимку: заголовок + строки по 16 + кнопки ≈ 126px на 2 строки;
-    // прежняя формула (168+24*строки) оставляла ~50px мёртвого низа в блоке.
-    (120.0 + lines * 16.0).max(152.0)
+    anvil_ui::hints_ext::message_block_height(chars, 48.0)
 }
 
 /// Высота блока ошибки сохранения запомненного правила: та же геометрия,
@@ -3938,284 +3938,75 @@ impl PickerApp {
         ]
     }
 
+    /// Пространство id панели справки: компонент набора
+    /// (`anvil_ui::hints_ext`) строит крестик, пункты, подложку и слой
+    /// из этой соли; фокус сюда ведёт тот же набор функций.
+    const HELP_SALT: &str = "switcheroo-help";
+
     fn help_close_id() -> egui::Id {
-        egui::Id::new("switcheroo-help-close")
+        anvil_ui::hints_ext::help_close_id(Self::HELP_SALT)
     }
 
     fn help_item_id(index: usize) -> egui::Id {
-        egui::Id::new(("switcheroo-help-item", index))
+        anvil_ui::hints_ext::help_item_id(Self::HELP_SALT, index)
     }
 
     fn help_focus_id(index: usize) -> egui::Id {
-        if index == 0 {
-            Self::help_close_id()
-        } else {
-            Self::help_item_id(index - 1)
-        }
+        anvil_ui::hints_ext::help_focus_id(Self::HELP_SALT, index)
     }
 
-    fn help_backdrop_id() -> egui::Id {
-        egui::Id::new("switcheroo-help-backdrop")
-    }
-
-    const HELP_PAD: f32 = 12.0;
-    const HELP_HEADER_H: f32 = 24.0;
-    const HELP_GAP: f32 = 8.0;
-    const HELP_ROW_H: f32 = 22.0;
-    const HELP_ROW_GAP: f32 = 2.0;
-    const HELP_NOTE_GAP: f32 = 4.0;
-    const HELP_NOTE_H: f32 = 16.0;
+    const HELP_PAD: f32 = anvil_ui::hints_ext::HELP_PAD;
+    const HELP_HEADER_H: f32 = anvil_ui::hints_ext::HELP_HEADER_H;
+    const HELP_GAP: f32 = anvil_ui::hints_ext::HELP_GAP;
+    const HELP_ROW_H: f32 = anvil_ui::hints_ext::HELP_ROW_H;
+    const HELP_ROW_GAP: f32 = anvil_ui::hints_ext::HELP_ROW_GAP;
+    const HELP_NOTE_GAP: f32 = anvil_ui::hints_ext::HELP_NOTE_GAP;
+    const HELP_NOTE_H: f32 = anvil_ui::hints_ext::HELP_NOTE_H;
 
     /// Высота панели и оставшаяся высота прокручиваемого списка при окне
     /// `window_h`: панель не выше места над футером, шапка и примечание
-    /// фиксированы, прокручивается только список.
+    /// фиксированы, прокручивается только список (геометрия —
+    /// `anvil_ui::hints_ext::help_layout`, резерв снизу — футер окна).
     fn help_layout(window_h: f32, rows: usize) -> (f32, f32) {
-        let rows_h =
-            rows as f32 * Self::HELP_ROW_H + rows.saturating_sub(1) as f32 * Self::HELP_ROW_GAP;
-        let needed = Self::HELP_PAD * 2.0
-            + Self::HELP_HEADER_H
-            + Self::HELP_GAP
-            + rows_h
-            + Self::HELP_NOTE_GAP
-            + Self::HELP_NOTE_H;
-        // Пол 96: даже на минимальном окне 180 панель укладывается между верхом
-        // содержимого и футером, шапка остаётся видимой, список прокручивается.
-        let max_h = (window_h - HINT_ZONE_H - 12.0 - 8.0).max(96.0);
-        let panel_h = needed.min(max_h);
-        let list_h = (panel_h
-            - Self::HELP_PAD * 2.0
-            - Self::HELP_HEADER_H
-            - Self::HELP_GAP
-            - Self::HELP_NOTE_GAP
-            - Self::HELP_NOTE_H)
-            .max(0.0);
-        (panel_h, list_h)
+        anvil_ui::hints_ext::help_layout(window_h, rows, HINT_ZONE_H)
     }
 
     /// Панель «Все клавиши»: подложка блокирует список, панель — спокойная
     /// поверхность `popup` с тенью. Шапка с крестиком и примечание фиксированы,
     /// прокручивается только список; высота панели ограничена местом над
     /// футером. Esc/крестик/клик мимо закрывают. Возвращает `true`, если
-    /// панель закрыли в этом кадре.
+    /// панель закрыли в этом кадре. Рисует компонент набора
+    /// `anvil_ui::hints_ext::help_panel` (геометрия, прокрутка и фокус —
+    /// там же); здесь — только тексты программы и перевод пунктов.
     fn help_panel(
         ui: &mut egui::Ui,
-        p: &Palette,
+        _p: &Palette,
         lang: Lang,
         content: Rect,
         focus: usize,
         scroll_focus: bool,
     ) -> bool {
-        let items = Self::help_items();
-        let window_h = ui.ctx().input(|i| i.viewport_rect().height());
-        let (panel_h, list_h) = Self::help_layout(window_h, items.len());
-        let panel_w = 300.0_f32.min((content.width() - 28.0).max(220.0));
-        let dim = if p.dark {
-            egui::Color32::from_black_alpha(120)
-        } else {
-            egui::Color32::from_black_alpha(50)
-        };
-        ui.painter().rect_filled(content, CornerRadius::ZERO, dim);
-        let backdrop = ui.interact(content, Self::help_backdrop_id(), Sense::CLICK);
-        let mut closed = backdrop.clicked();
-        let mut close_clicked = false;
-        // Панель — отдельный слой у правого нижнего края над футером: обычный
-        // scope внутри футера начинался бы от курсора и уезжал за низ окна.
-        egui::Area::new(egui::Id::new("switcheroo-help-area"))
-            .order(egui::Order::Foreground)
-            .anchor(
-                egui::Align2::RIGHT_BOTTOM,
-                egui::vec2(-14.0, -(HINT_ZONE_H + 12.0)),
-            )
-            .show(ui.ctx(), |ui| {
-                // Хитбокс — фактическая панель (та же panel_h), а не запас
-                // выше/ниже: клик по фону не должен уходить в подложку.
-                let block = Rect::from_min_size(ui.cursor().min, Vec2::new(panel_w, panel_h));
-                let _ = ui.interact(block, egui::Id::new("switcheroo-help-block"), Sense::CLICK);
-                egui::Frame::new()
-                    .fill(p.popup)
-                    .stroke(egui::Stroke::new(1.0, p.border_strong))
-                    .corner_radius(anvil_ui::theme::radius::CARD)
-                    .shadow(p.popup_shadow())
-                    .inner_margin(Margin::same(Self::HELP_PAD as i8))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.set_width(panel_w - Self::HELP_PAD * 2.0);
-                        ui.set_height((panel_h - Self::HELP_PAD * 2.0).max(0.0));
-                        // Фиксированная шапка с закрытием.
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(text(lang, "Клавиши"))
-                                    .font(anvil_ui::semibold(14.0))
-                                    .color(p.text),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let (close_rect, _) =
-                                    ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
-                                let resp =
-                                    ui.interact(close_rect, Self::help_close_id(), Sense::click());
-                                let active = resp.hovered() || resp.has_focus();
-                                let color = if active { p.text } else { p.weak };
-                                if active {
-                                    ui.painter().rect_filled(
-                                        close_rect,
-                                        CornerRadius::same(anvil_ui::theme::radius::CONTROL),
-                                        p.hover,
-                                    );
-                                }
-                                anvil_ui::icons::paint(
-                                    ui.painter(),
-                                    Rect::from_center_size(close_rect.center(), Vec2::splat(14.0)),
-                                    Icon::Close,
-                                    color,
-                                );
-                                widgets::focus_ring(
-                                    ui,
-                                    close_rect,
-                                    &resp,
-                                    anvil_ui::theme::radius::CONTROL,
-                                );
-                                let resp = resp
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .on_hover_text(text(lang, "Закрыть помощь"));
-                                close_clicked = resp.clicked()
-                                    || crate::switcheroo_ui::keyboard_activated(ui, &resp);
-                                resp.widget_info(|| {
-                                    egui::WidgetInfo::labeled(
-                                        egui::WidgetType::Button,
-                                        true,
-                                        text(lang, "Закрыть помощь"),
-                                    )
-                                });
-                            });
-                        });
-                        ui.add_space(Self::HELP_GAP);
-                        // Общая колонка текста под самый широкий набор
-                        // (Ctrl+F Ctrl+K): описания начинаются на одном x.
-                        let keys_width = items
-                            .iter()
-                            .map(|(keys, _)| {
-                                let mut width = 0.0;
-                                for (i, key) in keys.iter().enumerate() {
-                                    if i > 0 {
-                                        width += 4.0;
-                                    }
-                                    width += ui
-                                        .painter()
-                                        .layout_no_wrap(
-                                            (*key).to_string(),
-                                            FontId::monospace(11.5),
-                                            p.weak,
-                                        )
-                                        .size()
-                                        .x
-                                        + 10.0;
-                                }
-                                width
-                            })
-                            .fold(0.0, f32::max);
-                        let rows_h = items.len() as f32 * Self::HELP_ROW_H
-                            + items.len().saturating_sub(1) as f32 * Self::HELP_ROW_GAP;
-                        let focus_offset = if scroll_focus && focus > 0 && list_h > 0.0 {
-                            let top = (focus - 1) as f32 * (Self::HELP_ROW_H + Self::HELP_ROW_GAP);
-                            (top - (list_h - Self::HELP_ROW_H) / 2.0)
-                                .clamp(0.0, (rows_h - list_h).max(0.0))
-                        } else {
-                            0.0
-                        };
-                        let mut scroll = egui::ScrollArea::vertical()
-                            .id_salt("switcheroo-help-list")
-                            .max_height(list_h)
-                            .min_scrolled_height(0.0)
-                            .auto_shrink([false, false]);
-                        if scroll_focus && focus > 0 {
-                            scroll = scroll.vertical_scroll_offset(focus_offset);
-                        }
-                        scroll.show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.set_width(ui.available_width());
-                            for (i, (keys, label)) in items.iter().enumerate() {
-                                let (row_rect, _) = ui.allocate_exact_size(
-                                    Vec2::new(ui.available_width(), Self::HELP_ROW_H),
-                                    Sense::hover(),
-                                );
-                                let resp = ui.interact(
-                                    row_rect,
-                                    Self::help_item_id(i),
-                                    Sense::focusable_noninteractive(),
-                                );
-                                let row_focused = resp.has_focus() || focus == i + 1;
-                                if row_focused {
-                                    ui.painter().rect_filled(
-                                        row_rect,
-                                        CornerRadius::same(anvil_ui::theme::radius::CONTROL),
-                                        p.hover,
-                                    );
-                                    if resp.has_focus() {
-                                        resp.scroll_to_me(Some(Align::Center));
-                                    }
-                                }
-                                if row_focused {
-                                    widgets::focus_ring(
-                                        ui,
-                                        row_rect,
-                                        &resp,
-                                        anvil_ui::theme::radius::CONTROL,
-                                    );
-                                }
-                                let key_rect = Rect::from_min_size(
-                                    row_rect.min,
-                                    Vec2::new(keys_width, Self::HELP_ROW_H),
-                                );
-                                let mut key_ui = ui.new_child(
-                                    egui::UiBuilder::new()
-                                        .max_rect(key_rect)
-                                        .layout(Layout::left_to_right(Align::Center)),
-                                );
-                                key_ui.spacing_mut().item_spacing.x = 4.0;
-                                for key in *keys {
-                                    let _ = widgets::kbd(&mut key_ui, key);
-                                }
-                                let label_x = row_rect.left() + keys_width + 8.0;
-                                let label_max = (row_rect.right() - label_x - 4.0).max(20.0);
-                                let fitted = crate::settings::fit_to_width(
-                                    ui,
-                                    text(lang, label),
-                                    egui::FontId::proportional(13.0),
-                                    label_max,
-                                );
-                                ui.painter().text(
-                                    egui::pos2(label_x, row_rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    fitted,
-                                    egui::FontId::proportional(13.0),
-                                    p.weak,
-                                );
-                                let accessible =
-                                    format!("{}: {}", keys.join(" "), text(lang, label));
-                                resp.widget_info(|| {
-                                    egui::WidgetInfo::labeled(
-                                        egui::WidgetType::Label,
-                                        true,
-                                        accessible.clone(),
-                                    )
-                                });
-                                if i + 1 < items.len() {
-                                    ui.add_space(Self::HELP_ROW_GAP);
-                                }
-                            }
-                        });
-                        ui.add_space(Self::HELP_NOTE_GAP);
-                        ui.label(
-                            RichText::new(text(lang, "Esc — закрыть помощь"))
-                                .font(egui::FontId::proportional(11.5))
-                                .color(p.faint),
-                        );
-                    });
-            });
-        if close_clicked {
-            closed = true;
-        }
-        closed
+        let items: Vec<anvil_ui::hints_ext::KeyHint<'static>> = Self::help_items()
+            .iter()
+            .map(|&(keys, label)| anvil_ui::hints_ext::KeyHint {
+                keys,
+                label: text(lang, label),
+            })
+            .collect();
+        anvil_ui::hints_ext::help_panel(
+            ui,
+            &anvil_ui::hints_ext::HelpPanel {
+                title: text(lang, "Клавиши"),
+                close_label: text(lang, "Закрыть помощь"),
+                note: text(lang, "Esc — закрыть помощь"),
+                items: &items,
+                content,
+                focus,
+                scroll_focus,
+                reserved_bottom_h: HINT_ZONE_H,
+                id_salt: Self::HELP_SALT,
+            },
+        )
     }
 
     fn statuses(browser: &Browser, lang: Lang) -> Vec<(&str, Tone)> {
@@ -6228,115 +6019,72 @@ impl eframe::App for PickerApp {
 
                 if let Some((name, message)) = &self.error.clone() {
                     ui.add_space(6.0);
-                    egui::Frame::new()
-                        .fill(p.soft(p.danger))
-                        .stroke(egui::Stroke::new(1.0, p.danger.gamma_multiply(0.35)))
-                        .corner_radius(anvil_ui::theme::radius::CARD)
-                        .inner_margin(Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let (icon_rect, _) =
-                                    ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                anvil_ui::icons::paint(
-                                    ui.painter(),
-                                    icon_rect,
-                                    Icon::Warning,
-                                    p.danger,
-                                );
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new(text(lang, "Не удалось открыть ссылку"))
-                                        .font(anvil_ui::semibold(14.0))
-                                        .color(p.text),
-                                );
-                            });
-                            ui.add_space(4.0);
-                            widgets::mono(ui, &format!("{name}: {message}"), None);
+                    // Блок ошибки — компонент набора (геометрия та же);
+                    // здесь только тексты и действия программы.
+                    anvil_ui::hints_ext::message_block(
+                        ui,
+                        Tone::Danger,
+                        text(lang, "Не удалось открыть ссылку"),
+                        &format!("{name}: {message}"),
+                        |ui| {
+                            if widgets::button(
+                                ui,
+                                widgets::Kind::Primary,
+                                None,
+                                text(lang, "Повторить"),
+                            )
+                            .clicked()
+                            {
+                                action = Some(UiAction::Retry);
+                            }
                             ui.add_space(8.0);
-                            // Кнопки по киту: главная справа, отмена левее.
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if widgets::button(
-                                    ui,
-                                    widgets::Kind::Primary,
-                                    None,
-                                    text(lang, "Повторить"),
-                                )
-                                .clicked()
-                                {
-                                    action = Some(UiAction::Retry);
-                                }
-                                ui.add_space(8.0);
-                                if widgets::button(
-                                    ui,
-                                    widgets::Kind::Secondary,
-                                    None,
-                                    text(lang, "Выбрать другой"),
-                                )
-                                .clicked()
-                                {
-                                    action = Some(UiAction::ChooseOther);
-                                }
-                            });
-                        });
+                            if widgets::button(
+                                ui,
+                                widgets::Kind::Secondary,
+                                None,
+                                text(lang, "Выбрать другой"),
+                            )
+                            .clicked()
+                            {
+                                action = Some(UiAction::ChooseOther);
+                            }
+                        },
+                    );
                 } else if let Some(message) = &self.save_error.clone() {
                     // Браузер уже открыт успешно, но запись запомненного
                     // правила отказала: запуск от сохранения отделён, окно
                     // не закрыто. Повтор — только запись на диск, закрытие —
                     // без неё; строку/Enter здесь больше не запускают.
                     ui.add_space(6.0);
-                    egui::Frame::new()
-                        .fill(p.soft(p.danger))
-                        .stroke(egui::Stroke::new(1.0, p.danger.gamma_multiply(0.35)))
-                        .corner_radius(anvil_ui::theme::radius::CARD)
-                        .inner_margin(Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let (icon_rect, _) =
-                                    ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                anvil_ui::icons::paint(
-                                    ui.painter(),
-                                    icon_rect,
-                                    Icon::Warning,
-                                    p.danger,
-                                );
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new(text(
-                                        lang,
-                                        "Браузер открыт, но правило не сохранено",
-                                    ))
-                                    .font(anvil_ui::semibold(14.0))
-                                    .color(p.text),
-                                );
-                            });
-                            ui.add_space(4.0);
-                            widgets::mono(ui, message, None);
+                    anvil_ui::hints_ext::message_block(
+                        ui,
+                        Tone::Danger,
+                        text(lang, "Браузер открыт, но правило не сохранено"),
+                        message,
+                        |ui| {
+                            if widgets::button(
+                                ui,
+                                widgets::Kind::Primary,
+                                None,
+                                text(lang, "Повторить сохранение"),
+                            )
+                            .clicked()
+                            {
+                                action = Some(UiAction::RetrySave);
+                            }
                             ui.add_space(8.0);
-                            // Кнопки по киту: главная справа, отмена левее.
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if widgets::button(
-                                    ui,
-                                    widgets::Kind::Primary,
-                                    None,
-                                    text(lang, "Повторить сохранение"),
-                                )
-                                .clicked()
-                                {
-                                    action = Some(UiAction::RetrySave);
-                                }
-                                ui.add_space(8.0);
-                                if widgets::button(
-                                    ui,
-                                    widgets::Kind::Secondary,
-                                    None,
-                                    text(lang, "Закрыть"),
-                                )
-                                .clicked()
-                                {
-                                    action = Some(UiAction::CloseLaunched);
-                                }
-                            });
-                        });
+                            if widgets::button(
+                                ui,
+                                widgets::Kind::Secondary,
+                                None,
+                                text(lang, "Закрыть"),
+                            )
+                            .clicked()
+                            {
+                                action = Some(UiAction::CloseLaunched);
+                            }
+                        },
+                    );
                 } else if !self.browsers.is_empty() {
                     // Одна строка футера; «Все клавиши» открывает панель
                     // действий, не выбирая и не запуская браузер.

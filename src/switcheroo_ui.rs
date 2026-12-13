@@ -12,7 +12,7 @@
 //! обработчика клавиш здесь нет by design.
 
 use anvil_ui::theme::radius;
-use anvil_ui::{Icon, Lang, Palette, Tone, widgets};
+use anvil_ui::{Icon, Lang, Palette, Tone, hints_ext::KeyHint, widgets};
 use eframe::egui::{
     self, Align, Align2, CornerRadius, CursorIcon, FontId, Layout, Margin, Rect, RichText, Sense,
     Stroke, StrokeKind, Vec2,
@@ -1028,72 +1028,47 @@ pub(crate) fn remember_card(
 /// активации (клик или Enter/Space при фокусе). В правке адреса
 /// (`editing=true`) подсказки те же клавиши, но с правдивыми действиями —
 /// «Enter Подтвердить · Esc Отмена»: стрелки поле не двигают, Enter браузер
-/// не открывает, противоречащих подписей в правке нет.
+/// не открывает, противоречащих подписей в правке нет. Геометрия строки —
+/// `anvil_ui::hints_ext::key_hints_row` (тот же набор, без своей копии).
 pub(crate) fn footer_row(
     ui: &mut egui::Ui,
-    p: &Palette,
+    _p: &Palette,
     lang: Lang,
     editing: bool,
 ) -> (egui::Response, bool) {
-    ui.add_space(8.0);
+    let hints: [KeyHint<'static>; 2] = if editing {
+        [
+            KeyHint {
+                keys: &["Enter"],
+                label: text(lang, "Подтвердить"),
+            },
+            KeyHint {
+                keys: &["Esc"],
+                label: text(lang, "Отмена"),
+            },
+        ]
+    } else {
+        [
+            KeyHint {
+                keys: &["↑", "↓"],
+                label: text(lang, "Выбор"),
+            },
+            KeyHint {
+                keys: &["Enter"],
+                label: text(lang, "Открыть"),
+            },
+        ]
+    };
     let mut activated = false;
-    let response = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            if editing {
-                let _ = widgets::kbd(ui, "Enter");
-                ui.add_space(5.0);
-                ui.label(
-                    RichText::new(text(lang, "Подтвердить"))
-                        .font(FontId::proportional(12.5))
-                        .color(p.weak),
-                );
-                ui.add_space(8.0);
-                ui.label(RichText::new("·").size(12.5).color(p.faint));
-                ui.add_space(8.0);
-                let _ = widgets::kbd(ui, "Esc");
-                ui.add_space(5.0);
-                ui.label(
-                    RichText::new(text(lang, "Отмена"))
-                        .font(FontId::proportional(12.5))
-                        .color(p.weak),
-                );
-            } else {
-                for (i, key) in ["↑", "↓"].iter().enumerate() {
-                    if i > 0 {
-                        ui.add_space(2.0);
-                    }
-                    let _ = widgets::kbd(ui, key);
-                }
-                ui.add_space(5.0);
-                ui.label(
-                    RichText::new(text(lang, "Выбор"))
-                        .font(FontId::proportional(12.5))
-                        .color(p.weak),
-                );
-                ui.add_space(8.0);
-                ui.label(RichText::new("·").size(12.5).color(p.faint));
-                ui.add_space(8.0);
-                let _ = widgets::kbd(ui, "Enter");
-                ui.add_space(5.0);
-                ui.label(
-                    RichText::new(text(lang, "Открыть"))
-                        .font(FontId::proportional(12.5))
-                        .color(p.weak),
-                );
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let resp = widgets::button(
-                    ui,
-                    widgets::Kind::Secondary,
-                    None,
-                    text(lang, "Все клавиши"),
-                );
-                activated = resp.clicked() || keyboard_activated(ui, &resp);
-                resp
-            })
-            .inner
-        })
-        .inner;
+    let (_row, response) = anvil_ui::hints_ext::key_hints_row(ui, &hints, |ui| {
+        let resp = widgets::button(
+            ui,
+            widgets::Kind::Secondary,
+            None,
+            text(lang, "Все клавиши"),
+        );
+        activated = resp.clicked() || keyboard_activated(ui, &resp);
+        resp
+    });
     (response, activated)
 }
