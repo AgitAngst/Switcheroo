@@ -43,6 +43,22 @@ const STATUS_SEPARATOR_GAP: f32 = 6.0;
 const EXTRA_LINE_H: f32 = 20.0;
 
 /// Строки окна настроек: ключ — русская строка, значение — английская.
+const HELP_TRACKING: &str = "Удаляет utm_*, fbclid, gclid и другие рекламные метки до открытия; ссылки с распознанной подписью не трогает. Исходная ссылка доступна в окне выбора.";
+const HELP_WRAPPER: &str = "Очистка применяется к настоящему адресу внутри оболочки; пока открывается исходная оболочка, очищенная ссылка не обещается и не запускается.";
+const HELP_REDIRECT: &str = "Outlook Safe Links и Facebook распознаются локально: в окне выбора и правилах — настоящий адрес. Корпоративную ссылку по умолчанию открываем через Safe Links; напрямую — только этой опцией или переключением в окне выбора. Facebook открывается сразу на настоящий адрес.";
+const HELP_DIRECT: &str = "Для прямого открытия включите раскрытие перенаправлений. Иначе ссылка откроется через Outlook Safe Links.";
+const HELP_TIE: &str = "Если несколько правил совпали одинаково точно, но ведут в разные браузеры или профили, окно выбора покажет только их варианты; выключено — побеждает первое правило в списке, как раньше.";
+const HELP_FILES: &str = "По умолчанию выключено. Когда включено, локальный .html/.htm файл или адрес file:// открывает окно выбора, а правило папки действует и на подпапки. Программа не регистрирует себя обработчиком файлов; сетевые (UNC) пути и несуществующие файлы не принимаются.";
+const HELP_FALLBACK: &str = "Если ни одно правило не совпало, а запустить нельзя однозначно, открывается окно выбора: несколько запущенных браузеров, недоступный запасной браузер или ошибка запуска. Удержанный Shift всегда показывает окно выбора.";
+const HELP_CLIPBOARD: &str = "Создаёт собственный ярлык в меню «Пуск» (программы → Switcheroo) с горячей клавишей: нажатие запускает Switcheroo с --clipboard, и только тогда читается буфер. Фонового процесса нет, чужие ярлыки не меняются.";
+const HELP_CONFLICT: &str = "Если сочетание уже занято другой программой, Windows может не показать ошибку: ярлык создастся, но клавиша не сработает — выберите другое сочетание.";
+const HELP_SHORTCUT: &str = "Ярлык указывает на текущий exe: пересборка по тому же пути подхватится сама, после переезда exe нажмите «Обновить ярлык»; удалённый exe ярлык не запустит.";
+const HELP_UPDATES: &str =
+    "Программа сама узнаёт о новых версиях на GitHub. Больше ничего наружу не отправляет.";
+const HELP_PRERELEASE: &str =
+    "Включите проверку при запуске, чтобы получать и предварительные версии.";
+const HELP_JOURNAL: &str = "Записывает время, источник, схему и хост адреса до и после подготовки, решившее правило или режим, цель (имя файла браузера) и итог запуска — локально, в journal.jsonl рядом с настройками (до 1 МиБ, со сдвинутой копией — до 2 МиБ). Путь, параметры и фрагмент адреса не пишутся; приватные и оконные запуски не записываются вовсе. Ошибка записи журнал молча пропускает и запуск не мешает.";
+
 const STRINGS: &[(&str, &str)] = &[
     ("Браузеры", "Browsers"),
     ("Правила", "Rules"),
@@ -291,11 +307,11 @@ const STRINGS: &[(&str, &str)] = &[
     ),
     ("Ничья равной силы: {}", "Equal-strength tie: {}"),
     (
-        "Спрашивать при совпадении нескольких правил: включено — откроется окно выбора только с вариантами ничьи; «Показать все» вернёт полный список.",
+        "Спрашивать при ничьей правил: включено — откроется окно выбора только с вариантами ничьи; «Показать все» вернёт полный список.",
         "Ask on matching rules: on — the picker opens with only the tied options; “Show all” restores the full list.",
     ),
     (
-        "Спрашивать при совпадении нескольких правил: выключено — побеждает первое правило в списке: {}",
+        "Спрашивать при ничьей правил: выключено — побеждает первое правило в списке: {}",
         "Ask on matching rules: off — the first rule in the list wins: {}",
     ),
     ("Приоритет: {}", "Priority: {}"),
@@ -386,33 +402,34 @@ const STRINGS: &[(&str, &str)] = &[
     ("Плотность строк", "Row density"),
     ("Компактно", "Compact"),
     ("Крупно", "Large"),
-    ("Положение окна выбора", "Picker position"),
+    ("Положение окна", "Picker position"),
     ("У курсора", "At cursor"),
     ("По центру экрана", "Centered on screen"),
     ("Последнее положение", "Last position"),
     ("Ссылки", "Links"),
+    ("Поведение", "Behavior"),
+    ("Если нет правила", "No matching rule"),
     (
-        "Очищать параметры отслеживания",
-        "Remove tracking parameters",
+        HELP_DIRECT,
+        "Enable redirect unwrapping to open the destination directly. Otherwise the link opens via Outlook Safe Links.",
     ),
     (
-        "Удаляет utm_*, fbclid, gclid и другие рекламные метки до открытия; ссылки с распознанной подписью не трогает. Исходная ссылка доступна в окне выбора.",
+        HELP_PRERELEASE,
+        "Enable update checks at startup to include pre-release versions.",
+    ),
+    ("Удалять рекламные метки", "Remove tracking parameters"),
+    (
+        HELP_TRACKING,
         "Removes utm_*, fbclid, gclid and other advertising markers before opening; links with a recognized signature are left untouched. The original link is available in the picker window.",
     ),
+    ("Раскрывать перенаправления", "Unwrap known redirects"),
+    ("Safe Links напрямую", "Open Safe Links directly"),
     (
-        "Распаковывать известные редиректы",
-        "Unwrap known redirects",
-    ),
-    (
-        "Открывать Outlook Safe Links напрямую",
-        "Open Outlook Safe Links directly",
-    ),
-    (
-        "Outlook Safe Links и Facebook распознаются локально: в окне выбора и правилах — настоящий адрес. Корпоративную ссылку по умолчанию открываем через Safe Links; напрямую — только этой опцией или переключением в окне выбора. Facebook открывается сразу на настоящий адрес.",
+        HELP_REDIRECT,
         "Outlook Safe Links and Facebook are recognised locally: the picker and rules use the real address. Corporate links open via Safe Links by default; directly only with this option or the picker toggle. Facebook opens the real address right away.",
     ),
     (
-        "Очистка применяется к настоящему адресу внутри оболочки; пока открывается исходная оболочка, очищенная ссылка не обещается и не запускается.",
+        HELP_WRAPPER,
         "Cleaning applies to the real address inside the wrapper; while the original wrapper opens, the cleaned link is neither promised nor launched.",
     ),
     ("Если нет совпадений", "When nothing matches"),
@@ -422,7 +439,7 @@ const STRINGS: &[(&str, &str)] = &[
     ("Запасной браузер", "Fallback browser"),
     ("Не выбран", "Not selected"),
     (
-        "Если ни одно правило не совпало, а запустить нельзя однозначно, открывается окно выбора: несколько запущенных браузеров, недоступный запасной браузер или ошибка запуска. Удержанный Shift всегда показывает окно выбора.",
+        HELP_FALLBACK,
         "When no rule matches and nothing can be launched unambiguously, the picker window opens: several running browsers, an unavailable fallback browser or a launch error. Holding Shift always shows the picker window.",
     ),
     (
@@ -452,7 +469,7 @@ const STRINGS: &[(&str, &str)] = &[
     ("Горячая клавиша", "Hotkey"),
     ("Ссылка из буфера обмена", "Link from the clipboard"),
     (
-        "Создаёт собственный ярлык в меню «Пуск» (программы → Switcheroo) с горячей клавишей: нажатие запускает Switcheroo с --clipboard, и только тогда читается буфер. Фонового процесса нет, чужие ярлыки не меняются.",
+        HELP_CLIPBOARD,
         "Creates its own shortcut in the Start menu (Programs → Switcheroo) with a hotkey: pressing it launches Switcheroo with --clipboard, and the clipboard is read only then. There is no background process and other shortcuts are not touched.",
     ),
     ("Сочетание", "Combination"),
@@ -485,29 +502,26 @@ const STRINGS: &[(&str, &str)] = &[
     ("Ярлык создан", "Shortcut created"),
     ("Ярлык удалён", "Shortcut removed"),
     (
-        "Если сочетание уже занято другой программой, Windows может не показать ошибку: ярлык создастся, но клавиша не сработает — выберите другое сочетание.",
+        HELP_CONFLICT,
         "If another program already uses the combination, Windows may show no error: the shortcut is created but the key will not work — choose a different combination.",
     ),
     (
         "Откроется: окно выбора — несколько правил совпало ({})",
         "Will open: the picker window — several rules tie ({})",
     ),
+    ("Спрашивать при ничьей правил", "Ask when several rules tie"),
     (
-        "Спрашивать при совпадении нескольких правил",
-        "Ask when several rules tie",
-    ),
-    (
-        "Если несколько правил совпали одинаково точно, но ведут в разные браузеры или профили, окно выбора покажет только их варианты; выключено — побеждает первое правило в списке, как раньше.",
+        HELP_TIE,
         "When several rules match with equal specificity but lead to different browsers or profiles, the picker shows only their options; when off, the first rule in the list wins, as before.",
     ),
     (
-        "Ярлык указывает на текущий exe: пересборка по тому же пути подхватится сама, после переезда exe нажмите «Обновить ярлык»; удалённый exe ярлык не запустит.",
+        HELP_SHORTCUT,
         "The shortcut points at the current exe: a rebuild in the same place is picked up automatically; after moving the exe, press “Update shortcut”; a deleted exe will not be launched by the shortcut.",
     ),
     ("Журнал открытий", "Opening log"),
     ("Вести журнал решений", "Keep a decision journal"),
     (
-        "Записывает время, источник, схему и хост адреса до и после подготовки, решившее правило или режим, цель (имя файла браузера) и итог запуска — локально, в journal.jsonl рядом с настройками (до 1 МиБ, со сдвинутой копией — до 2 МиБ). Путь, параметры и фрагмент адреса не пишутся; приватные и оконные запуски не записываются вовсе. Ошибка записи журнал молча пропускает и запуск не мешает.",
+        HELP_JOURNAL,
         "Records the time, source, scheme and host of the address before and after preparation, the deciding rule or mode, the target (browser exe file name) and the launch result — locally, in journal.jsonl next to the settings (up to 1 MiB, plus a rotated copy). Path, parameters and fragment are not written; private and app-window launches are not recorded at all. A write error is skipped silently and never blocks a launch.",
     ),
     ("Очистить журнал", "Clear journal"),
@@ -537,12 +551,9 @@ const STRINGS: &[(&str, &str)] = &[
         "Журнал выключен: включите переключатель выше, и решения начнут записываться.",
         "The journal is off: turn the switch above on and decisions will be recorded.",
     ),
+    ("Открывать HTML-файлы", "Open HTML files"),
     (
-        "Локальные файлы (.html/.htm и file://)",
-        "Local files (.html/.htm and file://)",
-    ),
-    (
-        "По умолчанию выключено. Когда включено, локальный .html/.htm файл или адрес file:// открывает окно выбора, а правило папки действует и на подпапки. Программа не регистрирует себя обработчиком файлов; сетевые (UNC) пути и несуществующие файлы не принимаются.",
+        HELP_FILES,
         "Off by default. When on, a local .html/.htm file or file:// address opens the picker, and a folder rule also covers subfolders. The program never registers itself as a file handler; network (UNC) paths and missing files are rejected.",
     ),
     ("Правила для папок", "Folder rules"),
@@ -2383,7 +2394,7 @@ where
                 lines.push(TestDetailLine::Line(
                     text(
                         lang,
-                        "Спрашивать при совпадении нескольких правил: включено — откроется окно выбора только с вариантами ничьи; «Показать все» вернёт полный список.",
+                        "Спрашивать при ничьей правил: включено — откроется окно выбора только с вариантами ничьи; «Показать все» вернёт полный список.",
                     )
                     .to_string(),
                 ));
@@ -2403,7 +2414,7 @@ where
                 lines.push(TestDetailLine::Line(fill1(
                     text(
                         lang,
-                        "Спрашивать при совпадении нескольких правил: выключено — побеждает первое правило в списке: {}",
+                        "Спрашивать при ничьей правил: выключено — побеждает первое правило в списке: {}",
                     ),
                     &format!(
                         "{} → {}",
@@ -2647,7 +2658,7 @@ fn join_args(args: &[String]) -> String {
         .join(" ")
 }
 
-/// Подпись группы вкладок по макету: 13px semibold приглушённым, обычным
+/// Подпись группы вкладок по макету: 12px semibold приглушённым, обычным
 /// регистром (наборный `section_label` — заглавными 11px, макет спокойнее).
 fn group_label(ui: &mut egui::Ui, p: &Palette, text: &str) {
     let _ = group_label_response(ui, p, text);
@@ -2658,22 +2669,9 @@ fn group_label(ui: &mut egui::Ui, p: &Palette, text: &str) {
 fn group_label_response(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
     ui.label(
         RichText::new(text)
-            .font(anvil_ui::semibold(13.0))
+            .font(anvil_ui::semibold(12.0))
             .color(p.weak),
     )
-}
-
-/// Кадр сгруппированной карточки вкладок: заливка `card`, кромка `border`,
-/// радиус набора, поля 12 по бокам и 8 сверху/снизу.
-fn group_card_frame(p: &Palette) -> egui::Frame {
-    anvil_ui::surfaces_ext::surface_frame(p.card, p.border, anvil_ui::theme::radius::CARD, 12, 8)
-}
-
-/// Спокойный разделитель строк внутри сгруппированной карточки: hairline
-/// цветом `border` от текстовой колонки (`indent` от левого края контента).
-/// Остался только у «Оформления» (параллельная ветка его не трогает здесь).
-fn card_divider(ui: &mut egui::Ui, p: &Palette, indent: f32) {
-    anvil_ui::surfaces_ext::row_divider(ui, p.border, indent, 9.0);
 }
 
 /// Кадр остальных групп вкладок — токены picker: заливка `card`, кромка
@@ -2775,15 +2773,63 @@ fn text_action(
     anvil_ui::controls_ext::text_action(ui, p, label, semibold, color, enabled)
 }
 
-/// Пилюля значения с шевроном (макет «Оформления»): мягкий акцентный фон,
-/// акцентный текст; по щелчку — меню набора с галочкой текущего. Возвращает
-/// `true`, если значение изменилось.
-fn pill_select<T: PartialEq + Copy>(
+fn setting_select<T: PartialEq + Copy>(
     ui: &mut egui::Ui,
     value: &mut T,
     options: &[(T, &str)],
 ) -> bool {
-    anvil_ui::controls_ext::pill_select(ui, value, options)
+    let width = ui.available_width().min(206.0);
+    widgets::select(ui, value, options, width).changed()
+}
+
+/// Отдельная зона ⓘ остаётся доступной и у отключённого параметра.
+fn help_row(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    label: &str,
+    notes: &[&str],
+    control: impl FnOnce(&mut egui::Ui),
+) {
+    let id = ui.make_persistent_id(("setting-help", label));
+    let mut open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
+    ui.horizontal(|ui| {
+        let width = ui.available_width() - ui.spacing().item_spacing.x - 30.0;
+        ui.allocate_ui_with_layout(
+            Vec2::new(width, 30.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_width(width);
+                control(ui);
+            },
+        );
+        let hint = format!("{}: {label}", text(lang, "Подробнее"));
+        let button = widgets::icon_button(ui, Icon::Info, &hint);
+        if button.clicked() || crate::switcheroo_ui::keyboard_activated(ui, &button) {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(id, open));
+        }
+    });
+    if open {
+        for &note in notes {
+            ui.add_space(4.0);
+            widgets::note(ui, note);
+        }
+    }
+}
+
+fn help_switch(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    value: &mut bool,
+    label: &str,
+    enabled: bool,
+    notes: &[&str],
+) {
+    help_row(ui, lang, label, notes, |ui| {
+        ui.add_enabled_ui(enabled, |ui| {
+            widgets::switch(ui, value, label);
+        });
+    });
 }
 
 /// Вкладки окна настроек по утверждённому макету (12.12): три равные области
@@ -2911,7 +2957,7 @@ impl SettingsApp {
             },
             |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(RichText::new(text(self.lang, "Имя")).color(p.text));
+                group_label(ui, p, text(self.lang, "Имя"));
                 ui.add_space(4.0);
                 text_field_named(
                     ui,
@@ -2924,7 +2970,7 @@ impl SettingsApp {
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(text(self.lang, "Команда")).color(p.text));
+                    group_label(ui, p, text(self.lang, "Команда"));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::button(
                             ui,
@@ -2967,7 +3013,7 @@ impl SettingsApp {
                     }
                 }
                 ui.add_space(8.0);
-                ui.label(RichText::new(text(self.lang, "Аргументы")).color(p.text));
+                group_label(ui, p, text(self.lang, "Аргументы"));
                 ui.add_space(4.0);
                 text_field_named(
                     ui,
@@ -3266,7 +3312,7 @@ impl SettingsApp {
             |_| 118.0,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(RichText::new(text(self.lang, "Шаблон")).color(p.text));
+                group_label(ui, p, text(self.lang, "Шаблон"));
                 ui.add_space(4.0);
                 let pattern_err = parsed.is_err() || duplicate;
                 text_field_named(
@@ -3323,7 +3369,7 @@ impl SettingsApp {
                 // файла — та же нативная кнопка «Обзор…», что у команды
                 // своей записи; ввод текстом равноправен.
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(text(self.lang, "Приложение-источник")).color(p.text));
+                    group_label(ui, p, text(self.lang, "Приложение-источник"));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::button(
                             ui,
@@ -3443,29 +3489,28 @@ impl SettingsApp {
                     }
                 }
                 ui.add_space(8.0);
-                ui.label(RichText::new(text(self.lang, "Действие")).color(p.text));
+                group_label(ui, p, text(self.lang, "Действие"));
                 ui.add_space(4.0);
-                let _ = widgets::segmented_full(
+                widgets::select(
                     ui,
                     &mut editor.action,
                     &[
                         (
                             crate::rules::RuleAction::Open,
-                            None,
                             text(self.lang, "Открыть сразу"),
                         ),
                         (
                             crate::rules::RuleAction::ShowPicker,
-                            None,
                             text(self.lang, "Показать выбор"),
                         ),
                         (
                             crate::rules::RuleAction::DoNothing,
-                            None,
                             text(self.lang, "Не открывать"),
                         ),
                     ],
+                    ui.available_width(),
                 );
+
                 ui.add_space(8.0);
                 // Окно приложения — режим запуска цели, не действие:
                 // доступно только известным поддерживаемым браузерам
@@ -4032,6 +4077,7 @@ impl SettingsApp {
                     Vec2::new(text_w, ROW_H),
                     Layout::top_down(Align::Min),
                     |ui| {
+                        ui.set_width(text_w);
                         ui.add_space(2.0);
                         let name_color = if hidden { p.faint } else { p.text };
                         let name_text =
@@ -4222,6 +4268,7 @@ impl SettingsApp {
                         Vec2::new(text_w, text_h),
                         Layout::top_down(Align::Min),
                         |ui| {
+                            ui.set_width(text_w);
                             ui.add_space(2.0);
                             let name_color = if hidden { p.faint } else { p.text };
                             let name_font = if hidden {
@@ -4381,6 +4428,7 @@ impl SettingsApp {
                                 Vec2::new(text_w, ROW_H),
                                 Layout::top_down(Align::Min),
                                 |ui| {
+                                    ui.set_width(text_w);
                                     ui.add_space(2.0);
                                     let name_color = if prof_hidden { p.faint } else { p.text };
                                     let name_text = fit_to_width(
@@ -4489,6 +4537,7 @@ impl SettingsApp {
                                 Vec2::new(text_w, ROW_H),
                                 Layout::top_down(Align::Min),
                                 |ui| {
+                                    ui.set_width(text_w);
                                     ui.add_space(2.0);
                                     let name_color = if single_hidden { p.faint } else { p.text };
                                     let name_text = fit_to_width(
@@ -4768,6 +4817,7 @@ impl SettingsApp {
                         Vec2::new(text_w, ROW_H),
                         Layout::top_down(Align::Min),
                         |ui| {
+                            ui.set_width(text_w);
                             ui.add_space(2.0);
                             let pattern_color = if dim { p.faint } else { p.text };
                             let pattern_font = anvil_ui::semibold(14.0);
@@ -4933,6 +4983,7 @@ impl SettingsApp {
                         Vec2::new(text_w, ROW_H),
                         Layout::top_down(Align::Min),
                         |ui| {
+                            ui.set_width(text_w);
                             ui.add_space(2.0);
                             let folder_font = anvil_ui::semibold(14.0);
                             let folder_text =
@@ -5512,7 +5563,7 @@ impl SettingsApp {
         // целиком: у кита тема — только ThemeChoice без нашего
         // HighContrastSystem, а свою тему с четвёртым сегментом и масштабом
         // шрифта кит не умеет. Секция «Обновления» ниже повторяет китовую.
-        // Значения — пилюлями справа (макет), выбор — меню с галочкой текущего.
+        // Справа — выпадающие списки одинаковой ширины.
         group_label(ui, p, anvil_ui::lang::tr(&ctx, "Оформление"));
         ui.add_space(6.0);
         let mut theme_cfg = self.config.theme;
@@ -5528,12 +5579,12 @@ impl SettingsApp {
                     .color(Palette::of(ui).text),
             );
         };
-        group_card_frame(p).show(ui, |ui| {
+        rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 row_label(ui, anvil_ui::lang::tr(&ctx, "Тема"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    appearance_changed = pill_select(
+                    appearance_changed = setting_select(
                         ui,
                         &mut theme_cfg,
                         &[
@@ -5557,33 +5608,33 @@ impl SettingsApp {
                     ) || appearance_changed;
                 });
             });
-            card_divider(ui, p, 0.0);
+            group_divider(ui, p);
             ui.horizontal(|ui| {
                 row_label(ui, anvil_ui::lang::tr(&ctx, "Язык"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    appearance_changed = pill_select(
+                    appearance_changed = setting_select(
                         ui,
                         &mut kit_lang,
                         &[(LangCfg::Ru, "Русский"), (LangCfg::En, "English")],
                     ) || appearance_changed;
                 });
             });
-            card_divider(ui, p, 0.0);
+            group_divider(ui, p);
             ui.horizontal(|ui| {
                 row_label(ui, text(lang, "Размер текста"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    appearance_changed = pill_select(
+                    appearance_changed = setting_select(
                         ui,
                         &mut font_scale,
                         &[(100_u8, "100%"), (125, "125%"), (150, "150%")],
                     ) || appearance_changed;
                 });
             });
-            card_divider(ui, p, 0.0);
+            group_divider(ui, p);
             ui.horizontal(|ui| {
                 row_label(ui, text(lang, "Плотность строк"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    appearance_changed = pill_select(
+                    appearance_changed = setting_select(
                         ui,
                         &mut picker_density,
                         &[
@@ -5596,11 +5647,11 @@ impl SettingsApp {
                     ) || appearance_changed;
                 });
             });
-            card_divider(ui, p, 0.0);
+            group_divider(ui, p);
             ui.horizontal(|ui| {
-                row_label(ui, text(lang, "Положение окна выбора"));
+                row_label(ui, text(lang, "Положение окна"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    appearance_changed = pill_select(
+                    appearance_changed = setting_select(
                         ui,
                         &mut picker_position,
                         &[
@@ -5633,76 +5684,53 @@ impl SettingsApp {
         let mut local_files = self.config.local_files;
         rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::switch(
+            help_switch(
                 ui,
+                lang,
                 &mut clean_tracking,
-                text(lang, "Очищать параметры отслеживания"),
+                text(lang, "Удалять рекламные метки"),
+                true,
+                &[text(lang, HELP_TRACKING), text(lang, HELP_WRAPPER)],
             );
-            ui.add_space(4.0);
-            widgets::note(
-                ui,
-                text(
-                    lang,
-                    "Удаляет utm_*, fbclid, gclid и другие рекламные метки до открытия; ссылки с распознанной подписью не трогает. Исходная ссылка доступна в окне выбора.",
-                ),
-            );
+
             group_divider(ui, p);
-            widgets::switch(
+            help_switch(
                 ui,
+                lang,
                 &mut unwrap_known_links,
-                text(lang, "Распаковывать известные редиректы"),
+                text(lang, "Раскрывать перенаправления"),
+                true,
+                &[text(lang, HELP_REDIRECT)],
             );
+
             group_divider(ui, p);
-            ui.add_enabled_ui(unwrap_known_links, |ui| {
-                widgets::switch(
-                    ui,
-                    &mut open_safelinks_directly,
-                    text(lang, "Открывать Outlook Safe Links напрямую"),
-                );
-            });
-            ui.add_space(4.0);
-            widgets::note(
+            help_switch(
                 ui,
-                text(
-                    lang,
-                    "Outlook Safe Links и Facebook распознаются локально: в окне выбора и правилах — настоящий адрес. Корпоративную ссылку по умолчанию открываем через Safe Links; напрямую — только этой опцией или переключением в окне выбора. Facebook открывается сразу на настоящий адрес.",
-                ),
+                lang,
+                &mut open_safelinks_directly,
+                text(lang, "Safe Links напрямую"),
+                unwrap_known_links,
+                &[text(lang, HELP_DIRECT)],
             );
-            ui.add_space(4.0);
-            widgets::note(
-                ui,
-                text(
-                    lang,
-                    "Очистка применяется к настоящему адресу внутри оболочки; пока открывается исходная оболочка, очищенная ссылка не обещается и не запускается.",
-                ),
-            );
+
             group_divider(ui, p);
-            widgets::switch(
+            help_switch(
                 ui,
+                lang,
                 &mut ask_on_rule_tie,
-                text(lang, "Спрашивать при совпадении нескольких правил"),
+                text(lang, "Спрашивать при ничьей правил"),
+                true,
+                &[text(lang, HELP_TIE)],
             );
-            ui.add_space(4.0);
-            widgets::note(
-                ui,
-                text(
-                    lang,
-                    "Если несколько правил совпали одинаково точно, но ведут в разные браузеры или профили, окно выбора покажет только их варианты; выключено — побеждает первое правило в списке, как раньше.",
-                ),
-            );
+
             group_divider(ui, p);
-            widgets::switch(
+            help_switch(
                 ui,
+                lang,
                 &mut local_files,
-                text(lang, "Локальные файлы (.html/.htm и file://)"),
-            );
-            ui.add_space(4.0);
-            widgets::note(
-                ui,
-                text(
-                    lang,
-                    "По умолчанию выключено. Когда включено, локальный .html/.htm файл или адрес file:// открывает окно выбора, а правило папки действует и на подпапки. Программа не регистрирует себя обработчиком файлов; сетевые (UNC) пути и несуществующие файлы не принимаются.",
-                ),
+                text(lang, "Открывать HTML-файлы"),
+                true,
+                &[text(lang, HELP_FILES)],
             );
         });
         let links_changed = (unwrap_known_links, open_safelinks_directly)
@@ -5712,11 +5740,11 @@ impl SettingsApp {
             );
         ui.add_space(14.0);
         // Настройка «если нет совпадений»: что делать без совпавшего
-        // правила. Значение — пилюлей справа, как в «Оформлении»; запасной
+        // правила. Значение — списком справа, как в «Оформлении»; запасной
         // браузер с профилем/контейнером — селектами редактора правила.
         // Цель хранится и при других режимах: уход с запасного режима и
         // возврат к нему выбор не стирают.
-        group_label(ui, p, text(lang, "Если нет совпадений"));
+        group_label(ui, p, text(lang, "Поведение"));
         ui.add_space(6.0);
         let mut no_match = self.config.no_match;
         let mut fallback_choice: usize = self
@@ -5750,29 +5778,36 @@ impl SettingsApp {
         let mut no_match_touched = false;
         rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                row_label(ui, text(lang, "Действие"));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    no_match_touched = pill_select(
-                        ui,
-                        &mut no_match,
-                        &[
-                            (
-                                crate::config::NoMatchAction::Picker,
-                                text(lang, "Окно выбора"),
-                            ),
-                            (
-                                crate::config::NoMatchAction::OnlyRunningBrowser,
-                                text(lang, "Единственный запущенный"),
-                            ),
-                            (
-                                crate::config::NoMatchAction::FallbackBrowser,
-                                text(lang, "Выбранный браузер"),
-                            ),
-                        ],
-                    ) || no_match_touched;
-                });
-            });
+            help_row(
+                ui,
+                lang,
+                text(lang, "Если нет правила"),
+                &[text(lang, HELP_FALLBACK)],
+                |ui| {
+                    row_label(ui, text(lang, "Если нет правила"));
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        no_match_touched = setting_select(
+                            ui,
+                            &mut no_match,
+                            &[
+                                (
+                                    crate::config::NoMatchAction::Picker,
+                                    text(lang, "Окно выбора"),
+                                ),
+                                (
+                                    crate::config::NoMatchAction::OnlyRunningBrowser,
+                                    text(lang, "Единственный запущенный"),
+                                ),
+                                (
+                                    crate::config::NoMatchAction::FallbackBrowser,
+                                    text(lang, "Выбранный браузер"),
+                                ),
+                            ],
+                        ) || no_match_touched;
+                    });
+                },
+            );
             if no_match == crate::config::NoMatchAction::FallbackBrowser {
                 group_divider(ui, p);
                 let fb_options: Vec<(usize, String)> = {
@@ -5784,12 +5819,16 @@ impl SettingsApp {
                 };
                 let fb_option_refs: Vec<(usize, &str)> =
                     fb_options.iter().map(|(i, s)| (*i, s.as_str())).collect();
-                anvil_ui::chrome::setting_row(ui, text(lang, "Запасной браузер"), |ui| {
-                    no_match_touched =
-                        widgets::select(ui, &mut fallback_choice, &fb_option_refs, 210.0)
-                            .changed()
-                            || no_match_touched;
-                });
+                anvil_ui::chrome::setting_row(
+                    ui,
+                    text(lang, "Запасной браузер"),
+                    |ui| {
+                        no_match_touched =
+                            widgets::select(ui, &mut fallback_choice, &fb_option_refs, 210.0)
+                                .changed()
+                                || no_match_touched;
+                    },
+                );
                 let fb_norm = if fallback_choice > 0 {
                     self.rows
                         .get(fallback_choice - 1)
@@ -5888,15 +5927,7 @@ impl SettingsApp {
                 } else {
                     None
                 };
-                }
-            ui.add_space(4.0);
-            widgets::note(
-                ui,
-                text(
-                    lang,
-                    "Если ни одно правило не совпало, а запустить нельзя однозначно, открывается окно выбора: несколько запущенных браузеров, недоступный запасной браузер или ошибка запуска. Удержанный Shift всегда показывает окно выбора.",
-                ),
-            );
+            }
         });
         let no_match_changed = no_match_touched
             && (no_match != self.config.no_match
@@ -5924,7 +5955,12 @@ impl SettingsApp {
         );
         rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            let hints = [
+                text(lang, HELP_CLIPBOARD),
+                text(lang, HELP_CONFLICT),
+                text(lang, HELP_SHORTCUT),
+            ];
+            help_row(ui, lang, text(lang, "Ссылка из буфера обмена"), &hints, |ui| {
                 ui.label(
                     RichText::new(text(lang, "Ссылка из буфера обмена"))
                         .font(anvil_ui::semibold(14.0))
@@ -5938,14 +5974,7 @@ impl SettingsApp {
                     widgets::mono(ui, &chosen, None);
                 });
             });
-            ui.add_space(4.0);
-            widgets::note(
-                ui,
-                text(
-                    lang,
-                    "Создаёт собственный ярлык в меню «Пуск» (программы → Switcheroo) с горячей клавишей: нажатие запускает Switcheroo с --clipboard, и только тогда читается буфер. Фонового процесса нет, чужие ярлыки не меняются.",
-                ),
-            );
+
             if self.clipboard_capture {
                 ui.add_space(4.0);
                 widgets::note(
@@ -6072,22 +6101,7 @@ impl SettingsApp {
                 }
                 None => {}
             }
-            ui.add_space(4.0);
-            widgets::note(
-                ui,
-                text(
-                    lang,
-                    "Если сочетание уже занято другой программой, Windows может не показать ошибку: ярлык создастся, но клавиша не сработает — выберите другое сочетание.",
-                ),
-            );
-            ui.add_space(4.0);
-            widgets::note(
-                ui,
-                text(
-                    lang,
-                    "Ярлык указывает на текущий exe: пересборка по тому же пути подхватится сама, после переезда exe нажмите «Обновить ярлык»; удалённый exe ярлык не запустит.",
-                ),
-            );
+
         });
         if record_clicked {
             self.clipboard_capture = !self.clipboard_capture;
@@ -6105,26 +6119,23 @@ impl SettingsApp {
         let updates_before = (common.check_updates, common.prerelease);
         rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::switch(
+            help_switch(
                 ui,
+                lang,
                 &mut common.check_updates,
                 anvil_ui::lang::tr(&ctx, "Проверять при запуске"),
+                true,
+                &[anvil_ui::lang::tr(&ctx, HELP_UPDATES)],
             );
+
             group_divider(ui, p);
-            ui.add_enabled_ui(common.check_updates, |ui| {
-                widgets::switch(
-                    ui,
-                    &mut common.prerelease,
-                    anvil_ui::lang::tr(&ctx, "Предлагать пред-выпуски"),
-                );
-            });
-            ui.add_space(4.0);
-            widgets::note(
+            help_switch(
                 ui,
-                anvil_ui::lang::tr(
-                    &ctx,
-                    "Программа сама узнаёт о новых версиях на GitHub. Больше ничего наружу не отправляет.",
-                ),
+                lang,
+                &mut common.prerelease,
+                anvil_ui::lang::tr(&ctx, "Предлагать пред-выпуски"),
+                common.check_updates,
+                &[text(lang, HELP_PRERELEASE)],
             );
         });
         let updates_changed = (common.check_updates, common.prerelease) != updates_before;
@@ -6517,15 +6528,13 @@ impl SettingsApp {
         let filtered = crate::journal::filter_entries(&self.journal_entries, &self.journal_query);
         rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::switch(ui, &mut enabled, text(lang, "Вести журнал решений"));
-            ui.add_space(4.0);
-            widgets::note(
-                ui,
-                text(
-                    lang,
-                    "Записывает время, источник, схему и хост адреса до и после подготовки, решившее правило или режим, цель (имя файла браузера) и итог запуска — локально, в journal.jsonl рядом с настройками (до 1 МиБ, со сдвинутой копией — до 2 МиБ). Путь, параметры и фрагмент адреса не пишутся; приватные и оконные запуски не записываются вовсе. Ошибка записи журнал молча пропускает и запуск не мешает.",
-                ),
+            help_switch(
+                ui, lang, &mut enabled, text(lang, "Вести журнал решений"), true,
+                &[text(lang, HELP_JOURNAL)],
             );
+            if !enabled && self.journal_entries.is_empty() && self.journal_bytes == 0 && self.journal_result.is_none() {
+                return;
+            }
             group_divider(ui, p);
             // Путь файла и счётчики — тем же приёмом, что путь копии в
             // «Данных»: моноширинно по ширине карточки, полный — в подсказке.
@@ -6781,6 +6790,11 @@ impl SettingsApp {
             .fill(p.bg)
             .inner_margin(Margin::same(14))
             .show(ui, |ui| {
+                ui.label(
+                    RichText::new("Switcheroo")
+                        .font(anvil_ui::semibold(18.0))
+                        .color(p.text),
+                );
                 settings_tabs(ui, &p, lang, &mut self.tab);
                 ui.add_space(12.0);
                 if let Some(err) = self.save_error.clone() {
@@ -7085,6 +7099,56 @@ pub fn run_screenshots(shots: Shots) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_click_expands_and_collapses_without_changing_the_switch() {
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut value = false;
+        let mut frame = |click: Option<egui::Pos2>| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(400.0, 250.0),
+                )),
+                ..Default::default()
+            };
+            if let Some(pos) = click {
+                input.events.push(egui::Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
+            let mut target = egui::Pos2::ZERO;
+            let mut height = 0.0;
+            let mut output = ctx.run_ui(input, |ui| {
+                let top = ui.cursor().top();
+                target = egui::pos2(ui.max_rect().right() - 15.0, top + 15.0);
+                help_switch(
+                    ui,
+                    Lang::Ru,
+                    &mut value,
+                    "Safe Links напрямую",
+                    true,
+                    &[HELP_DIRECT],
+                );
+                height = ui.cursor().top() - top;
+            });
+            output.textures_delta.clear();
+            (height, target, value)
+        };
+        let (closed, target, _) = frame(None);
+        let (expanded, _, on) = frame(Some(target));
+        assert!(expanded > closed && !on);
+        let (collapsed, _, on) = frame(Some(target));
+        assert_eq!(collapsed, closed);
+        assert!(!on);
+    }
 
     #[test]
     fn recorded_hotkey_maps_keys_and_requires_a_modifier() {
@@ -7757,12 +7821,12 @@ mod tests {
         for (ask, tie_line, verdict) in [
             (
                 true,
-                "Спрашивать при совпадении нескольких правил: включено — откроется окно выбора только с вариантами ничьи; «Показать все» вернёт полный список.",
+                "Спрашивать при ничьей правил: включено — откроется окно выбора только с вариантами ничьи; «Показать все» вернёт полный список.",
                 "ничья равной силы — вариант в окне выбора",
             ),
             (
                 false,
-                "Спрашивать при совпадении нескольких правил: выключено — побеждает первое правило в списке: example.com → chrome.exe",
+                "Спрашивать при ничьей правил: выключено — побеждает первое правило в списке: example.com → chrome.exe",
                 "ничья равной силы — решает порядок списка",
             ),
         ] {
@@ -8037,11 +8101,7 @@ mod tests {
         ] {
             for (idx, _) in source.match_indices(marker.as_str()) {
                 checked += 1;
-                let mut end = source.len().min(idx + 800);
-                while !source.is_char_boundary(end) {
-                    end -= 1;
-                }
-                let tail = &source[idx..end];
+                let tail = &source[idx..source.floor_char_boundary(idx + 800)];
                 let body = tail.split("});").next().unwrap_or(tail);
                 assert!(
                     !body.contains(needle.as_str()),
