@@ -718,6 +718,82 @@ pub fn privacy_gate(
     PrivacyGate::Allowed
 }
 
+/// Известный Chromium-браузер, поддерживающий запуск отдельным окном
+/// приложения (`--app=URL`, без панелей): Chrome, Chromium, Brave (включая
+/// Beta/Nightly по пути), Vivaldi и Edge. Свои записи (`is_custom`) не
+/// поддерживаются даже при известном имени exe — как приватный флаг, режим
+/// окна приложения им не обещаем. Opera и Firefox семейства сюда не входят.
+pub fn app_window_supported(exe: &str, is_custom: bool) -> bool {
+    if is_custom {
+        return false;
+    }
+    let lower = normalize_exe(exe);
+    if lower.contains("brave-browser-beta") || lower.contains("brave-browser-nightly") {
+        return true;
+    }
+    matches!(
+        exe_stem(exe).as_str(),
+        "chrome" | "chromium" | "brave" | "vivaldi" | "msedge"
+    )
+}
+
+/// Итог проверки запуска отдельным окном приложения перед любым запуском.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppGate {
+    /// Запуск окном приложения разрешён: `--app=URL` можно передать.
+    Allowed,
+    /// Выбор несёт контейнер: окно приложения Chromium контейнеров не знает.
+    BlockedByContainer,
+    /// Браузер не входит в известные поддерживаемые (неизвестный stem, своя
+    /// запись или не-Chromium семейство): режим не обещаем и обычный запуск
+    /// вместо него молча не подставляем.
+    BlockedUnknownBrowser,
+}
+
+/// Гейт окна приложения для разрешённого выбора picker: вызывающий при любом
+/// `Blocked*` сообщает ограничение и ничего не запускает — ни URL, ни MRU,
+/// ни правило. Без флага окна приложения гейт всегда пропускает выбор.
+/// Контейнер проверяется раньше браузера: его сообщение точнее.
+pub fn app_gate(
+    choice: &Choice,
+    disc: &Discovered,
+    exe: &str,
+    is_custom: bool,
+    app: bool,
+) -> AppGate {
+    if !app {
+        return AppGate::Allowed;
+    }
+    if resolve_choice(choice, disc).container_name.is_some() {
+        return AppGate::BlockedByContainer;
+    }
+    if disc.family != Some(Family::Chromium) || !app_window_supported(exe, is_custom) {
+        return AppGate::BlockedUnknownBrowser;
+    }
+    AppGate::Allowed
+}
+
+/// Тот же гейт для уже разрешённого правилом запуска: контейнер виден по
+/// [`ResolvedLaunch`], семейство и поддержка — по обнаружению и exe.
+pub fn app_gate_resolved(
+    resolved: &ResolvedLaunch,
+    disc: &Discovered,
+    exe: &str,
+    is_custom: bool,
+    app: bool,
+) -> AppGate {
+    if !app {
+        return AppGate::Allowed;
+    }
+    if resolved.container_name.is_some() {
+        return AppGate::BlockedByContainer;
+    }
+    if disc.family != Some(Family::Chromium) || !app_window_supported(exe, is_custom) {
+        return AppGate::BlockedUnknownBrowser;
+    }
+    AppGate::Allowed
+}
+
 /// Как [`resolve_choice`], но при приватном запуске приватный флаг идёт после
 /// аргументов профиля и перед URL (порядок mortenn `LaunchArguments.Build`).
 /// Только часть после гейта [`privacy_gate`]: без известного флага добавляет
@@ -1228,6 +1304,7 @@ mod tests {
             }),
             action: crate::rules::RuleAction::Open,
             source_exe: None,
+            app_window: false,
         };
         assert_eq!(
             resolve_rule(&missing, &disc, Some(&prefs)).0,
@@ -1244,6 +1321,7 @@ mod tests {
             }),
             action: crate::rules::RuleAction::Open,
             source_exe: None,
+            app_window: false,
         };
         let (status, resolved) = resolve_rule(&ok, &disc, Some(&prefs));
         assert_eq!(status, RuleResolve::Launch);
@@ -1437,6 +1515,121 @@ mod tests {
     }
 
     #[test]
+    fn app_window_supported_only_known_chromium_not_custom() {
+        for exe in [
+            r"C:\X\chrome.exe",
+            r"C:\X\CHROME.EXE",
+            r"C:\X\chromium.exe",
+            r"C:\X\brave.exe",
+            r"C:\BraveSoftware\Brave-Browser-Beta\Application\brave.exe",
+            r"C:\BraveSoftware\Brave-Browser-Nightly\Application\brave.exe",
+            r"C:\X\vivaldi.exe",
+            r"C:\X\msedge.exe",
+        ] {
+            assert!(app_window_supported(exe, false), "{exe}");
+            assert!(!app_window_supported(exe, true), "своя запись: {exe}");
+        }
+        for exe in [
+            r"C:\X\firefox.exe",
+            r"C:\X\zen.exe",
+            r"C:\X\opera.exe",
+            r"C:\X\arc.exe",
+            "",
+        ] {
+            assert!(!app_window_supported(exe, false), "{exe}");
+        }
+    }
+
+    #[test]
+    fn app_gate_allows_chromium_profile_and_blocks_unsupported() {
+        let mut disc = disc_chromium();
+        disc.family = Some(Family::Chromium);
+        let profile = Choice {
+            browser: 0,
+            kind: ChoiceKind::Profile,
+            profile: Some("Profile 1".to_string()),
+            container: None,
+            explicit: true,
+        };
+        assert_eq!(
+            app_gate(&profile, &disc, r"C:\X\chrome.exe", false, true),
+            AppGate::Allowed
+        );
+        // Без флага окна приложения гейт пропускает любой выбор.
+        assert_eq!(
+            app_gate(&profile, &disc, r"C:\X\firefox.exe", false, false),
+            AppGate::Allowed
+        );
+        // Не-Chromium семейство, неизвестный stem, своя запись и пустой exe.
+        let firefox_disc = Discovered {
+            family: Some(Family::Firefox),
+            ..Discovered::default()
+        };
+        assert_eq!(
+            app_gate(&profile, &firefox_disc, r"C:\X\firefox.exe", false, true),
+            AppGate::BlockedUnknownBrowser
+        );
+        assert_eq!(
+            app_gate(&profile, &disc, r"C:\X\arc.exe", false, true),
+            AppGate::BlockedUnknownBrowser
+        );
+        assert_eq!(
+            app_gate(&profile, &disc, r"C:\X\chrome.exe", true, true),
+            AppGate::BlockedUnknownBrowser
+        );
+        assert_eq!(
+            app_gate(&profile, &disc, "", false, true),
+            AppGate::BlockedUnknownBrowser
+        );
+        // Контейнер блокирует раньше браузера — даже у неизвестного stem.
+        let mut with_container = disc.clone();
+        with_container.containers = vec![(
+            "Profile 1".to_string(),
+            vec![DiscoveredContainer {
+                id: "2".into(),
+                name: "Finance".into(),
+                color: None,
+            }],
+        )];
+        let container_choice = Choice {
+            container: Some("2".to_string()),
+            ..profile.clone()
+        };
+        assert_eq!(
+            app_gate(
+                &container_choice,
+                &with_container,
+                r"C:\X\chrome.exe",
+                false,
+                true
+            ),
+            AppGate::BlockedByContainer
+        );
+        assert_eq!(
+            app_gate(
+                &container_choice,
+                &with_container,
+                r"C:\X\arc.exe",
+                false,
+                true
+            ),
+            AppGate::BlockedByContainer
+        );
+        // Разрешённый правилом запуск: тот же гейт по разрешённому результату.
+        let resolved = resolve_choice(&profile, &disc);
+        assert_eq!(
+            app_gate_resolved(&resolved, &disc, r"C:\X\msedge.exe", false, true),
+            AppGate::Allowed
+        );
+        let mut container_resolved = resolved.clone();
+        container_resolved.container_name = Some("Finance".to_string());
+        assert_eq!(
+            app_gate_resolved(&container_resolved, &disc, r"C:\X\chrome.exe", false, true),
+            AppGate::BlockedByContainer
+        );
+    }
+
+    #[test]
     fn privacy_gate_allows_supported_and_plain_choices() {
         let disc = disc_chromium();
         let browser = Choice {
@@ -1607,6 +1800,7 @@ mod tests {
             }),
             action: crate::rules::RuleAction::ShowPicker,
             source_exe: None,
+            app_window: false,
         };
         let hit = rule_target_choice(3, &rule("Profile 1", None), &disc, None).unwrap();
         assert_eq!(hit.browser, 3);

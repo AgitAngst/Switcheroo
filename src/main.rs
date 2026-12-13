@@ -213,7 +213,9 @@ fn run_url(message: ipc::Incoming) -> ExitCode {
 }
 
 /// Один проход маршрута ссылки: правила решают до окна выбора. Совпало и exe
-/// существует — прямой запуск без окна; ошибка запуска — окно выбора с
+/// существует — прямой запуск без окна (правило с окном приложения — только
+/// поддерживаемому браузеру и только через `--app=URL`, см. гейт в
+/// `profiles::app_gate_resolved`); ошибка запуска — окно выбора с
 /// предвыбором браузера правила (если он виден в списке), недоступный браузер
 /// или отсутствие совпадения — окно выбора как раньше. Действие правила
 /// «Не открывать» завершает запуск без окна и без открытия; «Показать выбор»
@@ -269,12 +271,43 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                         let prefs = config.profiles_for(target_norm).cloned();
                         profiles::rule_target_choice(idx, hit.rule, &disc, prefs.as_ref())
                     });
+                    // Окно приложения из предвыбора: намерение несёт только
+                    // поддерживаемая комбинация (известный браузер, не своя
+                    // запись, без контейнера в профиле правила). Действие
+                    // «Не открывать» окна приложения не несёт — оно сюда
+                    // попадает только вынужденным picker по Shift, и выбор
+                    // там запускается обычным путём.
+                    let app_preselect = if hit.rule.app_window
+                        && hit.rule.action != rules::RuleAction::DoNothing
+                        && hit
+                            .rule
+                            .profile
+                            .as_ref()
+                            .is_none_or(|pr| pr.container.is_none())
+                    {
+                        picked_idx.and_then(|idx| {
+                            let browser = &picked[idx];
+                            let is_custom = config
+                                .custom
+                                .iter()
+                                .any(|c| config::custom_norm(&c.command) == target_norm);
+                            profiles::app_window_supported(&browser.exe, is_custom).then_some(
+                                picker::AppPreselect {
+                                    browser: idx,
+                                    profile: hit.rule.profile.clone(),
+                                },
+                            )
+                        })
+                    } else {
+                        None
+                    };
                     let (code, retry) = picker::run_picker_with_preselect(
                         prepared,
                         picked,
                         config,
                         picked_idx.unwrap_or(0),
                         preselect,
+                        app_preselect,
                         empty_reason,
                     );
                     return picker_step(code, retry);
@@ -286,14 +319,20 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                 .iter()
                 .find(|b| browsers::normalize_exe(&b.exe) == target_norm)
             {
+                // Намерение окна приложения уходит в fallback-picker только
+                // после отказа спауна поддерживаемого запуска (повтор из
+                // picker покажет ту же ошибку); неподдерживаемая комбинация
+                // намерение в picker не несёт — там выбор запускается обычно.
+                let mut app_fallback: Option<picker::AppPreselect> = None;
+                let mut app_fallback_preselect: Option<profiles::Choice> = None;
                 if browser.exists {
                     // Свои записи профилей не имеют (P5): правило на свою запись
                     // с профилем уходит в picker (профиль не найден).
-                    let disc = if config
+                    let is_custom = config
                         .custom
                         .iter()
-                        .any(|c| config::custom_norm(&c.command) == target_norm)
-                    {
+                        .any(|c| config::custom_norm(&c.command) == target_norm);
+                    let disc = if is_custom {
                         profiles::Discovered::default()
                     } else {
                         profiles::discover(browser)
@@ -303,20 +342,74 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                         profiles::resolve_rule(hit.rule, &disc, prefs.as_ref());
                     if status == profiles::RuleResolve::Launch {
                         let launch_url = prepared.launch_url().to_string();
-                        let transformed = resolved
-                            .container_name
-                            .as_ref()
-                            .map(|name| profiles::container_url(&launch_url, name));
-                        match browsers::launch_choice(
-                            browser,
-                            &launch_url,
-                            &resolved.args,
-                            transformed.as_deref(),
-                            &browsers::current_env(),
-                        ) {
-                            Ok(_child) => return RouteStep::Done(ExitCode::SUCCESS),
-                            Err(err) => {
-                                eprintln!("switcheroo: rule launch failed: {err}");
+                        if hit.rule.app_window {
+                            // Окно приложения: только поддерживаемая комбинация
+                            // и только гейтом — неподдерживаемое правило прямого
+                            // запуска не делает (ни окном, ни обычным путём).
+                            match profiles::app_gate_resolved(
+                                &resolved,
+                                &disc,
+                                &browser.exe,
+                                is_custom,
+                                true,
+                            ) {
+                                profiles::AppGate::Allowed => {
+                                    match browsers::launch_app_choice(
+                                        browser,
+                                        &launch_url,
+                                        &resolved.args,
+                                        &browsers::current_env(),
+                                    ) {
+                                        Ok(_child) => return RouteStep::Done(ExitCode::SUCCESS),
+                                        Err(err) => {
+                                            eprintln!("switcheroo: rule app launch failed: {err}");
+                                            if let Some(idx) = picked.iter().position(|b| {
+                                                browsers::normalize_exe(&b.exe) == target_norm
+                                            }) {
+                                                app_fallback = Some(picker::AppPreselect {
+                                                    browser: idx,
+                                                    profile: hit.rule.profile.clone(),
+                                                });
+                                                app_fallback_preselect =
+                                                    profiles::rule_target_choice(
+                                                        idx,
+                                                        hit.rule,
+                                                        &disc,
+                                                        prefs.as_ref(),
+                                                    );
+                                            }
+                                        }
+                                    }
+                                }
+                                profiles::AppGate::BlockedByContainer => {
+                                    eprintln!(
+                                        "switcheroo: app window in a container is unavailable \
+                                         for this rule; falling back to the picker"
+                                    );
+                                }
+                                profiles::AppGate::BlockedUnknownBrowser => {
+                                    eprintln!(
+                                        "switcheroo: app window is not supported for this \
+                                         rule's browser; falling back to the picker"
+                                    );
+                                }
+                            }
+                        } else {
+                            let transformed = resolved
+                                .container_name
+                                .as_ref()
+                                .map(|name| profiles::container_url(&launch_url, name));
+                            match browsers::launch_choice(
+                                browser,
+                                &launch_url,
+                                &resolved.args,
+                                transformed.as_deref(),
+                                &browsers::current_env(),
+                            ) {
+                                Ok(_child) => return RouteStep::Done(ExitCode::SUCCESS),
+                                Err(err) => {
+                                    eprintln!("switcheroo: rule launch failed: {err}");
+                                }
                             }
                         }
                     }
@@ -325,8 +418,19 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                     .iter()
                     .position(|b| browsers::normalize_exe(&b.exe) == target_norm)
                     .unwrap_or(0);
-                let (code, retry) =
-                    picker::run_picker(prepared, picked, config, selected, empty_reason);
+                let (code, retry) = if app_fallback.is_some() {
+                    picker::run_picker_with_preselect(
+                        prepared,
+                        picked,
+                        config,
+                        selected,
+                        app_fallback_preselect,
+                        app_fallback,
+                        empty_reason,
+                    )
+                } else {
+                    picker::run_picker(prepared, picked, config, selected, empty_reason)
+                };
                 return picker_step(code, retry);
             }
         }
@@ -524,6 +628,7 @@ mod tests {
             profile: None,
             action: rules::RuleAction::Open,
             source_exe: None,
+            app_window: false,
         };
         let mut specific = generic.clone();
         specific.pattern = "example.com:8443/docs/*".to_string();
