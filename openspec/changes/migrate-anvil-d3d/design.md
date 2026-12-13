@@ -24,7 +24,7 @@
 - `accent.rs` и модули иконок ссылаются на `eframe::egui::*` — принятый
   дизайн эти импорты сохраняет; меняется только создание окна и цикл.
 
-У `anvil-d3d` (`E:\dev_personal\Anvil`, крейт набора с 0.7.0; в теге
+У `anvil-d3d` (локальный чекаут Anvil вне этого репозитория, крейт набора с 0.7.0; в теге
 `kit-v1.1.0` тождествен main по `crates/anvil-d3d` и `crates/anvil-ui`):
 `Config{title,size,position(физические px),decorations,resizable,
 always_on_top,skip_taskbar,active}` + `Config::popup`, `Content{ui, clear,
