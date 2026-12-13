@@ -617,6 +617,114 @@ fn physical_workareas() -> Vec<PhysicalWorkArea> {
     Vec::new()
 }
 
+/// Монитор для окна снимка: полный физический размер (не рабочая область)
+/// и native scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhysicalMonitor {
+    pub w: u32,
+    pub h: u32,
+    pub scale: f32,
+}
+
+/// Потолок окна снимка в точках создания окна — как у прежнего eframe
+/// (`clamp_size_to_monitor_size`, по умолчанию включён): полный размер
+/// самого большого монитора в точках, физический размер / native scale.
+/// `size` — точки до умножения на native scale; масштаб `--scale` в них уже
+/// входит (`accent::builder_size`), поэтому второй раз его применять нельзя:
+/// на 2560×1440 при 125% DPI получалось бы 768 pt (960 px) вместо прежних
+/// 1152 pt (1440 px). Без мониторов размер не меняется.
+pub fn shot_size_cap(size: (f32, f32), monitors: &[PhysicalMonitor]) -> (f32, f32) {
+    if monitors.is_empty() || !size.0.is_finite() || !size.1.is_finite() {
+        return size;
+    }
+    let mut cap = (0.0f32, 0.0f32);
+    for monitor in monitors {
+        let scale = if monitor.scale.is_finite() && monitor.scale > 0.0 {
+            monitor.scale
+        } else {
+            1.0
+        };
+        cap.0 = cap.0.max(monitor.w as f32 / scale);
+        cap.1 = cap.1.max(monitor.h as f32 / scale);
+    }
+    if cap.0 <= 0.0 || cap.1 <= 0.0 {
+        return size;
+    }
+    (size.0.min(cap.0), size.1.min(cap.1))
+}
+
+/// Размер окна снимка с прежним потолком eframe: полный размер самого
+/// большого монитора в точках, готовый PNG не обрезается. На non-Windows
+/// окно снимка режет сам eframe — размер возвращается как есть.
+pub fn screenshot_size(size: [f32; 2]) -> [f32; 2] {
+    let monitors = physical_monitors();
+    let (w, h) = shot_size_cap((size[0], size[1]), &monitors);
+    [w, h]
+}
+
+/// Все мониторы: полный физический размер и native scale каждого (не
+/// рабочая область: eframe режет окно снимка по полному размеру).
+#[cfg(windows)]
+fn physical_monitors() -> Vec<PhysicalMonitor> {
+    use windows_sys::Win32::Foundation::{LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    };
+    use windows_sys::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+        SetThreadDpiAwarenessContext,
+    };
+    unsafe extern "system" fn collect(
+        monitor: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        data: LPARAM,
+    ) -> i32 {
+        unsafe {
+            let monitors = &mut *(data as *mut Vec<PhysicalMonitor>);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return 1;
+            }
+            let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+            let scale = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0
+                && dpi_x > 0
+            {
+                dpi_x as f32 / 96.0
+            } else {
+                1.0
+            };
+            let full = info.rcMonitor;
+            monitors.push(PhysicalMonitor {
+                w: (full.right - full.left).max(0) as u32,
+                h: (full.bottom - full.top).max(0) as u32,
+                scale,
+            });
+            1
+        }
+    }
+    let mut monitors: Vec<PhysicalMonitor> = Vec::new();
+    unsafe {
+        let prev = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(collect),
+            &mut monitors as *mut Vec<PhysicalMonitor> as LPARAM,
+        );
+        SetThreadDpiAwarenessContext(prev);
+    }
+    monitors
+}
+
+#[cfg(not(windows))]
+fn physical_monitors() -> Vec<PhysicalMonitor> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1114,5 +1222,89 @@ mod tests {
                 "y={y}"
             );
         }
+    }
+
+    // Потолок окна снимка — прежний eframe: полный размер монитора в точках
+    // (физический / native scale), без повторного применения `--scale`.
+    // Приёмка 13.12.2026: 2560×1440, 125% DPI, `--scale 1.5` — error и
+    // save-error дают 825×1440 (было 825×1536 без потолка).
+
+    const SHOT_MONITOR: PhysicalMonitor = PhysicalMonitor {
+        w: 2560,
+        h: 1440,
+        scale: 1.25,
+    };
+
+    #[test]
+    fn shot_size_cap_does_not_apply_shot_scale_twice() {
+        // Окно error при 1.5: 660×1228.8 точки; прежний eframe резал по
+        // 1152 pt (1440 / 1.25). Деление ещё и на 1.5 дало бы 768 pt (960 px).
+        let (w, h) = shot_size_cap((660.0, 1228.8), &[SHOT_MONITOR]);
+        assert_eq!((w, h), (660.0, 1152.0));
+        assert!((h * 1.25 - 1440.0).abs() < 0.01, "физическая высота 1440");
+        assert_ne!(h, 768.0, "масштаб снимка не применяется второй раз");
+        assert!((w * 1.25 - 825.0).abs() < 0.01, "ширина не менялась");
+    }
+
+    #[test]
+    fn shot_size_cap_keeps_scenes_that_fit() {
+        // Обычные сцены при 1.5 (list 660×1030.4, error без потолка не
+        // влезает, help-min 660×...): то, что ниже 1152 pt, не меняется.
+        assert_eq!(
+            shot_size_cap((660.0, 1030.4), &[SHOT_MONITOR]),
+            (660.0, 1030.4)
+        );
+        assert_eq!(
+            shot_size_cap((440.0, 720.0), &[SHOT_MONITOR]),
+            (440.0, 720.0)
+        );
+        // 100% DPI и масштаб 1.0: потолок 2048×1152 точек, всё прежнее.
+        let monitor = PhysicalMonitor {
+            w: 2560,
+            h: 1440,
+            scale: 1.0,
+        };
+        assert_eq!(shot_size_cap((660.0, 1228.8), &[monitor]), (660.0, 1228.8));
+    }
+
+    #[test]
+    fn shot_size_cap_takes_largest_monitor_in_points() {
+        // Три монитора: 1920×1080@100% (1920×1080), основной
+        // 2560×1440@125% (2048×1152), 3840×2160@200% (1920×1080). Потолок —
+        // максимум по осям (как `largest_monitor_point_size` eframe).
+        let monitors = [
+            PhysicalMonitor {
+                w: 1920,
+                h: 1080,
+                scale: 1.0,
+            },
+            SHOT_MONITOR,
+            PhysicalMonitor {
+                w: 3840,
+                h: 2160,
+                scale: 2.0,
+            },
+        ];
+        assert_eq!(shot_size_cap((3000.0, 1500.0), &monitors), (2048.0, 1152.0));
+        // Вторичный монитор крупнее по точкам — его потолок и побеждает.
+        let second = [
+            SHOT_MONITOR,
+            PhysicalMonitor {
+                w: 3840,
+                h: 2160,
+                scale: 1.0,
+            },
+        ];
+        assert_eq!(shot_size_cap((5000.0, 3000.0), &second), (3840.0, 2160.0));
+    }
+
+    #[test]
+    fn shot_size_cap_without_monitors_keeps_size() {
+        assert_eq!(shot_size_cap((660.0, 1228.8), &[]), (660.0, 1228.8));
+        let (w, h) = shot_size_cap((f32::NAN, 1228.8), &[SHOT_MONITOR]);
+        assert!(
+            w.is_nan() && h == 1228.8,
+            "NaN-размер возвращается как есть"
+        );
     }
 }

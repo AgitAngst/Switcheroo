@@ -1209,6 +1209,9 @@ pub(crate) struct ShotItem {
 
 /// Очередь снимков `--screenshot`: сцена, язык, тёмная ли тема, куда сохранить.
 pub struct Shots {
+    /// Размер окна снимка в точках до native scale: база сцены × `--scale`
+    /// (`accent::builder_size`). Окно дополнительно режется полным размером
+    /// монитора, как прежний eframe (`cursor_placement::screenshot_size`).
     pub(crate) size: [f32; 2],
     /// Читается eframe-путём снимков (не-Windows); на Windows поле не нужно.
     #[cfg_attr(windows, allow(dead_code))]
@@ -6558,13 +6561,17 @@ pub fn run_screenshots(shots: Shots) -> ExitCode {
     if shots.scene() == Scene::Settings {
         return crate::settings::run_screenshots(shots);
     }
+    // Прежний контракт размеров PNG: eframe резал окно снимка по полному
+    // размеру самого большого монитора в точках (на 2560×1440 при 125% DPI
+    // потолок 1152 pt = 1440 px). Окно снимка режется до создания, готовый
+    // PNG не обрезается; живое окно выбора не затрагивается.
+    let size = crate::cursor_placement::screenshot_size(shots.size);
     #[cfg(windows)]
     let result = {
         // Те же значения, что у прежнего ViewportBuilder ниже: окно за
         // экраном ([-4000, -4000] логических), без панели задач и без
         // изменения размера; `screenshot` — пометка оболочки D3D для снимков.
         let failed = shots.failed.clone();
-        let size = shots.size;
         let options = crate::d3d::Options {
             title: "Switcheroo screenshots".to_string(),
             size: egui::vec2(size[0], size[1]),
@@ -6597,7 +6604,7 @@ pub fn run_screenshots(shots: Shots) -> ExitCode {
         let mut options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_title("Switcheroo screenshots")
-                .with_inner_size(shots.size)
+                .with_inner_size(size)
                 .with_position([-4000.0, -4000.0])
                 .with_taskbar(false)
                 .with_resizable(false),

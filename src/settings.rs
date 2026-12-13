@@ -6983,13 +6983,16 @@ pub fn run_settings(config: Settings) -> Result<Option<crate::ipc::Incoming>, Ex
 /// Запуск окна настроек для снимков `--screenshot --scene settings`.
 pub fn run_screenshots(shots: Shots) -> ExitCode {
     let failed = shots.failed.clone();
+    // Как в picker: окно снимка ограничено полным размером самого большого
+    // монитора в точках — прежний контракт eframe, живое окно не трогается.
+    let size = crate::cursor_placement::screenshot_size(shots.size);
     // Windows: то же снимковое окно на Direct3D за экраном (`screenshot:
     // true` — снимок кадра по команде egui, позиция логическая).
     #[cfg(windows)]
     let result = {
         let options = crate::d3d::Options {
             title: "Switcheroo screenshots".to_string(),
-            size: Vec2::new(shots.size[0], shots.size[1]),
+            size: Vec2::new(size[0], size[1]),
             min: None,
             max: None,
             position: Some(egui::Pos2::new(-4000.0, -4000.0)),
@@ -7019,7 +7022,7 @@ pub fn run_screenshots(shots: Shots) -> ExitCode {
         let mut options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_title("Switcheroo screenshots")
-                .with_inner_size(shots.size)
+                .with_inner_size(size)
                 .with_position([-4000.0, -4000.0])
                 .with_taskbar(false)
                 .with_resizable(false),
