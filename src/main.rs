@@ -438,10 +438,14 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
     let lower = url.to_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
         // Единый резолвер полного адреса и источника (CLI-вход; IPC-путь в
-        // picker идёт тем же вызовом по принятому сообщению).
-        let hit =
-            rules::best_rule_for_url_source(&url, &config.rules, prepared.source_exe.as_deref())
-                .map(|m| m.rule);
+        // Единый резолвер полного адреса и источника (CLI-вход; IPC-путь в
+        // picker идёт тем же вызовом по принятому сообщению). Ничья разных
+        // целей при спрашивающей настройке решается ядром в окно выбора
+        // (`RuleTie`, без прямого запуска, подавления и запасной настройки:
+        // совпавшее правило старше «если нет совпадений»), picker внутри
+        // сам отфильтрует соперничающие варианты.
+        let resolution =
+            rules::resolution_for_url_source(&url, &config.rules, prepared.source_exe.as_deref());
         // Кандидаты ядра: полный список для прямого запуска (как раньше у
         // правил), видимость — по picker-списку, запущенность — один
         // свежий снимок процессов на этот вход.
@@ -454,8 +458,9 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
         let decision = {
             let full_ref = &full;
             let config_ref = &config;
-            no_match::decide(
-                hit,
+            no_match::decide_resolution(
+                &resolution,
+                config.ask_on_rule_tie,
                 prepared.force_picker,
                 config.no_match,
                 config.no_match_fallback.as_ref(),
@@ -842,6 +847,124 @@ mod tests {
                 app_window: false,
             },
             "без правила буфер предвыбирает запасной браузер без app"
+        );
+    }
+
+    #[test]
+    fn tie_route_asks_instead_of_launch_or_suppress_and_old_first_keeps_order() {
+        // Слияние #12 поверх единого ядра #10 (main): ничья разных целей при
+        // спрашивающем режиме — всегда окно (`RuleTie`, предвыбор первого),
+        // и без Shift, и с ним (Shift/буфер из `--clipboard` — тот же отказ
+        // от прямого запуска); выключено — прежний порядок первого правила.
+        let mk = |target: &str, action: rules::RuleAction| rules::Rule {
+            pattern: "example.com".to_string(),
+            target: target.to_string(),
+            enabled: true,
+            profile: None,
+            action,
+            source_exe: None,
+            app_window: false,
+        };
+        let decide = |rules: &[rules::Rule], ask: bool, force: bool| {
+            let resolution = rules::resolution_for_url_source("https://example.com/", rules, None);
+            let candidates: Vec<crate::no_match::Candidate> = rules
+                .iter()
+                .map(|rule| crate::no_match::Candidate {
+                    norm: rule.target.clone(),
+                    exists: true,
+                    picker_visible: true,
+                    running: false,
+                })
+                .collect();
+            crate::no_match::decide_resolution(
+                &resolution,
+                ask,
+                force,
+                crate::config::NoMatchAction::Picker,
+                None,
+                &candidates,
+                |_, _| true,
+            )
+        };
+        let rules = [
+            mk("first", rules::RuleAction::Open),
+            mk("second", rules::RuleAction::Open),
+        ];
+        assert_eq!(
+            decide(&rules, true, false),
+            crate::no_match::RouteDecision::Picker {
+                preselect: Some(crate::no_match::PreselectTarget {
+                    target: "first".to_string(),
+                    profile: None,
+                }),
+                reason: crate::no_match::PickerReason::RuleTie,
+                app_window: false,
+            }
+        );
+        assert!(matches!(
+            decide(&rules, true, true),
+            crate::no_match::RouteDecision::Picker {
+                reason: crate::no_match::PickerReason::RuleTie,
+                ..
+            }
+        ));
+        assert!(matches!(
+            decide(&rules, false, false),
+            crate::no_match::RouteDecision::Direct {
+                target,
+                cause: crate::no_match::DirectCause::Rule,
+                ..
+            } if target == "first"
+        ));
+        // Ничья с «Не открывать» первым: спрашивающий режим не подавляет
+        // молча и не запускает чужую цель; старый порядок — подавление.
+        let rules = [
+            mk("first", rules::RuleAction::DoNothing),
+            mk("second", rules::RuleAction::Open),
+        ];
+        assert!(matches!(
+            decide(&rules, true, false),
+            crate::no_match::RouteDecision::Picker {
+                reason: crate::no_match::PickerReason::RuleTie,
+                ..
+            }
+        ));
+        assert_eq!(
+            decide(&rules, false, false),
+            crate::no_match::RouteDecision::Suppress
+        );
+        // Без ничьей прежняя матрица действий и Shift на месте.
+        let single = [mk("only", rules::RuleAction::DoNothing)];
+        assert_eq!(
+            decide(&single, true, false),
+            crate::no_match::RouteDecision::Suppress
+        );
+        assert!(matches!(
+            decide(&single, true, true),
+            crate::no_match::RouteDecision::Picker {
+                reason: crate::no_match::PickerReason::Plain,
+                preselect: Some(_),
+                ..
+            }
+        ));
+        // Совпадений нет вовсе: plain-окно прежнего порядка (режим Picker).
+        let resolution =
+            rules::resolution_for_url_source("https://other.example/", &single, None);
+        assert_eq!(
+            crate::no_match::decide_resolution(
+                &resolution,
+                true,
+                false,
+                crate::config::NoMatchAction::Picker,
+                None,
+                &[],
+                |_, _| true,
+            ),
+            crate::no_match::RouteDecision::Picker {
+                preselect: None,
+                reason: crate::no_match::PickerReason::Plain,
+                app_window: false,
+            }
         );
     }
 

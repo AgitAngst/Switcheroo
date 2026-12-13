@@ -15,7 +15,7 @@
 
 use crate::browsers::Browser;
 use crate::config::{FallbackTarget, NoMatchAction};
-use crate::rules::{ProfileRef, Rule, RuleAction};
+use crate::rules::{ProfileRef, Rule, RuleAction, RuleResolution};
 use std::collections::HashSet;
 
 /// Кандидат решения из списка вызывающего: нормализованный exe, есть ли
@@ -91,6 +91,11 @@ pub enum PickerReason {
     MultipleRunningBrowsers,
     /// Ни один доступный браузер не запущен.
     NoRunningBrowser,
+    /// Ничья равной наивысшей специфичности разных целей при включённой
+    /// настройке `ask_on_rule_tie`: окно выбора показывает только
+    /// соперничающие варианты; предвыбор — первый представитель ничьи
+    /// (прежний порядок), окно приложения — его правило.
+    RuleTie,
 }
 
 /// Итог маршрутизации одного входа.
@@ -301,6 +306,55 @@ where
             }
         }
     }
+}
+
+/// Единое решение по итогу резолвера с ничьей (`rules::RuleResolution`):
+/// спрашивающая ничья (`ask_on_tie` и несколько целей при равном ранге) —
+/// всегда окно выбора с причиной `RuleTie` и предвыбором первого
+/// представителя прежнего порядка: ни прямой запуск, ни подавление, ни
+/// запасная настройка «если нет совпадений» (совпавшее правило старше),
+/// ни Shift и не буферный `force_picker` не меняют исхода, а окно внутри
+/// отфильтрует соперничающие варианты. Окно приложения предвыбора — от
+/// правила первого представителя (и не от его «Не открывать»); прочие
+/// варианты ничьи picker несёт сам (`TieTarget::app_window`). Без
+/// спрашивающей ничьи — `decide` победителя прежнего порядка: выключенная
+/// настройка, единственный победитель и отсутствие совпадений идут
+/// прежними путями ядра (правило, Shift, запасной/единственный режимы).
+pub fn decide_resolution<F>(
+    resolution: &RuleResolution<'_>,
+    ask_on_tie: bool,
+    force_picker: bool,
+    mode: NoMatchAction,
+    fallback: Option<&FallbackTarget>,
+    candidates: &[Candidate],
+    profile_resolves: F,
+) -> RouteDecision
+where
+    F: Fn(&str, Option<&ProfileRef>) -> bool,
+{
+    if ask_on_tie && resolution.is_tie() {
+        // `is_tie` гарантирует представителей; первый — прежний победитель.
+        let first = resolution
+            .tied_rules()
+            .first()
+            .expect("tie has representatives");
+        return RouteDecision::Picker {
+            preselect: Some(PreselectTarget::of(
+                &first.rule.target,
+                first.rule.profile.clone(),
+            )),
+            reason: PickerReason::RuleTie,
+            app_window: first.rule.app_window && first.rule.action != RuleAction::DoNothing,
+        };
+    }
+    decide(
+        resolution.winner_rule(),
+        force_picker,
+        mode,
+        fallback,
+        candidates,
+        profile_resolves,
+    )
 }
 
 #[cfg(test)]
@@ -967,6 +1021,111 @@ mod tests {
                 reason: PickerReason::Plain,
                 app_window: false,
             }
+        );
+    }
+
+    #[test]
+    fn tie_resolution_asking_picker_beats_fallback_and_force() {
+        // Ничья × запасной режим × Shift/буфер (force_picker): спрашивающая
+        // ничья — окно с предвыбором первого и его app-намерением, запасной
+        // браузер ни при каком force не запускается и не предвыбирается.
+        let mut first = rule("a", RuleAction::Open);
+        first.app_window = true;
+        let rules = vec![first, rule("b", RuleAction::Open)];
+        let resolution =
+            crate::rules::resolution_for_url_source("https://example.com/", &rules, None);
+        assert!(resolution.is_tie());
+        let fb = FallbackTarget {
+            browser: "fb".to_string(),
+            profile: None,
+        };
+        for force in [false, true] {
+            assert_eq!(
+                decide_resolution(
+                    &resolution,
+                    true,
+                    force,
+                    NoMatchAction::FallbackBrowser,
+                    Some(&fb),
+                    &[candidate("fb", true, true, false)],
+                    always,
+                ),
+                RouteDecision::Picker {
+                    preselect: Some(PreselectTarget {
+                        target: "a".to_string(),
+                        profile: None,
+                    }),
+                    reason: PickerReason::RuleTie,
+                    app_window: true,
+                },
+                "force_picker={force}"
+            );
+        }
+    }
+
+    #[test]
+    fn tie_resolution_not_asking_keeps_old_order() {
+        // Выключенный `ask_on_rule_tie`: ничья — прежний победитель по
+        // порядку (прямой запуск первого «Открыть сразу»; «Не открывать»
+        // первым — подавление), спрашивающий режим «Не открывать» не
+        // подавляет и чужую цель не запускает.
+        let rules = vec![rule("a", RuleAction::Open), rule("b", RuleAction::Open)];
+        let resolution =
+            crate::rules::resolution_for_url_source("https://example.com/", &rules, None);
+        assert_eq!(
+            decide_resolution(
+                &resolution,
+                false,
+                false,
+                NoMatchAction::Picker,
+                None,
+                &[candidate("a", true, true, false)],
+                always,
+            ),
+            RouteDecision::Direct {
+                target: "a".to_string(),
+                profile: None,
+                cause: DirectCause::Rule,
+                app_window: false,
+            }
+        );
+        let mut nothing = rule("a", RuleAction::DoNothing);
+        nothing.app_window = true;
+        let rules = vec![nothing, rule("b", RuleAction::Open)];
+        let resolution =
+            crate::rules::resolution_for_url_source("https://example.com/", &rules, None);
+        assert!(resolution.is_tie());
+        assert_eq!(
+            decide_resolution(
+                &resolution,
+                true,
+                false,
+                NoMatchAction::Picker,
+                None,
+                &[],
+                always,
+            ),
+            RouteDecision::Picker {
+                preselect: Some(PreselectTarget {
+                    target: "a".to_string(),
+                    profile: None,
+                }),
+                reason: PickerReason::RuleTie,
+                app_window: false,
+            },
+            "app-намерение «Не открывать» не несёт и под спрашивающей ничьей"
+        );
+        assert_eq!(
+            decide_resolution(
+                &resolution,
+                false,
+                false,
+                NoMatchAction::Picker,
+                None,
+                &[],
+                always,
+            ),
+            RouteDecision::Suppress
         );
     }
 }

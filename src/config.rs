@@ -260,6 +260,17 @@ pub struct Settings {
     /// Старый файл без поля читается без выбора.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clipboard_hotkey: Option<String>,
+    /// Спрашивать при равной наивысшей специфичности нескольких правил
+    /// (URL и источник) с разными целями: окно выбора показывает только
+    /// соперничающие варианты вместо прямого запуска первого по порядку.
+    /// Выключено — прежнее поведение: побеждает более раннее правило.
+    /// Старый settings.json без поля читается включённым (новый показ —
+    /// по умолчанию для 0.7.0); явный `false` сохраняется и отключает.
+    #[serde(default = "default_ask_on_rule_tie")]
+    pub ask_on_rule_tie: bool,
+}
+fn default_ask_on_rule_tie() -> bool {
+    true
 }
 
 fn default_unwrap_known_links() -> bool {
@@ -300,6 +311,7 @@ impl Default for Settings {
             no_match: NoMatchAction::Picker,
             no_match_fallback: None,
             clipboard_hotkey: None,
+            ask_on_rule_tie: true,
         }
     }
 }
@@ -637,7 +649,10 @@ pub fn upsert_rule(
 /// лишь то же общее правило (тот же нормализованный шаблон и профиль),
 /// которое новое заменяет. `None` — новое правило победит (включая случаи,
 /// когда конкурирующее выключено: резолвер его пропускает). Запоминаемое
-/// правило по-прежнему голый хост ссылки без источника.
+/// правило по-прежнему голый хост ссылки без источника. В спрашивающем
+/// режиме (`ask_on_rule_tie`) ничья запомненного (оно ставится первым)
+/// с другой целью тоже предупреждение: само оно не откроется, окно
+/// покажет соперничающие варианты.
 fn remember_competitor_for_target_source(
     settings: &Settings,
     target: &crate::rules::Target,
@@ -647,16 +662,39 @@ fn remember_competitor_for_target_source(
 ) -> Option<Rule> {
     let mut simulated = settings.clone();
     upsert_rule(&mut simulated, &target.host, target_exe, profile.clone());
-    let winner = crate::rules::best_rule_for_target_source(target, &simulated.rules, source_exe)?;
-    let is_new = winner.rule.pattern == crate::rules::normalize_pattern_text(&target.host)
-        && winner.rule.target == normalize_exe(target_exe)
-        && winner.rule.profile == profile
-        && winner.rule.action == crate::rules::RuleAction::Open
-        && crate::rules::rule_source(winner.rule).is_none();
-    if is_new {
-        None
-    } else {
-        Some(winner.rule.clone())
+    let is_new = |rule: &Rule| {
+        rule.pattern == crate::rules::normalize_pattern_text(&target.host)
+            && rule.target == normalize_exe(target_exe)
+            && rule.profile == profile
+            && rule.action == crate::rules::RuleAction::Open
+            && crate::rules::rule_source(rule).is_none()
+    };
+    if !settings.ask_on_rule_tie {
+        // Прежнее поведение: ничья решается порядком, новое правило первое.
+        let winner =
+            crate::rules::best_rule_for_target_source(target, &simulated.rules, source_exe)?;
+        return if is_new(winner.rule) {
+            None
+        } else {
+            Some(winner.rule.clone())
+        };
+    }
+    // Спрашивающий режим: ничья с другой целью не даст запомненному
+    // открыться само — окно покажет соперничающие варианты, поэтому
+    // первое встречное правило ничьи — честное предупреждение превью.
+    match crate::rules::best_resolution_for_target_source(target, &simulated.rules, source_exe) {
+        crate::rules::RuleResolution::None => None,
+        crate::rules::RuleResolution::Winner(winner) => {
+            if is_new(winner.rule) {
+                None
+            } else {
+                Some(winner.rule.clone())
+            }
+        }
+        crate::rules::RuleResolution::Tie(reps) => reps
+            .iter()
+            .find(|rep| !is_new(rep.rule))
+            .map(|rep| rep.rule.clone()),
     }
 }
 
@@ -1015,6 +1053,65 @@ mod tests {
         // Без выбора поле в файл не пишется (прежний вид файла не меняется).
         let plain = serde_json::to_string(&Settings::default()).unwrap();
         assert!(!plain.contains("clipboard_hotkey"));
+    }
+
+    #[test]
+    fn ask_on_rule_tie_defaults_on_old_json_and_roundtrips_off() {
+        // Старый файл без поля — спрашивать (новое поведение по умолчанию);
+        // явное выключение — прежний порядок и сохраняется как есть.
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.ask_on_rule_tie);
+        assert!(Settings::default().ask_on_rule_tie);
+        let off = Settings {
+            ask_on_rule_tie: false,
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&off).unwrap();
+        assert!(text.contains("\"ask_on_rule_tie\":false"), "{text}");
+        let loaded: Settings = serde_json::from_str(&text).unwrap();
+        assert!(!loaded.ask_on_rule_tie);
+        assert_eq!(loaded, off);
+    }
+
+    #[test]
+    fn remember_competitor_warns_on_tie_only_when_asking() {
+        // Существующее правило другой записью того же домена (равный ранг)
+        // с другой целью: при спрашивании запомненное не откроется само.
+        let mut settings = Settings {
+            rules: vec![Rule {
+                pattern: "*.example.com".to_string(),
+                target: normalize_exe(r"C:\X\bravo.exe"),
+                enabled: true,
+                profile: None,
+                action: crate::rules::RuleAction::Open,
+                source_exe: None,
+                app_window: false,
+            }],
+            ..Default::default()
+        };
+        let competitor = remember_competitor_for_url_source(
+            &settings,
+            "https://example.com/page",
+            r"C:\X\alpha.exe",
+            None,
+            None,
+        );
+        assert_eq!(
+            competitor.as_ref().map(|rule| rule.pattern.as_str()),
+            Some("*.example.com")
+        );
+        // Старый порядок: запомненное ставится первым и ничью выигрывает.
+        settings.ask_on_rule_tie = false;
+        assert!(
+            remember_competitor_for_url_source(
+                &settings,
+                "https://example.com/page",
+                r"C:\X\alpha.exe",
+                None,
+                None,
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -1499,13 +1596,22 @@ mod tests {
             ..Settings::default()
         };
         assert!(remember_competitor(&settings, "ru.youtube.com", r"C:\X\b.exe", None).is_none());
-        // Тот же шаблон, но другой профиль: обе записи остаются, новое
-        // в голове выигрывает ничью у резолвера.
+        // Тот же шаблон, но другой профиль: обе записи остаются. При
+        // спрашивающей ничьей (по умолчанию) запомненное само не откроется —
+        // оно в ничьей с прежним правилом, и предупреждение честно; при
+        // выключенной настройке новое правило в голове ничью выигрывает.
         let profile = Some(crate::rules::ProfileRef {
             profile: "Profile 1".to_string(),
             container: None,
         });
-        assert!(remember_competitor(&settings, "ru.youtube.com", r"C:\X\b.exe", profile).is_none());
+        let competitor =
+            remember_competitor(&settings, "ru.youtube.com", r"C:\X\b.exe", profile.clone())
+                .expect("ничья спрашивающего режима предупреждает");
+        assert_eq!(competitor.target, normalize_exe(r"C:\X\old.exe"));
+        let mut order_only = settings.clone();
+        order_only.ask_on_rule_tie = false;
+        assert!(remember_competitor(&order_only, "ru.youtube.com", r"C:\X\b.exe", profile)
+            .is_none());
         // Точный хост с чужим профилем всё равно сильнее классом.
         let mut exact_profiled = rule("=ru.youtube.com", r"C:\X\a.exe", true);
         exact_profiled.profile = Some(crate::rules::ProfileRef {
