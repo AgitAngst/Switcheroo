@@ -1227,6 +1227,7 @@ mod tests {
                 container: None,
             }),
             action: crate::rules::RuleAction::Open,
+            source_exe: None,
         };
         assert_eq!(
             resolve_rule(&missing, &disc, Some(&prefs)).0,
@@ -1242,6 +1243,7 @@ mod tests {
                 container: None,
             }),
             action: crate::rules::RuleAction::Open,
+            source_exe: None,
         };
         let (status, resolved) = resolve_rule(&ok, &disc, Some(&prefs));
         assert_eq!(status, RuleResolve::Launch);
@@ -1604,6 +1606,7 @@ mod tests {
                 container: container.map(str::to_string),
             }),
             action: crate::rules::RuleAction::ShowPicker,
+            source_exe: None,
         };
         let hit = rule_target_choice(3, &rule("Profile 1", None), &disc, None).unwrap();
         assert_eq!(hit.browser, 3);

@@ -1,6 +1,16 @@
 //! Пересылка URL уже работающему экземпляру: именованный канал
 //! `\\.\pipe\SwitcherooSingleInstance-v1` (пространство имён сессии входа,
-//! тот же пользователь). Одно сообщение на соединение: u32 LE длина + UTF-8 URL.
+//! тот же пользователь). Одно сообщение на соединение: u32 LE длина + UTF-8.
+//!
+//! Контекст целиком живёт здесь ([`Incoming`]): адрес, необязательный источник
+//! (нормализованный exe переднего окна при входе отправителя; заголовки не
+//! передаются и не хранятся) и `force_picker` для задачи #5 (по умолчанию
+//! `false`). Формат v2 — JSON-объект `{"v":2,"url":…,"sourceExe":…,
+//! "forcePicker":…}` (необязательные поля опускаются при значениях по
+//! умолчанию). Прежний формат — голый URL без обёртки — по-прежнему читается
+//! (`source_exe: None`, `force_picker: false`), так что старый отправитель
+//! работает с новым получателем и наоборот (новый отправитель старому шлёт
+//! JSON, который тот отбросит как не-URL — совместимость приёма важнее).
 //! Сервер живёт потоком на весь процесс; канал наружу — глобальный mpsc,
 //! который приложения дренируют в logic(). Не-Windows: сервер не стартует,
 //! клиент всегда сообщает неудачу.
@@ -21,10 +31,94 @@ pub enum FrameError {
     Truncated,
 }
 
+/// Сообщение канала целиком: адрес и переносимый с ним контекст входа.
+/// `force_picker` — заготовка пункта #5 (по умолчанию `false`): получатель
+/// обязан пробрасывать её дальше при замене адреса, не теряя на пересылках.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Incoming {
+    pub url: String,
+    /// Исходное приложение отправителя (нормализованный exe); `None` —
+    /// неизвестно (прежний отправитель, не-Windows, переднего окна не было).
+    pub source_exe: Option<String>,
+    /// Для #5: показать окно выбора вместо прямого запуска по правилу.
+    pub force_picker: bool,
+}
+
+impl Incoming {
+    /// Голый адрес без контекста — как прежние сообщения.
+    pub fn new(url: impl Into<String>) -> Self {
+        Incoming {
+            url: url.into(),
+            source_exe: None,
+            force_picker: false,
+        }
+    }
+
+    /// Адрес с источником входа (`force_picker: false`).
+    pub fn with_source(url: impl Into<String>, source_exe: Option<String>) -> Self {
+        Incoming {
+            url: url.into(),
+            source_exe: source_exe.and_then(|s| crate::source_app::clean_source_exe(&s)),
+            force_picker: false,
+        }
+    }
+
+    /// Тот же контекст с другим адресом (замена ссылки маршрут не сбрасывает).
+    #[allow(dead_code)]
+    pub fn with_url(&self, url: impl Into<String>) -> Self {
+        Incoming {
+            url: url.into(),
+            source_exe: self.source_exe.clone(),
+            force_picker: self.force_picker,
+        }
+    }
+}
+
+/// Формат v2 на проводе (JSON); прежний формат — голый URL.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct WireMessage {
+    v: u32,
+    url: String,
+    #[serde(rename = "sourceExe", default, skip_serializing_if = "Option::is_none")]
+    source_exe: Option<String>,
+    #[serde(rename = "forcePicker", default, skip_serializing_if = "is_false")]
+    force_picker: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Упаковать URL в кадр: длина LE + байты; `None`, если длиннее лимита.
+/// Прежний формат кадра (голый URL) — оставлен для совместимости отправителя.
 #[cfg(any(windows, test))]
+#[allow(dead_code)]
 pub fn encode_frame(url: &str) -> Option<Vec<u8>> {
-    let bytes = url.as_bytes();
+    framed(url.as_bytes())
+}
+
+/// Упаковать сообщение в кадр v2 (JSON внутри); `None`, если длиннее лимита
+/// или адрес не http/https с хостом. Источник нормализуется при упаковке.
+#[cfg(any(windows, test))]
+pub fn encode_message(message: &Incoming) -> Option<Vec<u8>> {
+    if !valid_url(&message.url) {
+        return None;
+    }
+    let wire = WireMessage {
+        v: 2,
+        url: message.url.clone(),
+        source_exe: message
+            .source_exe
+            .as_deref()
+            .and_then(crate::source_app::clean_source_exe),
+        force_picker: message.force_picker,
+    };
+    let payload = serde_json::to_string(&wire).ok()?;
+    framed(payload.as_bytes())
+}
+
+#[cfg(any(windows, test))]
+fn framed(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() > MAX_FRAME {
         return None;
     }
@@ -34,9 +128,17 @@ pub fn encode_frame(url: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Принять ровно один кадр из буфера соединения.
+/// Принять ровно один кадр из буфера соединения (прежний формат: только URL).
 #[cfg(any(windows, test))]
+#[allow(dead_code)]
 pub fn decode_frame(bytes: &[u8]) -> Result<String, FrameError> {
+    Ok(decode_message(bytes)?.url)
+}
+
+/// Принять ровно один кадр сообщения: формат v2 (JSON) или прежний голый URL.
+/// Неизвестная версия JSON и не-URL после разбора — `InvalidUrl`.
+#[cfg(any(windows, test))]
+pub fn decode_message(bytes: &[u8]) -> Result<Incoming, FrameError> {
     if bytes.len() < 4 {
         return Err(FrameError::Truncated);
     }
@@ -47,11 +149,27 @@ pub fn decode_frame(bytes: &[u8]) -> Result<String, FrameError> {
     if bytes.len() < 4 + len {
         return Err(FrameError::Truncated);
     }
-    let url = std::str::from_utf8(&bytes[4..4 + len]).map_err(|_| FrameError::InvalidUtf8)?;
-    if !valid_url(url) {
+    let payload = std::str::from_utf8(&bytes[4..4 + len]).map_err(|_| FrameError::InvalidUtf8)?;
+    let trimmed = payload.trim();
+    if trimmed.starts_with('{') {
+        let wire: WireMessage =
+            serde_json::from_str(trimmed).map_err(|_| FrameError::InvalidUrl)?;
+        if wire.v != 2 || !valid_url(&wire.url) {
+            return Err(FrameError::InvalidUrl);
+        }
+        return Ok(Incoming {
+            url: wire.url,
+            source_exe: wire
+                .source_exe
+                .as_deref()
+                .and_then(crate::source_app::clean_source_exe),
+            force_picker: wire.force_picker,
+        });
+    }
+    if !valid_url(payload) {
         return Err(FrameError::InvalidUrl);
     }
-    Ok(url.to_string())
+    Ok(Incoming::new(payload.to_string()))
 }
 
 #[cfg(any(windows, test))]
@@ -64,15 +182,15 @@ pub fn valid_url(url: &str) -> bool {
 }
 
 static CHANNEL: OnceLock<(
-    std::sync::mpsc::Sender<String>,
-    Mutex<std::sync::mpsc::Receiver<String>>,
+    std::sync::mpsc::Sender<Incoming>,
+    Mutex<std::sync::mpsc::Receiver<Incoming>>,
 )> = OnceLock::new();
 
 /// Запустить сервер канала один раз на процесс (только экземпляр, выигравший мьютекс,
 /// доходит сюда). Повторные вызовы того же процесса переиспользуют канал.
 pub fn start_server_once() {
     CHANNEL.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let (tx, rx) = std::sync::mpsc::channel::<Incoming>();
         spawn_server(tx.clone());
         (tx, Mutex::new(rx))
     });
@@ -82,8 +200,8 @@ pub fn server_alive() -> bool {
     CHANNEL.get().is_some()
 }
 
-/// Забрать все накопленные URL (вызывающий решает last-wins сам).
-pub fn drain_incoming() -> Vec<String> {
+/// Забрать все накопленные сообщения целиком (вызывающий решает last-wins сам).
+pub fn drain_incoming() -> Vec<Incoming> {
     let Some((_, rx)) = CHANNEL.get() else {
         return Vec::new();
     };
@@ -91,46 +209,51 @@ pub fn drain_incoming() -> Vec<String> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    while let Ok(url) = rx.try_recv() {
-        out.push(url);
+    while let Ok(message) = rx.try_recv() {
+        out.push(message);
     }
     out
 }
 
 #[cfg(windows)]
-fn spawn_server(tx: std::sync::mpsc::Sender<String>) {
+fn spawn_server(tx: std::sync::mpsc::Sender<Incoming>) {
     std::thread::spawn(move || server_loop(tx));
 }
 
 #[cfg(not(windows))]
-fn spawn_server(_tx: std::sync::mpsc::Sender<String>) {}
+fn spawn_server(_tx: std::sync::mpsc::Sender<Incoming>) {}
 
-/// Клиент: отправить URL работающему экземпляру. Успех — только при полной записи кадра.
+/// Клиент: отправить URL работающему экземпляру без контекста (прежний путь).
+/// Успех — только при полной записи кадра. Сохранён как прежний входной путь
+/// канала; основной путь с контекстом — [`send_message`].
+#[allow(dead_code)]
 pub fn send_url(url: &str) -> bool {
+    send_message(&Incoming::new(url))
+}
+
+/// Клиент: отправить сообщение с контекстом работающему экземпляру.
+pub fn send_message(message: &Incoming) -> bool {
     #[cfg(windows)]
     {
-        send_url_windows(url)
+        send_message_windows(message)
     }
     #[cfg(not(windows))]
     {
-        let _ = url;
+        let _ = message;
         false
     }
 }
 
 #[cfg(windows)]
-fn send_url_windows(url: &str) -> bool {
+fn send_message_windows(message: &Incoming) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_SHARE_NONE, OPEN_EXISTING, WriteFile,
     };
     const GENERIC_WRITE: u32 = 0x4000_0000;
-    let Some(frame) = encode_frame(url) else {
+    let Some(frame) = encode_message(message) else {
         return false;
     };
-    if !valid_url(url) {
-        return false;
-    }
     let wide: Vec<u16> = PIPE_NAME.encode_utf16().chain(std::iter::once(0)).collect();
     for _attempt in 0..30 {
         let handle = unsafe {
@@ -201,7 +324,7 @@ fn read_exact(handle: windows_sys::Win32::Foundation::HANDLE, buf: &mut [u8]) ->
 }
 
 #[cfg(windows)]
-fn server_loop(tx: std::sync::mpsc::Sender<String>) {
+fn server_loop(tx: std::sync::mpsc::Sender<Incoming>) {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
@@ -245,7 +368,7 @@ fn server_loop(tx: std::sync::mpsc::Sender<String>) {
 #[cfg(windows)]
 fn handle_one_client(
     handle: windows_sys::Win32::Foundation::HANDLE,
-    tx: &std::sync::mpsc::Sender<String>,
+    tx: &std::sync::mpsc::Sender<Incoming>,
 ) {
     let mut len_buf = [0u8; 4];
     if !read_exact(handle, &mut len_buf) {
@@ -262,8 +385,8 @@ fn handle_one_client(
     let mut framed = Vec::with_capacity(4 + len);
     framed.extend_from_slice(&len_buf);
     framed.extend_from_slice(&buf);
-    if let Ok(url) = decode_frame(&framed) {
-        let _ = tx.send(url);
+    if let Ok(message) = decode_message(&framed) {
+        let _ = tx.send(message);
     }
 }
 
@@ -315,5 +438,85 @@ mod tests {
         let mut framed = 10u32.to_le_bytes().to_vec();
         framed.extend_from_slice(b"abc");
         assert_eq!(decode_frame(&framed), Err(FrameError::Truncated));
+    }
+
+    #[test]
+    fn message_roundtrip_carries_source_and_force_picker() {
+        let message = Incoming {
+            url: "https://ru.youtube.com/watch?v=1".to_string(),
+            source_exe: Some("C:/Tools/Mail.EXE".to_string()),
+            force_picker: true,
+        };
+        let frame = encode_message(&message).unwrap();
+        assert_eq!(
+            decode_message(&frame).unwrap(),
+            Incoming {
+                url: message.url,
+                source_exe: Some(r"c:\tools\mail.exe".to_string()),
+                force_picker: true,
+            }
+        );
+    }
+
+    #[test]
+    fn message_defaults_omit_optional_fields_on_wire() {
+        let frame = encode_message(&Incoming::new("https://example.com/")).unwrap();
+        let payload = String::from_utf8_lossy(&frame[4..]).to_string();
+        assert!(payload.contains("\"v\":2"), "{payload}");
+        assert!(!payload.contains("sourceExe"), "{payload}");
+        assert!(!payload.contains("forcePicker"), "{payload}");
+        assert_eq!(
+            decode_message(&frame).unwrap(),
+            Incoming::new("https://example.com/")
+        );
+        // Пустой источник при упаковке — как отсутствующий.
+        let blank = Incoming::with_source("https://example.com/", Some("  ".to_string()));
+        assert_eq!(blank.source_exe, None);
+    }
+
+    #[test]
+    fn legacy_plain_frame_reads_as_context_free_message() {
+        // Прежний отправитель: кадр — голый URL; читатель видит defaults.
+        let frame = encode_frame("https://example.com/a?b=1").unwrap();
+        assert_eq!(
+            decode_message(&frame).unwrap(),
+            Incoming {
+                url: "https://example.com/a?b=1".to_string(),
+                source_exe: None,
+                force_picker: false,
+            }
+        );
+        // И прежний читатель URL видит тот же адрес в новом кадре v2.
+        let modern = encode_message(&Incoming {
+            url: "https://example.com/a".to_string(),
+            source_exe: Some(r"c:\tools\mail.exe".to_string()),
+            force_picker: true,
+        })
+        .unwrap();
+        assert_eq!(decode_frame(&modern).unwrap(), "https://example.com/a");
+    }
+
+    #[test]
+    fn bad_json_and_unknown_version_rejected() {
+        let bad = framed(b"{not json").unwrap();
+        assert_eq!(decode_message(&bad), Err(FrameError::InvalidUrl));
+        let future = framed(br#"{"v":3,"url":"https://example.com/"}"#).unwrap();
+        assert_eq!(decode_message(&future), Err(FrameError::InvalidUrl));
+        let bad_url = framed(br#"{"v":2,"url":"ftp://example.com/"}"#).unwrap();
+        assert_eq!(decode_message(&bad_url), Err(FrameError::InvalidUrl));
+        assert!(encode_message(&Incoming::new("ftp://example.com/")).is_none());
+    }
+
+    #[test]
+    fn with_url_preserves_context() {
+        let message = Incoming {
+            url: "https://example.com/a".to_string(),
+            source_exe: Some(r"c:\tools\mail.exe".to_string()),
+            force_picker: true,
+        };
+        let replaced = message.with_url("https://example.com/b");
+        assert_eq!(replaced.url, "https://example.com/b");
+        assert_eq!(replaced.source_exe, message.source_exe);
+        assert!(replaced.force_picker);
     }
 }

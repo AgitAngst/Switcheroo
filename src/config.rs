@@ -519,9 +519,12 @@ pub fn record_picker_last_position_to(path: &Path, position: [i32; 2]) -> Result
     fresh.save_to(path)
 }
 
-/// Запомнить выбор для сайта: правило с тем же нормализованным шаблоном
-/// заменяется (цель и включённость) и двигается в начало списка — ничья при
-/// равном шаблоне выигрывает более раннее правило. Новое правило тоже в начало.
+/// Запомнить выбор для сайта: общее правило (без условия по источнику) с тем
+/// же нормализованным шаблоном и профилем заменяется (цель и включённость) и
+/// двигается в начало списка — ничья при равном шаблоне выигрывает более
+/// раннее правило. Правило с условием по источнику — другая идентичность
+/// (как в [`crate::rules::find_duplicate_rule`]) и запоминанием не трогается:
+/// запомненное из окна выбора всегда общее. Новое правило тоже в начало.
 pub fn upsert_rule(
     settings: &mut Settings,
     pattern: &str,
@@ -531,7 +534,9 @@ pub fn upsert_rule(
     let pat = crate::rules::normalize_pattern_text(pattern);
     let target = normalize_exe(target_exe);
     settings.rules.retain(|r| {
-        !(crate::rules::normalize_pattern_text(&r.pattern) == pat && r.profile == profile)
+        !(crate::rules::normalize_pattern_text(&r.pattern) == pat
+            && r.profile == profile
+            && crate::rules::rule_source(r).is_none())
     });
     settings.rules.insert(
         0,
@@ -541,6 +546,7 @@ pub fn upsert_rule(
             enabled: true,
             profile,
             action: crate::rules::RuleAction::Open,
+            source_exe: None,
         },
     );
 }
@@ -555,19 +561,34 @@ pub fn upsert_rule(
 /// профиль), которое новое заменяет по прежней семантике. `None` — новое
 /// правило победит (включая случаи, когда конкурирующее выключено: резолвер
 /// его пропускает).
+#[allow(dead_code)] // прежний вход без источника; живой путь — _for_source ниже
 pub fn remember_competitor(
     settings: &Settings,
     host: &str,
     target_exe: &str,
     profile: Option<crate::rules::ProfileRef>,
 ) -> Option<Rule> {
+    remember_competitor_for_source(settings, host, target_exe, profile, None)
+}
+
+/// Тот же расчёт при известном источнике текущего показа: совпавшее
+/// источниковое правило может реально победить только что запомненное общее
+/// (тай-брейк равного шаблона), и предупреждение обязано это показать.
+pub fn remember_competitor_for_source(
+    settings: &Settings,
+    host: &str,
+    target_exe: &str,
+    profile: Option<crate::rules::ProfileRef>,
+    source_exe: Option<&str>,
+) -> Option<Rule> {
     let mut simulated = settings.clone();
     upsert_rule(&mut simulated, host, target_exe, profile.clone());
-    let winner = crate::rules::best_rule(host, &simulated.rules)?;
+    let winner = crate::rules::best_rule_for_source(host, &simulated.rules, source_exe)?;
     let is_new = winner.rule.pattern == crate::rules::normalize_pattern_text(host)
         && winner.rule.target == normalize_exe(target_exe)
         && winner.rule.profile == profile
-        && winner.rule.action == crate::rules::RuleAction::Open;
+        && winner.rule.action == crate::rules::RuleAction::Open
+        && crate::rules::rule_source(winner.rule).is_none();
     if is_new {
         None
     } else {
@@ -780,6 +801,7 @@ mod tests {
                     container: Some("2".to_string()),
                 }),
                 action: crate::rules::RuleAction::ShowPicker,
+                source_exe: None,
             }],
             profiles: vec![BrowserProfiles {
                 browser: normalize_exe(r"C:\Tools\mine.exe"),
@@ -1036,6 +1058,7 @@ mod tests {
             enabled,
             profile: None,
             action: crate::rules::RuleAction::Open,
+            source_exe: None,
         }
     }
 
@@ -1091,6 +1114,53 @@ mod tests {
             "Profile 1"
         );
         assert_eq!(settings.rules[1].profile, None);
+    }
+
+    #[test]
+    fn upsert_remember_leaves_source_conditioned_rule_untouched() {
+        // Источниковое правило того же шаблона — другая идентичность:
+        // запоминание общего правила его не заменяет и не двигает.
+        let mut sourced = rule("ru.youtube.com", r"C:\X\sourced.exe", true);
+        sourced.source_exe = Some(r"c:\tools\mail.exe".to_string());
+        let mut settings = Settings {
+            rules: vec![sourced],
+            ..Settings::default()
+        };
+        upsert_rule(&mut settings, "ru.youtube.com", r"C:\X\b.exe", None);
+        assert_eq!(settings.rules.len(), 2);
+        assert_eq!(settings.rules[0].target, normalize_exe(r"C:\X\b.exe"));
+        assert_eq!(settings.rules[0].source_exe, None);
+        assert_eq!(settings.rules[1].target, normalize_exe(r"C:\X\sourced.exe"));
+        assert_eq!(
+            settings.rules[1].source_exe.as_deref(),
+            Some(r"c:\tools\mail.exe")
+        );
+        // Повторное запоминание заменяет только своё общее правило.
+        upsert_rule(&mut settings, "ru.youtube.com", r"C:\X\c.exe", None);
+        assert_eq!(settings.rules.len(), 2);
+        assert_eq!(settings.rules[0].target, normalize_exe(r"C:\X\c.exe"));
+        assert_eq!(settings.rules[1].target, normalize_exe(r"C:\X\sourced.exe"));
+        // Конкурент: совпавшее источниковое правило реально побеждает общее.
+        let winner = remember_competitor_for_source(
+            &settings,
+            "ru.youtube.com",
+            r"C:\X\d.exe",
+            None,
+            Some(r"c:\tools\mail.exe"),
+        )
+        .unwrap();
+        assert_eq!(winner.target, normalize_exe(r"C:\X\sourced.exe"));
+        // При другом источнике конкурентов нет — побеждает запомненное общее.
+        assert!(
+            remember_competitor_for_source(
+                &settings,
+                "ru.youtube.com",
+                r"C:\X\d.exe",
+                None,
+                Some(r"c:\tools\chat.exe"),
+            )
+            .is_none()
+        );
     }
 
     #[test]

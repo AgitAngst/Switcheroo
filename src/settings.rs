@@ -6,8 +6,7 @@ use crate::browsers::{Browser, exe_stem, normalize_exe, split_custom_command, to
 use crate::config::{CustomEntry, LangCfg, Settings, effective_browsers};
 use crate::picker::Shots;
 use crate::rules::{
-    Hint, PatternError, Rule, best_rule, classify, hint as pattern_hint, host_of,
-    normalize_pattern_text,
+    Hint, PatternError, Rule, classify, hint as pattern_hint, host_of, normalize_pattern_text,
 };
 use anvil_ui::{Icon, Lang, Palette, ThemeChoice, Tone, widgets};
 use eframe::egui::{
@@ -133,6 +132,12 @@ const STRINGS: &[(&str, &str)] = &[
     ("Любой хост в зоне .{}", "Any host in the .{} zone"),
     ("Только этот хост", "This host only"),
     ("Действие", "Action"),
+    ("Приложение-источник", "Source app"),
+    ("Любое приложение", "Any app"),
+    ("Только из приложения {}", "Only from {}"),
+    ("из приложения {}", "from {}"),
+    ("Источник: любой (неизвестный)", "Source: any (unknown)"),
+    ("Источник: {}", "Source: {}"),
     ("Открыть сразу", "Open directly"),
     ("Показать выбор", "Show the picker"),
     ("Не открывать", "Do not open"),
@@ -306,6 +311,9 @@ struct BrowserEditor {
 
 struct RuleEditor {
     pattern: String,
+    /// Условие по исходному приложению текстом (пусто — любое приложение);
+    /// нормализуется при сохранении в `Rule::source_exe`.
+    source_exe: String,
     /// Выбор селекта: 0 — пусто, дальше по списку всех браузеров.
     choice: usize,
     /// Выбор профиля: 0 — по умолчанию браузера, дальше профили выбранного.
@@ -325,6 +333,9 @@ pub struct SettingsApp {
     rows: Vec<Row>,
     tab: usize,
     test_url: String,
+    /// Источник тестера текстом (пусто — неизвестный источник): правила с
+    /// условием по источнику без него в проверке не совпадают.
+    test_source_exe: String,
     browser_editor: Option<BrowserEditor>,
     rule_editor: Option<RuleEditor>,
     delete_confirm: Option<DeleteKind>,
@@ -346,8 +357,9 @@ pub struct SettingsApp {
     /// рядом с причиной (секция «Данные»), длинные пути режутся с подсказкой.
     exported_path: Option<PathBuf>,
     data_confirm: Option<DataConfirm>,
-    /// Исход окна наружу: адрес из тест-кнопки «Открыть».
-    outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// Исход окна наружу: сообщение из тест-кнопки «Открыть» или по IPC
+    /// (адрес с контекстом: источник тестера/отправителя, `force_picker`).
+    outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::Incoming>>>,
     close_after_test: bool,
     /// Последняя виденная высота окна (для сохранения в on_exit).
     last_height: f32,
@@ -390,7 +402,7 @@ impl SettingsApp {
     fn new(
         cc: &eframe::CreationContext<'_>,
         config: Settings,
-        outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+        outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::Incoming>>>,
     ) -> SettingsApp {
         let lang = config.language.to_kit();
         let last_height = config.settings_window_height();
@@ -422,6 +434,7 @@ impl SettingsApp {
             rows,
             tab: 0,
             test_url: "https://ru.youtube.com/watch".to_string(),
+            test_source_exe: String::new(),
             browser_editor: None,
             rule_editor: None,
             delete_confirm: None,
@@ -478,6 +491,7 @@ impl SettingsApp {
             rows,
             tab: 0,
             test_url: "https://ru.youtube.com/watch".to_string(),
+            test_source_exe: String::new(),
             browser_editor: None,
             rule_editor: None,
             delete_confirm: None,
@@ -899,6 +913,7 @@ impl SettingsApp {
             RowAction::AddRule => {
                 self.rule_editor = Some(RuleEditor {
                     pattern: String::new(),
+                    source_exe: String::new(),
                     choice: 0,
                     profile_choice: 0,
                     container_choice: 0,
@@ -932,6 +947,7 @@ impl SettingsApp {
                     }
                     self.rule_editor = Some(RuleEditor {
                         pattern: rule.pattern.clone(),
+                        source_exe: rule.source_exe.clone().unwrap_or_default(),
                         choice,
                         profile_choice,
                         container_choice,
@@ -1024,6 +1040,7 @@ impl SettingsApp {
                 2 => {
                     self.rule_editor = Some(RuleEditor {
                         pattern: String::new(),
+                        source_exe: String::new(),
                         choice: 0,
                         profile_choice: 0,
                         container_choice: 0,
@@ -1881,12 +1898,17 @@ impl SettingsApp {
             editor.profile_choice,
             editor.container_choice,
         );
+        // Источник — третья ось идентичности правила: тот же шаблон с другим
+        // источником дублем не считается и сосуществует (приоритет — у
+        // совпавшего условия при равном шаблоне, см. rules).
+        let candidate_source = crate::source_app::clean_source_exe(&editor.source_exe);
         let duplicate = parsed.as_ref().ok().is_some_and(|pattern| {
             crate::rules::find_duplicate_rule(
                 &self.config.rules,
                 editor.editing,
                 pattern,
                 candidate_profile.as_ref(),
+                candidate_source.as_deref(),
             )
             .is_some()
         });
@@ -1897,9 +1919,13 @@ impl SettingsApp {
         };
         // Высота группы полей по фактически видимым строкам — замер контента
         // пустого редактора без межвиджетного спейсинга (обнулён в диалоге):
-        // шаблон с подсказкой/ошибкой, браузер, действие; строки профиля и
+        // шаблон с подсказкой/ошибкой, источник (зазор 8 + строка подписи с
+        // кнопкой 30 + поле 26 + подсказка 17 + зазоры ≈ 88; снимок редактора
+        // на высоте 420 держит сегмент «Действие» целиком в кадре), браузер,
+        // действие; строки профиля и
         // контейнера добавляют по 44 (зазор 8 + строка 36).
         let rule_content_h = 182.0
+            + 88.0
             + if profile_options.len() > 1 { 44.0 } else { 0.0 }
             + if container_options.len() > 1 {
                 44.0
@@ -1909,6 +1935,7 @@ impl SettingsApp {
         let rule_scroll_h = dialog_scroll_h(ctx.content_rect().height(), rule_content_h, 130.0);
         let mut open = true;
         let mut save = false;
+        let mut browse_source_clicked = false;
         let modal = Modal::new(egui::Id::new("switcheroo-rule-editor"))
             .frame(modal_frame(ctx))
             .backdrop_color(egui::Color32::from_black_alpha(if p.dark {
@@ -1981,6 +2008,50 @@ impl SettingsApp {
                                     );
                                 }
                             },
+                        }
+                        ui.add_space(8.0);
+                        // Условие по исходному приложению: пусто — любое;
+                        // путь или только имя файла — только из него. Выбор
+                        // файла — та же нативная кнопка «Обзор…», что у команды
+                        // своей записи; ввод текстом равноправен.
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(text(self.lang, "Приложение-источник")).color(p.text),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::button(
+                                    ui,
+                                    widgets::Kind::Secondary,
+                                    None,
+                                    text(self.lang, "Обзор…"),
+                                )
+                                .clicked()
+                                {
+                                    browse_source_clicked = true;
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        text_field(
+                            ui,
+                            "sw-rule-source",
+                            &mut editor.source_exe,
+                            true,
+                            false,
+                            r"C:\Tools\app.exe",
+                        );
+                        ui.add_space(4.0);
+                        match crate::source_app::clean_source_exe(&editor.source_exe) {
+                            None => {
+                                widgets::note(ui, text(self.lang, "Любое приложение"));
+                            }
+                            Some(source) => {
+                                let file = source.rsplit('\\').next().unwrap_or(source.as_str());
+                                widgets::note(
+                                    ui,
+                                    fill1(text(self.lang, "Только из приложения {}"), file),
+                                );
+                            }
                         }
                         ui.add_space(8.0);
                         anvil_ui::chrome::setting_row(ui, text(self.lang, "Браузер"), |ui| {
@@ -2086,6 +2157,14 @@ impl SettingsApp {
         if modal.should_close() {
             open = false;
         }
+        if browse_source_clicked && self.shots.is_none() {
+            // Нативный диалог — после кадра редактора; отмена оставляет поле.
+            if let Some(picked) =
+                crate::browsers::pick_executable(text(self.lang, "Обзор…"), &editor.source_exe)
+            {
+                editor.source_exe = picked;
+            }
+        }
         if save {
             let target_idx = editor.choice - 1;
             if let Some(row) = self.rows.get(target_idx) {
@@ -2104,6 +2183,7 @@ impl SettingsApp {
                     },
                     profile: profile_ref,
                     action: editor.action,
+                    source_exe: crate::source_app::clean_source_exe(&editor.source_exe),
                 };
                 match editor.editing {
                     Some(i) => {
@@ -3205,6 +3285,26 @@ impl SettingsApp {
                         Tone::Warning,
                     ),
                 };
+                // Условие по источнику — частью второй строки: имя файла
+                // приложения, полный путь — подсказкой по строке цели.
+                let (browser_hover, browser_shown) = match crate::rules::rule_source(rule) {
+                    Some(source) => {
+                        let file = source
+                            .rsplit('\\')
+                            .next()
+                            .unwrap_or(source.as_str())
+                            .to_string();
+                        (
+                            format!("{browser_name}\n{source}"),
+                            format!(
+                                "{} · {}",
+                                browser_name,
+                                fill1(text(lang, "из приложения {}"), &file)
+                            ),
+                        )
+                    }
+                    None => (browser_name.clone(), browser_name.clone()),
+                };
                 let dim = !rule.enabled;
                 if idx > 0 {
                     group_divider(ui, p);
@@ -3239,12 +3339,12 @@ impl SettingsApp {
                                 let name_color = if dim { p.faint } else { p.weak };
                                 let target_text = fit_to_width(
                                     ui,
-                                    &browser_name,
+                                    &browser_shown,
                                     FontId::proportional(13.0),
                                     (text_w - used).max(20.0),
                                 );
                                 ui.label(RichText::new(target_text).size(13.0).color(name_color))
-                                    .on_hover_text(browser_name.clone());
+                                    .on_hover_text(browser_hover.clone());
                             });
                         },
                     );
@@ -3364,12 +3464,60 @@ impl SettingsApp {
                             .clicked()
                             && let Some(url) = &open_url
                         {
-                            *self.outcome.lock().unwrap() = Some(url.clone());
+                            // Тест открывает адрес с источником тестера, а не
+                            // переднего окна (переднее окно сейчас — настройки).
+                            *self.outcome.lock().unwrap() = Some(crate::ipc::Incoming {
+                                url: url.clone(),
+                                source_exe: crate::source_app::clean_source_exe(
+                                    &self.test_source_exe,
+                                ),
+                                force_picker: false,
+                            });
                             self.close_after_test = true;
                         }
                     });
                 });
             });
+        ui.add_space(10.0);
+        // Источник проверки: пусто — неизвестный (правила с условием не
+        // совпадают), путь/имя файла — совпадение как в живом входе.
+        let mut browse_test_source = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(text(lang, "Приложение-источник")).color(p.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::button(ui, widgets::Kind::Secondary, None, text(lang, "Обзор…"))
+                    .clicked()
+                {
+                    browse_test_source = true;
+                }
+            });
+        });
+        ui.add_space(4.0);
+        text_field(
+            ui,
+            "sw-test-source",
+            &mut self.test_source_exe,
+            true,
+            false,
+            r"C:\Tools\app.exe",
+        );
+        ui.add_space(4.0);
+        match crate::source_app::clean_source_exe(&self.test_source_exe) {
+            None => {
+                widgets::note(ui, text(lang, "Источник: любой (неизвестный)"));
+            }
+            Some(source) => {
+                let file = source.rsplit('\\').next().unwrap_or(source.as_str());
+                widgets::note(ui, fill1(text(lang, "Источник: {}"), file));
+            }
+        }
+        if browse_test_source
+            && self.shots.is_none()
+            && let Some(picked) =
+                crate::browsers::pick_executable(text(lang, "Обзор…"), &self.test_source_exe)
+        {
+            self.test_source_exe = picked;
+        }
         ui.add_space(6.0);
         ui.label(RichText::new(result_text).size(13.0).color(p.weak));
     }
@@ -3407,7 +3555,11 @@ impl SettingsApp {
             Ok(url) => url,
         };
         let host = host_of(&url);
-        let hit = best_rule(&host, &self.config.rules);
+        // Проверка решает тем же резолвером, что живой вход: источник тестера
+        // (пусто — неизвестный, правил с условием не видно).
+        let test_source = crate::source_app::clean_source_exe(&self.test_source_exe);
+        let hit =
+            crate::rules::best_rule_for_source(&host, &self.config.rules, test_source.as_deref());
         match hit {
             None => text(lang, "Откроется: окно выбора").to_string(),
             Some(found) => {
@@ -3840,6 +3992,7 @@ fn demo_config() -> Settings {
                     container: None,
                 }),
                 action: crate::rules::RuleAction::ShowPicker,
+                source_exe: None,
             },
             Rule {
                 pattern: "us.youtube.com".to_string(),
@@ -3847,6 +4000,7 @@ fn demo_config() -> Settings {
                 enabled: true,
                 profile: None,
                 action: crate::rules::RuleAction::DoNothing,
+                source_exe: None,
             },
             Rule {
                 pattern: "youtube.com".to_string(),
@@ -3854,6 +4008,7 @@ fn demo_config() -> Settings {
                 enabled: true,
                 profile: None,
                 action: crate::rules::RuleAction::Open,
+                source_exe: None,
             },
             Rule {
                 pattern: "*.com".to_string(),
@@ -3861,6 +4016,7 @@ fn demo_config() -> Settings {
                 enabled: true,
                 profile: None,
                 action: crate::rules::RuleAction::Open,
+                source_exe: Some(r"c:\tools\mail.exe".to_string()),
             },
         ],
         profiles: vec![crate::config::BrowserProfiles {
@@ -3913,6 +4069,8 @@ impl eframe::App for SettingsApp {
                 *self.outcome.lock().unwrap() = Some(last.clone());
                 self.close_after_test = true;
             }
+            // Контекст принятого сообщения (источник, `force_picker`) уходит
+            // маршруту целиком — замена адреса его не сбрасывает.
             if crate::ipc::server_alive() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
@@ -4037,14 +4195,15 @@ impl eframe::App for SettingsApp {
 }
 
 /// Обычный запуск окна настроек (без URL и по `--settings`).
-/// `Ok(Some(url))` — из тест-строки «Открыть» запрошен адрес для маршрутизации;
+/// `Ok(Some(message))` — из тест-строки «Открыть» или по IPC запрошено
+/// сообщение для маршрутизации (адрес с контекстом целиком);
 /// `Ok(None)` — обычное закрытие без адреса.
-pub fn run_settings(config: Settings) -> Result<Option<String>, ExitCode> {
+pub fn run_settings(config: Settings) -> Result<Option<crate::ipc::Incoming>, ExitCode> {
     // Убрать следы прошлого самообновления (`.old-<метка>` рядом с exe).
     anvil_update::cleanup();
     crate::ipc::start_server_once();
     let initial_h = config.settings_window_height();
-    let outcome: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+    let outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::Incoming>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
     let outcome_for_app = outcome.clone();
     // Стартовый размер и границы — базовые точки × зум из настроек: окно

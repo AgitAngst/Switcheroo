@@ -6,8 +6,11 @@
 //! поддомены); `*.<одна метка>` — зона (любой хост с этим окончанием);
 //! `=<хост>` — точный хост без поддоменов. Побеждает класс
 //! exact>domain>zone, затем большее число меток, при равенстве — точное
-//! совпадение хоста, при полном равенстве — более раннее правило в списке;
-//! выключенные не участвуют.
+//! совпадение хоста, затем правило с условием по исходному приложению
+//! (совпавшее условие конкретнее общего правила), при полном равенстве —
+//! более раннее правило в списке; выключенные не участвуют. Правило с
+//! условием по источнику при неизвестном или несовпавшем источнике не
+//! участвует вовсе (см. [`best_rule_for_source`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +51,12 @@ pub struct Rule {
     /// Действие при совпадении; старые JSON без поля — `Open` (как раньше).
     #[serde(default, skip_serializing_if = "action_is_open")]
     pub action: RuleAction,
+    /// Необязательное условие по исходному приложению: нормализованный exe
+    /// приложения, открывшего ссылку (оценка по переднему окну при входе);
+    /// `None` — любое приложение, как прежние правила. Старые JSON без поля
+    /// читаются так же; заголовки окон не хранятся — только путь exe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_exe: Option<String>,
 }
 
 fn default_enabled() -> bool {
@@ -255,40 +264,82 @@ pub struct Match<'a> {
     pub rule: &'a Rule,
 }
 
+/// Приведённое условие правила по источнику: хранимое значение после
+/// нормализации ([`crate::source_app::clean_source_exe`]); пустое/отсутствует —
+/// общего правила (`None`).
+pub fn rule_source(rule: &Rule) -> Option<String> {
+    rule.source_exe
+        .as_deref()
+        .and_then(crate::source_app::clean_source_exe)
+}
+
 /// Дубликат редактора правила: другое правило (индекс не `exclude`) с тем же
-/// разобранным шаблоном и тем же профилем. Сравнение шаблонов — семантическое
-/// ([`classify`]): регистр, порт и завершающая точка нормализуются им же,
-/// `*.youtube.com` равен голому `youtube.com`, а `=youtube.com` — нет.
-/// Профиль входит в идентичность правила — как в `config::upsert_rule`:
-/// тот же шаблон с другим профилем дублем не считается. Редактирование
-/// самого себя (`exclude` — индекс редактируемого) дублем не является.
+/// разобранным шаблоном, тем же профилем и тем же условием по источнику.
+/// Сравнение шаблонов — семантическое ([`classify`]): регистр, порт и
+/// завершающая точка нормализуются им же, `*.youtube.com` равен голому
+/// `youtube.com`, а `=youtube.com` — нет. Профиль и источник входят в
+/// идентичность правила — как в `config::upsert_rule`: тот же шаблон с другим
+/// профилем или другим источником дублем не считается (такие правила могут
+/// сосуществовать и разрешаются приоритетом источника, см. модуль).
+/// Редактирование самого себя (`exclude` — индекс редактируемого) дублем не
+/// является.
 pub fn find_duplicate_rule(
     rules: &[Rule],
     exclude: Option<usize>,
     pattern: &Pattern,
     profile: Option<&ProfileRef>,
+    source_exe: Option<&str>,
 ) -> Option<usize> {
+    let wanted = source_exe.and_then(crate::source_app::clean_source_exe);
     rules.iter().enumerate().position(|(i, r)| {
         Some(i) != exclude
             && r.profile.as_ref() == profile
+            && rule_source(r) == wanted
             && classify(&r.pattern).is_ok_and(|existing| existing == *pattern)
     })
 }
 
-/// Лучшее включённое правило для хоста: класс exact>domain>zone, затем больше
-/// меток, затем точный хост, затем раньше в списке.
+/// Лучшее включённое правило для хоста без известного источника: правила с
+/// условием по исходному приложению не участвуют (неизвестный источник с
+/// условием не совпадает), остальные — прежняя семантика целиком.
+/// Оценка совпадения шаблона плюс тай-брейк источника: класс, метки, точный
+/// хост, условие по источнику задано (совпавшее).
+type RuleScore = (u8, usize, bool, bool);
+
+#[allow(dead_code)] // прежний вход; живой путь — `best_rule_for_source`
 pub fn best_rule<'a>(host: &str, rules: &'a [Rule]) -> Option<Match<'a>> {
-    let mut best: Option<((u8, usize, bool), &Rule)> = None;
+    best_rule_for_source(host, rules, None)
+}
+
+/// Лучшее включённое правило для хоста при известном источнике
+/// (`source_exe` — нормализованный exe переднего окна при входе; `None` —
+/// источник неизвестен). Порядок: класс exact>domain>zone, затем больше
+/// меток, затем точный хост, затем совпавшее условие по источнику сильнее
+/// общего правила без условия, затем раньше в списке. Правило с условием,
+/// не совпавшим с источником (или источник неизвестен), пропускается.
+pub fn best_rule_for_source<'a>(
+    host: &str,
+    rules: &'a [Rule],
+    source_exe: Option<&str>,
+) -> Option<Match<'a>> {
+    let mut best: Option<(RuleScore, &Rule)> = None;
     for rule in rules {
         if !rule.enabled {
+            continue;
+        }
+        let rule_source = rule_source(rule);
+        if rule_source.is_some()
+            && !crate::source_app::source_matches(rule_source.as_deref(), source_exe)
+        {
             continue;
         }
         let Ok(pattern) = classify(&rule.pattern) else {
             continue;
         };
-        let Some(found) = score(host, &pattern) else {
+        let Some((rank, labels, exact)) = score(host, &pattern) else {
             continue;
         };
+        let found = (rank, labels, exact, rule_source.is_some());
         let replace = match best {
             None => true,
             Some((current, _)) => found > current,
@@ -311,7 +362,14 @@ mod tests {
             enabled: true,
             profile: None,
             action: RuleAction::Open,
+            source_exe: None,
         }
+    }
+
+    fn rule_from(pattern: &str, source: Option<&str>) -> Rule {
+        let mut r = rule(pattern);
+        r.source_exe = source.map(str::to_string);
+        r
     }
 
     fn best<'a>(host: &str, rules: &'a [Rule]) -> Option<&'a str> {
@@ -525,24 +583,36 @@ mod tests {
         let rules = [rule("YouTube.COM."), rule("=example.com")];
         let bare = classify("youtube.com").unwrap();
         // Тот же домен в другой записи и с портом — дубль; себя пропускаем.
-        assert_eq!(find_duplicate_rule(&rules, None, &bare, None), Some(0));
-        assert_eq!(find_duplicate_rule(&rules, Some(0), &bare, None), None);
+        assert_eq!(
+            find_duplicate_rule(&rules, None, &bare, None, None),
+            Some(0)
+        );
+        assert_eq!(
+            find_duplicate_rule(&rules, Some(0), &bare, None, None),
+            None
+        );
         let with_port = classify("YOUTUBE.COM:8443").unwrap();
-        assert_eq!(find_duplicate_rule(&rules, None, &with_port, None), Some(0));
+        assert_eq!(
+            find_duplicate_rule(&rules, None, &with_port, None, None),
+            Some(0)
+        );
         // Wildcard-форма того же домена семантически равна голому шаблону.
         let wildcard = classify("*.youtube.com").unwrap();
         assert_eq!(bare, wildcard);
-        assert_eq!(find_duplicate_rule(&rules, None, &wildcard, None), Some(0));
+        assert_eq!(
+            find_duplicate_rule(&rules, None, &wildcard, None, None),
+            Some(0)
+        );
         // Точный хост — другой шаблон, с голым не дублируется.
         let exact = classify("=youtube.com").unwrap();
-        assert_eq!(find_duplicate_rule(&rules, None, &exact, None), None);
+        assert_eq!(find_duplicate_rule(&rules, None, &exact, None, None), None);
         let exact_example = classify("=example.com").unwrap();
         assert_eq!(
-            find_duplicate_rule(&rules, None, &exact_example, None),
+            find_duplicate_rule(&rules, None, &exact_example, None, None),
             Some(1)
         );
         assert_eq!(
-            find_duplicate_rule(&rules, Some(1), &exact_example, None),
+            find_duplicate_rule(&rules, Some(1), &exact_example, None, None),
             None
         );
     }
@@ -557,13 +627,16 @@ mod tests {
         let rules = [with_profile];
         let pattern = classify("youtube.com").unwrap();
         // Без профиля и с другим профилем это не дубль (как upsert).
-        assert_eq!(find_duplicate_rule(&rules, None, &pattern, None), None);
+        assert_eq!(
+            find_duplicate_rule(&rules, None, &pattern, None, None),
+            None
+        );
         let other = ProfileRef {
             profile: "Profile 2".to_string(),
             container: None,
         };
         assert_eq!(
-            find_duplicate_rule(&rules, None, &pattern, Some(&other)),
+            find_duplicate_rule(&rules, None, &pattern, Some(&other), None),
             None
         );
         let same = ProfileRef {
@@ -571,7 +644,7 @@ mod tests {
             container: None,
         };
         assert_eq!(
-            find_duplicate_rule(&rules, None, &pattern, Some(&same)),
+            find_duplicate_rule(&rules, None, &pattern, Some(&same), None),
             Some(0)
         );
         // Контейнер тоже различает правила.
@@ -580,7 +653,113 @@ mod tests {
             container: Some("2".to_string()),
         };
         assert_eq!(
-            find_duplicate_rule(&rules, None, &pattern, Some(&with_container)),
+            find_duplicate_rule(&rules, None, &pattern, Some(&with_container), None),
+            None
+        );
+    }
+
+    #[test]
+    fn source_exe_defaults_none_in_old_json_and_roundtrips() {
+        // Прежние правила без поля читаются как «любое приложение».
+        let old: Rule = serde_json::from_str(
+            r#"{"pattern":"example.com","target":"c:\\x\\a.exe","enabled":true}"#,
+        )
+        .unwrap();
+        assert_eq!(old.source_exe, None);
+        assert!(best_rule("example.com", &[]).is_none());
+        // None не пишется в JSON — прежний формат не меняется.
+        assert!(
+            !serde_json::to_string(&rule("example.com"))
+                .unwrap()
+                .contains("source_exe")
+        );
+        // Заданное условие пишется и читается обратно.
+        let with_source = rule_from("example.com", Some(r"c:\tools\mail.exe"));
+        let json = serde_json::to_string(&with_source).unwrap();
+        assert!(
+            json.contains(r#""source_exe":"c:\\tools\\mail.exe""#),
+            "{json}"
+        );
+        let back: Rule = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.source_exe.as_deref(), Some(r"c:\tools\mail.exe"));
+    }
+
+    #[test]
+    fn source_specific_beats_generic_at_equal_pattern() {
+        // Общее правило раньше в списке, источниковое позже с тем же шаблоном:
+        // совпавшее условие сильнее только как тай-брейк равного шаблона.
+        let mut generic = rule("youtube.com");
+        generic.target = "generic".to_string();
+        let mut specific = rule_from("youtube.com", Some("mail.exe"));
+        specific.target = "specific".to_string();
+        let rules = [generic.clone(), specific.clone()];
+        let hit =
+            best_rule_for_source("www.youtube.com", &rules, Some(r"c:\tools\mail.exe")).unwrap();
+        assert_eq!(hit.rule.target, "specific");
+        // И наоборот: правило источника раньше — оно же и побеждает.
+        let rules = [specific, generic];
+        let hit =
+            best_rule_for_source("www.youtube.com", &rules, Some(r"c:\tools\mail.exe")).unwrap();
+        assert_eq!(hit.rule.target, "specific");
+    }
+
+    #[test]
+    fn source_mismatch_and_unknown_fall_back_to_generic() {
+        let mut specific = rule_from("youtube.com", Some(r"c:\tools\mail.exe"));
+        specific.target = "specific".to_string();
+        let mut generic = rule("youtube.com");
+        generic.target = "generic".to_string();
+        let rules = [specific, generic];
+        // Чужой источник — источниковое правило пропущено, общее работает.
+        let hit = best_rule_for_source("youtube.com", &rules, Some(r"c:\tools\chat.exe")).unwrap();
+        assert_eq!(hit.rule.target, "generic");
+        // Неизвестный источник — то же (`best_rule` без источника).
+        let hit = best_rule("youtube.com", &rules).unwrap();
+        assert_eq!(hit.rule.target, "generic");
+        // Только источниковое правило при неизвестном источнике — нет совпадения.
+        let only = [rule_from("youtube.com", Some("mail.exe"))];
+        assert!(best_rule("youtube.com", &only).is_none());
+        assert_eq!(
+            best_rule_for_source("youtube.com", &only, Some(r"d:\x\other.exe"))
+                .map(|m| m.rule.pattern.as_str()),
+            None
+        );
+    }
+
+    #[test]
+    fn source_is_only_tiebreak_after_pattern_specificity() {
+        // Общий домен (2 метки) сильнее зонального правила источника (1 метка):
+        // условие не перебивает класс/метки шаблона.
+        let mut zone = rule_from("*.com", Some("mail.exe"));
+        zone.target = "zone".to_string();
+        let mut domain = rule("youtube.com");
+        domain.target = "domain".to_string();
+        let rules = [zone, domain];
+        let hit =
+            best_rule_for_source("www.youtube.com", &rules, Some(r"c:\tools\mail.exe")).unwrap();
+        assert_eq!(hit.rule.target, "domain");
+    }
+
+    #[test]
+    fn duplicate_rule_source_is_part_of_identity() {
+        let rules = [
+            rule("youtube.com"),
+            rule_from("youtube.com", Some(r"c:\tools\mail.exe")),
+        ];
+        let pattern = classify("youtube.com").unwrap();
+        // Без условия дубль — только общее правило.
+        assert_eq!(
+            find_duplicate_rule(&rules, None, &pattern, None, None),
+            Some(0)
+        );
+        // То же условие (нормализовано: регистр/слэши) — дубль источникового.
+        assert_eq!(
+            find_duplicate_rule(&rules, None, &pattern, None, Some("C:/Tools/MAIL.EXE")),
+            Some(1)
+        );
+        // Другое условие дублем не является: правила сосуществуют.
+        assert_eq!(
+            find_duplicate_rule(&rules, None, &pattern, None, Some(r"c:\tools\chat.exe")),
             None
         );
     }
