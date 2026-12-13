@@ -2762,32 +2762,7 @@ fn text_action(
     color: egui::Color32,
     enabled: bool,
 ) -> egui::Response {
-    let font = if semibold {
-        anvil_ui::semibold(14.0)
-    } else {
-        FontId::proportional(14.0)
-    };
-    let shown = if enabled { color } else { p.faint };
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, shown);
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(galley.size().x, 24.0),
-        if enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
-    ui.painter().galley(
-        egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
-        galley,
-        shown,
-    );
-    if enabled {
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-        response.on_hover_cursor(CursorIcon::PointingHand)
-    } else {
-        response
-    }
+    anvil_ui::controls_ext::text_action(ui, p, label, semibold, color, enabled)
 }
 
 /// Пилюля значения с шевроном (макет «Оформления»): мягкий акцентный фон,
@@ -2798,123 +2773,20 @@ fn pill_select<T: PartialEq + Copy>(
     value: &mut T,
     options: &[(T, &str)],
 ) -> bool {
-    let p = Palette::of(ui);
-    let current = options
-        .iter()
-        .find(|(v, _)| v == value)
-        .map(|(_, l)| *l)
-        .unwrap_or("");
-    let galley =
-        ui.painter()
-            .layout_no_wrap(current.to_string(), anvil_ui::semibold(13.0), p.accent_text);
-    let width = galley.size().x + 11.0 + 18.0;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
-    let fill = if response.hovered() {
-        p.badge_fill(p.accent)
-    } else {
-        p.soft(p.accent)
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
-    ui.painter().galley(
-        egui::pos2(rect.left() + 11.0, rect.center().y - galley.size().y / 2.0),
-        galley,
-        p.accent_text,
-    );
-    ui.painter().text(
-        egui::pos2(rect.right() - 8.0, rect.center().y),
-        Align2::RIGHT_CENTER,
-        "›",
-        FontId::proportional(14.0),
-        p.accent_text,
-    );
-    widgets::focus_ring(ui, rect, &response, 8);
-    let response = response.on_hover_cursor(CursorIcon::PointingHand);
-    let entries: Vec<(&str, Option<&str>)> = options.iter().map(|(_, l)| (*l, None)).collect();
-    let picked = widgets::menu_fit(&response, 140.0, &entries, |ui| {
-        let mut picked = None;
-        for (v, l) in options {
-            if widgets::menu_check(ui, *value == *v, l).clicked() {
-                picked = Some(*v);
-            }
-        }
-        picked
-    });
-    match picked {
-        Some(Some(v)) if v != *value => {
-            *value = v;
-            true
-        }
-        _ => false,
-    }
+    anvil_ui::controls_ext::pill_select(ui, value, options)
 }
 
 /// Вкладки окна настроек по утверждённому макету (12.12): три равные области
 /// на всю ширину содержимого; подпись по центру своей области в обоих языках
-/// и состояниях — полужирность выбранной геометрию не двигает: горизонтальный
-/// центр считается от фактической ширины глифов, вертикаль — от центра области
-/// (замер по снимкам всех трёх вкладок: центры и базовая линия совпадают
-/// при любом выборе, см. §12 гайдлайна). Индикатор занимает всю выбранную
-/// область — зона кнопки и зона индикатора одни и те же.
+/// и состояниях (замер по снимкам всех трёх вкладок — §12 гайдлайна). Подписи
+/// и зерно id — программы, геометрия — универсальные равные вкладки кита.
 fn settings_tabs(ui: &mut egui::Ui, p: &Palette, lang: Lang, tab: &mut usize) {
     let labels = [
         text(lang, "Браузеры"),
         text(lang, "Правила"),
         text(lang, "Настройки"),
     ];
-    let width = ui.available_width();
-    let slot_w = width / 3.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        Stroke::new(1.0, p.border),
-    );
-    for (i, label) in labels.iter().enumerate() {
-        let slot = egui::Rect::from_min_size(
-            egui::pos2(rect.left() + slot_w * i as f32, rect.top()),
-            Vec2::new(slot_w, 28.0),
-        );
-        let resp = ui.interact(
-            slot,
-            ui.make_persistent_id(("switcheroo-settings-tab", i)),
-            Sense::click(),
-        );
-        if resp.clicked() {
-            *tab = i;
-        }
-        let selected = *tab == i;
-        resp.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, *label)
-        });
-        let mut color = if selected { p.text } else { p.weak };
-        if resp.hovered() && !selected {
-            color = p.text;
-        }
-        let font = if selected {
-            anvil_ui::semibold(14.0)
-        } else {
-            FontId::proportional(14.0)
-        };
-        let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
-        ui.painter().galley(
-            egui::pos2(
-                slot.center().x - galley.size().x / 2.0,
-                slot.center().y - galley.size().y / 2.0,
-            ),
-            galley,
-            color,
-        );
-        widgets::focus_ring(ui, slot, &resp, 6);
-        resp.on_hover_cursor(CursorIcon::PointingHand);
-        if selected {
-            let bar = egui::Rect::from_min_max(
-                egui::pos2(slot.left(), rect.bottom() - 3.0),
-                egui::pos2(slot.right(), rect.bottom()),
-            );
-            ui.painter()
-                .rect_filled(bar, CornerRadius::same(1), p.accent);
-        }
-    }
+    anvil_ui::controls_ext::even_tabs(ui, p, tab, &labels, "switcheroo-settings-tab");
 }
 
 /// Кадр диалогов — та же спокойная поверхность, что у picker и групп вкладок:
@@ -2952,57 +2824,17 @@ fn text_field(
     error: bool,
     hint: &str,
 ) -> egui::Response {
-    let p = Palette::of(ui);
-    let id = ui.make_persistent_id(seed);
-    let focused = ui.memory(|m| m.has_focus(id));
-    let border = if error {
-        p.danger
-    } else if focused {
-        p.accent
-    } else {
-        p.border
-    };
-    let mut edit = TextEdit::singleline(value)
-        .id(id)
-        .margin(Margin::ZERO)
-        .frame(egui::Frame::NONE)
-        .desired_width(ui.available_width())
-        .hint_text(RichText::new(hint.to_string()).color(p.faint));
-    if mono {
-        edit = edit.font(FontId::monospace(13.0));
-    }
-    egui::Frame::new()
-        .fill(p.field)
-        .stroke(Stroke::new(1.0, border))
-        .corner_radius(anvil_ui::theme::radius::CONTROL)
-        .inner_margin(Margin {
-            left: 8,
-            right: 8,
-            top: 3,
-            bottom: 3,
-        })
-        .show(ui, |ui| ui.add(edit))
-        .inner
+    anvil_ui::controls_ext::text_field(ui, seed, value, mono, error, hint)
 }
 
 fn error_line(ui: &mut egui::Ui, p: &Palette, message: &str) {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-        anvil_ui::icons::paint(ui.painter(), rect, Icon::Warning, p.danger);
-        ui.add_space(5.0);
-        ui.label(RichText::new(message).size(13.0).color(p.danger));
-    });
+    anvil_ui::controls_ext::error_line(ui, p, message);
 }
 
 /// Неблокирующее предупреждение поля (например, путь не найден): тот же вид,
 /// но тоном warning — сохранение оно не запрещает.
 fn warning_line(ui: &mut egui::Ui, p: &Palette, message: &str) {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-        anvil_ui::icons::paint(ui.painter(), rect, Icon::Warning, p.warning);
-        ui.add_space(5.0);
-        ui.label(RichText::new(message).size(13.0).color(p.warning));
-    });
+    anvil_ui::controls_ext::warning_line(ui, p, message);
 }
 
 /// Ряд кнопок диалога: главная справа, «Отмена» левее (паттерн `widgets::confirm`).
