@@ -433,6 +433,20 @@ pub fn format_ts(unix_secs: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
+/// Человеческое время записи для интерфейса: `2026-12-13T10:10:00Z` →
+/// `2026-12-13 10:10` (без `T`, секунд и `Z`, как в остальном интерфейсе).
+/// Непохожая строка возвращается как есть.
+pub fn short_time(ts: &str) -> String {
+    let mut chars: Vec<char> = ts.chars().collect();
+    if chars.len() >= 16 && chars[10] == 'T' {
+        chars[10] = ' ';
+        chars.truncate(16);
+        chars.into_iter().collect()
+    } else {
+        ts.to_string()
+    }
+}
+
 /// Метка решения для показа окна: причина ядра + был ли победитель правила +
 /// режим «если нет совпадений». Прямой запуск метку даёт
 /// [`direct_decision_label`], подавление — всегда правило.
@@ -670,6 +684,14 @@ mod tests {
         assert_eq!(format_ts(1_797_152_400), "2026-12-13T09:00:00Z");
         // Отрицательное — эпоха, без паники и минусовых годов.
         assert_eq!(format_ts(-5), "1970-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn short_time_drops_t_seconds_and_z() {
+        assert_eq!(short_time("2026-12-13T10:10:00Z"), "2026-12-13 10:10");
+        assert_eq!(short_time("1970-01-01T00:00:00Z"), "1970-01-01 00:00");
+        assert_eq!(short_time("garbage"), "garbage");
+        assert_eq!(short_time(""), "");
     }
 
     #[test]

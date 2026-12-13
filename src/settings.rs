@@ -451,10 +451,10 @@ const STRINGS: &[(&str, &str)] = &[
     ("Запущено", "Launched"),
     ("Не удалось", "Failed"),
     ("Подавлено", "Suppressed"),
-    ("аргумент команды", "command line"),
-    ("другой экземпляр", "another instance"),
-    ("буфер обмена", "clipboard"),
-    ("проверка ссылки", "link test"),
+    ("Из командной строки", "From the command line"),
+    ("Из другого экземпляра", "From another instance"),
+    ("Из буфера обмена", "From the clipboard"),
+    ("Из проверки в настройках", "From a settings test"),
     (
         "Журнал выключен: включите переключатель выше, и решения начнут записываться.",
         "The journal is off: turn the switch above on and decisions will be recorded.",
@@ -5878,12 +5878,13 @@ fn demo_config() -> Settings {
 impl SettingsApp {
     /// Группа «Журнал открытий» (#14) во вкладке «Настройки» после
     /// «Данных»: переключатель необязательного журнала, путь и счётчики
-    /// файла, поиск по записям и очистка с подтверждением. Записи
-    /// показываются с конца файла (новые сверху), не больше 200, в
-    /// отдельной прокручиваемой области до 200px внутри прокрутки
-    /// страницы: колесо над списком крутит список, над страницей —
-    /// страницу (вложенные ScrollArea egui не конфликтуют); адреса в
-    /// записях — только `scheme://host`.
+    /// файла, поиск по записям и очистка с подтверждением — всё в одной
+    /// карточке группы, список внутри неё же (своя прокручиваемая область
+    /// 200px; страница крутится снаружи целиком, список — внутри, колесо
+    /// над списком крутит список). Записи с конца файла (новые сверху, не
+    /// больше 200), строкой вида «время · источник · причина · цель ·
+    /// итог» (длинное режется с подсказкой) и моно-строкой адресов;
+    /// адреса в записях — только `scheme://host`.
     fn journal_group(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let lang = self.lang;
         if !self.journal_loaded && self.shots.is_none() {
@@ -5894,10 +5895,10 @@ impl SettingsApp {
             self.journal_loaded = true;
         }
         let source_label = |code: &str| match code {
-            "cli" => text(lang, "аргумент команды"),
-            "ipc" => text(lang, "другой экземпляр"),
-            "clipboard" => text(lang, "буфер обмена"),
-            _ => text(lang, "проверка ссылки"),
+            "cli" => text(lang, "Из командной строки"),
+            "ipc" => text(lang, "Из другого экземпляра"),
+            "clipboard" => text(lang, "Из буфера обмена"),
+            _ => text(lang, "Из проверки в настройках"),
         };
         let decision_label = |code: &str| match code {
             "rule" => text(lang, "Правило"),
@@ -5917,6 +5918,7 @@ impl SettingsApp {
         ui.add_space(6.0);
         let mut enabled = self.config.journal_enabled;
         let mut clear_clicked = false;
+        let filtered = crate::journal::filter_entries(&self.journal_entries, &self.journal_query);
         rest_group_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::switch(ui, &mut enabled, text(lang, "Вести журнал решений"));
@@ -5978,47 +5980,28 @@ impl SettingsApp {
                 }
                 None => {}
             }
-        });
-        if enabled != self.config.journal_enabled {
-            self.config.journal_enabled = enabled;
-            self.journal_result = None;
-            self.save();
-        }
-        if clear_clicked && self.persist {
-            self.journal_result = None;
-            self.data_confirm = Some(DataConfirm::ClearJournal);
-        }
-        ui.add_space(14.0);
-        if self.journal_entries.is_empty() {
-            let note = if self.config.journal_enabled {
-                text(lang, "Журнал пуст")
+            group_divider(ui, p);
+            if self.journal_entries.is_empty() {
+                let note = if enabled {
+                    text(lang, "Журнал пуст")
+                } else {
+                    text(
+                        lang,
+                        "Журнал выключен: включите переключатель выше, и решения начнут записываться.",
+                    )
+                };
+                widgets::note(ui, note);
+            } else if filtered.is_empty() {
+                widgets::note(ui, text(lang, "Ничего не найдено"));
             } else {
-                text(
-                    lang,
-                    "Журнал выключен: включите переключатель выше, и решения начнут записываться.",
-                )
-            };
-            widgets::note(ui, note);
-            return;
-        }
-        let filtered = crate::journal::filter_entries(&self.journal_entries, &self.journal_query);
-        if filtered.is_empty() {
-            widgets::note(ui, text(lang, "Ничего не найдено"));
-            return;
-        }
-        rest_group_frame(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            // Своя прокрутка списка (область ровно 200px): страница крутится
-            // снаружи, список — внутри; вложенные области egui колесо не
-            // делят. Высота задана явным прямоугольником: голый вложенный
-            // ScrollArea внутри прокрутки страницы схлопывается до
-            // остатка высоты экрана (проверено снимками).
-            let list_rect = ui
-                .allocate_exact_size(Vec2::new(ui.available_width(), 200.0), Sense::hover())
-                .0;
-            ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
+                // Список внутри карточки группы: своя область 200px с
+                // прокруткой (`min_scrolled_height` держит её высоту и в
+                // прокрутке страницы — проверено снимками), страница
+                // крутится снаружи целиком.
                 egui::ScrollArea::vertical()
                     .max_height(200.0)
+                    .min_scrolled_height(200.0)
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if filtered.len() > 200 {
                             widgets::note(
@@ -6035,39 +6018,61 @@ impl SettingsApp {
                             if i > 0 {
                                 group_divider(ui, p);
                             }
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} · {} · {}",
-                                    entry.ts,
-                                    source_label(&entry.source),
-                                    decision_label(&entry.decision),
-                                ))
-                                .font(anvil_ui::semibold(13.0))
-                                .color(p.text),
+                            let line1 = format!(
+                                "{} · {} · {} · {} · {}",
+                                crate::journal::short_time(&entry.ts),
+                                source_label(&entry.source),
+                                decision_label(&entry.decision),
+                                entry.target.as_deref().unwrap_or("—"),
+                                result_label(&entry.result),
                             );
+                            let fitted1 = fit_to_width(
+                                ui,
+                                &line1,
+                                anvil_ui::semibold(13.0),
+                                ui.available_width(),
+                            );
+                            ui.label(
+                                RichText::new(fitted1)
+                                    .font(anvil_ui::semibold(13.0))
+                                    .color(p.text),
+                            )
+                            .on_hover_text(line1);
                             ui.add_space(2.0);
                             let mut detail = if entry.url_before == entry.url_after {
                                 entry.url_after.clone()
                             } else {
                                 format!("{} → {}", entry.url_before, entry.url_after)
                             };
-                            if let Some(target) = &entry.target {
-                                detail.push_str(&format!(" · {target}"));
-                            }
                             if let Some(rule) = &entry.rule {
                                 detail.push_str(&format!(" · {rule}"));
                             }
-                            detail.push_str(&format!(" · {}", result_label(&entry.result)));
+                            let fitted2 = fit_to_width(
+                                ui,
+                                &detail,
+                                FontId::monospace(12.5),
+                                ui.available_width(),
+                            );
                             ui.label(
-                                RichText::new(detail)
+                                RichText::new(fitted2)
                                     .font(FontId::monospace(12.5))
                                     .color(p.weak),
-                            );
+                            )
+                            .on_hover_text(detail);
                             ui.add_space(4.0);
                         }
                     });
-            });
+            }
         });
+        if enabled != self.config.journal_enabled {
+            self.config.journal_enabled = enabled;
+            self.journal_result = None;
+            self.save();
+        }
+        if clear_clicked && self.persist {
+            self.journal_result = None;
+            self.data_confirm = Some(DataConfirm::ClearJournal);
+        }
     }
 }
 
