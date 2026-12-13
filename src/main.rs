@@ -228,9 +228,10 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
     let picked = config::effective_browsers(found, &config, false);
     let lower = url.to_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        let host = rules::host_of(&url);
+        // Единый резолвер полного адреса и источника (CLI-вход; IPC-путь в
+        // picker идёт тем же вызовом по принятому сообщению).
         if let Some(hit) =
-            rules::best_rule_for_source(&host, &config.rules, message.source_exe.as_deref())
+            rules::best_rule_for_url_source(&url, &config.rules, message.source_exe.as_deref())
         {
             match effective_route(hit.rule.action, message.force_picker) {
                 UrlRoute::Suppress => return RouteStep::Done(ExitCode::SUCCESS),
@@ -510,26 +511,43 @@ mod tests {
             source_exe: None,
         };
         let mut specific = generic.clone();
+        specific.pattern = "example.com:8443/docs/*".to_string();
         specific.target = "specific".to_string();
         specific.action = rules::RuleAction::DoNothing;
         specific.source_exe = Some(r"c:\tools\mail.exe".to_string());
         let rules = [generic, specific];
-        let hit =
-            crate::rules::best_rule_for_source("example.com", &rules, Some(r"c:\tools\mail.exe"))
-                .unwrap();
+        // Полный адрес и источник: свой порт/путь + свой источник — специфическое.
+        let hit = crate::rules::best_rule_for_url_source(
+            "https://example.com:8443/docs/a",
+            &rules,
+            Some(r"c:\tools\mail.exe"),
+        )
+        .unwrap();
         assert_eq!(hit.rule.target, "specific");
         assert_eq!(
             effective_route(hit.rule.action, true),
             UrlRoute::PickerWithPreselect
         );
-        let hit =
-            crate::rules::best_rule_for_source("example.com", &rules, Some(r"c:\tools\chat.exe"))
-                .unwrap();
+        // Чужой источник на том же адресе — общее правило, Shift предвыбирает его же.
+        let hit = crate::rules::best_rule_for_url_source(
+            "https://example.com:8443/docs/a",
+            &rules,
+            Some(r"c:\tools\chat.exe"),
+        )
+        .unwrap();
         assert_eq!(hit.rule.target, "generic");
         assert_eq!(
             effective_route(hit.rule.action, true),
             UrlRoute::PickerWithPreselect
         );
+        // Свой источник, но чужой порт — тоже общее: URL-специфичность старше.
+        let hit = crate::rules::best_rule_for_url_source(
+            "https://example.com:9999/docs/a",
+            &rules,
+            Some(r"c:\tools\mail.exe"),
+        )
+        .unwrap();
+        assert_eq!(hit.rule.target, "generic");
     }
 
     #[test]

@@ -1417,9 +1417,10 @@ impl PickerApp {
 
     /// Предупреждение карточки запоминания: существующее включённое правило
     /// реально победит то, что создастся для выбранного сейчас браузера
-    /// (симуляция `config::remember_competitor` тем же резолвером, что
-    /// маршрутизация). Профиль выбранного учитывается; прежние правила
-    /// не двигаются и не удаляются — конкуренту просто сообщают.
+    /// (симуляция `config::remember_competitor_for_url_source` тем же единым
+    /// резолвером адреса+источника, что маршрутизация). Профиль выбранного
+    /// учитывается; прежние правила не двигаются и не удаляются —
+    /// конкуренту просто сообщают.
     fn remember_warning_text(&self) -> Option<String> {
         if !(self.remember && self.remember_visible_flag) {
             return None;
@@ -1430,10 +1431,9 @@ impl PickerApp {
         let disc = self.discovered.get(&norm).cloned().unwrap_or_default();
         let prefs = self.config.profiles_for(&norm).cloned();
         let stored = crate::profiles::stored_profile_ref(choice, &disc, prefs.as_ref());
-        let host = crate::rules::host_of(&self.url);
-        let winner = crate::config::remember_competitor_for_source(
+        let winner = crate::config::remember_competitor_for_url_source(
             &self.config,
-            &host,
+            &self.url,
             &browser.exe,
             stored,
             self.source_exe.as_deref(),
@@ -3012,10 +3012,11 @@ impl PickerApp {
         self.help_focus = 0;
         self.help_scroll_focus = false;
         ctx.memory_mut(|m| m.surrender_focus(search_id()));
-        let host = crate::rules::host_of(&url);
         let mut preselect_browser: Option<usize> = None;
-        if let Some(hit) = crate::rules::best_rule_for_source(
-            &host,
+        // Тот же единый резолвер, что у CLI-входа: полный адрес + источник
+        // принятого сообщения (Shift предвыбирает ту же цель, но не запускает).
+        if let Some(hit) = crate::rules::best_rule_for_url_source(
+            &url,
             &self.config.rules,
             self.source_exe.as_deref(),
         ) && let Some(bi) = self

@@ -131,6 +131,9 @@ const STRINGS: &[(&str, &str)] = &[
     ("Домен и все поддомены", "Domain and all subdomains"),
     ("Любой хост в зоне .{}", "Any host in the .{} zone"),
     ("Только этот хост", "This host only"),
+    ("Маска хоста", "Host mask"),
+    ("порт {}", "port {}"),
+    ("путь {}", "path {}"),
     ("Действие", "Action"),
     ("Приложение-источник", "Source app"),
     ("Любое приложение", "Any app"),
@@ -1049,9 +1052,12 @@ impl SettingsApp {
                     });
                 }
                 2 => {
+                    // Демо редактора: порт+путь шаблона и источник заполнены,
+                    // чтобы снимок показывал подсказку с портом/путём и
+                    // «Только из приложения …» разом.
                     self.rule_editor = Some(RuleEditor {
-                        pattern: String::new(),
-                        source_exe: String::new(),
+                        pattern: "example.org:3000/docs/*".to_string(),
+                        source_exe: r"C:\Tools\mail.exe".to_string(),
                         choice: 0,
                         profile_choice: 0,
                         container_choice: 0,
@@ -2006,20 +2012,35 @@ impl SettingsApp {
                             Ok(_) if duplicate => {
                                 error_line(ui, p, text(self.lang, "Такая запись уже есть"))
                             }
-                            Ok(pattern) => match pattern_hint(pattern) {
-                                Hint::ExactHost => {
-                                    widgets::note(ui, text(self.lang, "Только этот хост"));
+                            Ok(pattern) => {
+                                // Подсказка по хосту плюс заданные порт и путь:
+                                // «Только этот хост · порт 3000 · путь /docs/*».
+                                let mut label = match pattern_hint(pattern) {
+                                    Hint::ExactHost => {
+                                        text(self.lang, "Только этот хост").to_string()
+                                    }
+                                    Hint::DomainAllSubdomains => {
+                                        text(self.lang, "Домен и все поддомены").to_string()
+                                    }
+                                    Hint::Zone(suffix) => {
+                                        fill1(text(self.lang, "Любой хост в зоне .{}"), &suffix)
+                                    }
+                                    Hint::MaskHost => text(self.lang, "Маска хоста").to_string(),
+                                };
+                                if let Some(port) = pattern.port() {
+                                    label.push_str(&format!(
+                                        " · {}",
+                                        fill1(text(self.lang, "порт {}"), port)
+                                    ));
                                 }
-                                Hint::DomainAllSubdomains => {
-                                    widgets::note(ui, text(self.lang, "Домен и все поддомены"));
+                                if let Some(path) = pattern.path() {
+                                    label.push_str(&format!(
+                                        " · {}",
+                                        fill1(text(self.lang, "путь {}"), path)
+                                    ));
                                 }
-                                Hint::Zone(suffix) => {
-                                    widgets::note(
-                                        ui,
-                                        fill1(text(self.lang, "Любой хост в зоне .{}"), &suffix),
-                                    );
-                                }
-                            },
+                                widgets::note(ui, &label);
+                            }
                         }
                         ui.add_space(8.0);
                         // Условие по исходному приложению: пусто — любое;
@@ -3584,12 +3605,15 @@ impl SettingsApp {
             Err(TestUrlError::Invalid) => return text(lang, "Неверный адрес").to_string(),
             Ok(url) => url,
         };
-        let host = host_of(&url);
-        // Проверка решает тем же резолвером, что живой вход: источник тестера
-        // (пусто — неизвестный, правил с условием не видно).
+        // Проверка решает единым резолвером полного адреса и источника, что
+        // живой вход: порт/путь адреса и источник тестера (пусто — неизвестный,
+        // правил с условием не видно).
         let test_source = crate::source_app::clean_source_exe(&self.test_source_exe);
-        let hit =
-            crate::rules::best_rule_for_source(&host, &self.config.rules, test_source.as_deref());
+        let hit = crate::rules::best_rule_for_url_source(
+            &url,
+            &self.config.rules,
+            test_source.as_deref(),
+        );
         match hit {
             None => text(lang, "Откроется: окно выбора").to_string(),
             Some(found) => {

@@ -552,39 +552,28 @@ pub fn upsert_rule(
 }
 
 /// Конкурирующее правило, которое реально победит запомненное: точная
-/// симуляция запоминания ([`upsert_rule`] на копии списка) и существующий
-/// резолвер (`rules::best_rule`) для хоста ссылки. `Some(rule)` — победитель
-/// не новое правило: существующее правило сильнее по классу/меткам
-/// (например, включённый `=host`), и запомненное применится только после
-/// его правки; прежние правила при этом не двигаются и не удаляются —
-/// `upsert` снимает лишь то же правило (тот же нормализованный шаблон и
-/// профиль), которое новое заменяет по прежней семантике. `None` — новое
-/// правило победит (включая случаи, когда конкурирующее выключено: резолвер
-/// его пропускает).
-#[allow(dead_code)] // прежний вход без источника; живой путь — _for_source ниже
-pub fn remember_competitor(
+/// симуляция запоминания ([`upsert_rule`] на копии списка) и единый
+/// резолвер (`rules::best_rule_for_target_source`) для полного адреса
+/// ссылки и источника показа. `Some(rule)` — победитель не новое правило:
+/// существующее правило сильнее по специфичности URL (класс/порт/путь/метки,
+/// например включённый `=host` или `host:3000`) или по совпадению источника
+/// при равном шаблоне, и запомненное применится только после его правки;
+/// прежние правила при этом не двигаются и не удаляются — `upsert` снимает
+/// лишь то же общее правило (тот же нормализованный шаблон и профиль),
+/// которое новое заменяет. `None` — новое правило победит (включая случаи,
+/// когда конкурирующее выключено: резолвер его пропускает). Запоминаемое
+/// правило по-прежнему голый хост ссылки без источника.
+fn remember_competitor_for_target_source(
     settings: &Settings,
-    host: &str,
-    target_exe: &str,
-    profile: Option<crate::rules::ProfileRef>,
-) -> Option<Rule> {
-    remember_competitor_for_source(settings, host, target_exe, profile, None)
-}
-
-/// Тот же расчёт при известном источнике текущего показа: совпавшее
-/// источниковое правило может реально победить только что запомненное общее
-/// (тай-брейк равного шаблона), и предупреждение обязано это показать.
-pub fn remember_competitor_for_source(
-    settings: &Settings,
-    host: &str,
+    target: &crate::rules::Target,
     target_exe: &str,
     profile: Option<crate::rules::ProfileRef>,
     source_exe: Option<&str>,
 ) -> Option<Rule> {
     let mut simulated = settings.clone();
-    upsert_rule(&mut simulated, host, target_exe, profile.clone());
-    let winner = crate::rules::best_rule_for_source(host, &simulated.rules, source_exe)?;
-    let is_new = winner.rule.pattern == crate::rules::normalize_pattern_text(host)
+    upsert_rule(&mut simulated, &target.host, target_exe, profile.clone());
+    let winner = crate::rules::best_rule_for_target_source(target, &simulated.rules, source_exe)?;
+    let is_new = winner.rule.pattern == crate::rules::normalize_pattern_text(&target.host)
         && winner.rule.target == normalize_exe(target_exe)
         && winner.rule.profile == profile
         && winner.rule.action == crate::rules::RuleAction::Open
@@ -594,6 +583,67 @@ pub fn remember_competitor_for_source(
     } else {
         Some(winner.rule.clone())
     }
+}
+
+/// Конкурент запоминания для голого хоста без источника (прежняя точка входа).
+#[allow(dead_code)]
+pub fn remember_competitor(
+    settings: &Settings,
+    host: &str,
+    target_exe: &str,
+    profile: Option<crate::rules::ProfileRef>,
+) -> Option<Rule> {
+    remember_competitor_for_source(settings, host, target_exe, profile, None)
+}
+
+/// Конкурент запоминания для голого хоста при известном источнике показа.
+pub fn remember_competitor_for_source(
+    settings: &Settings,
+    host: &str,
+    target_exe: &str,
+    profile: Option<crate::rules::ProfileRef>,
+    source_exe: Option<&str>,
+) -> Option<Rule> {
+    let mut host = host.trim().to_lowercase();
+    while host.ends_with('.') {
+        host.pop();
+    }
+    remember_competitor_for_target_source(
+        settings,
+        &crate::rules::Target {
+            host,
+            port: None,
+            path: "/".to_string(),
+        },
+        target_exe,
+        profile,
+        source_exe,
+    )
+}
+
+/// Конкурент запоминания для текста ссылки без источника: порт- и
+/// путь-шаблоны, совпавшие именно с этой ссылкой, честно предупреждают.
+#[allow(dead_code)]
+pub fn remember_competitor_for_url(
+    settings: &Settings,
+    url: &str,
+    target_exe: &str,
+    profile: Option<crate::rules::ProfileRef>,
+) -> Option<Rule> {
+    remember_competitor_for_url_source(settings, url, target_exe, profile, None)
+}
+
+/// Конкурент запоминания для текста ссылки при известном источнике —
+/// точка превью карточки запоминания в picker.
+pub fn remember_competitor_for_url_source(
+    settings: &Settings,
+    url: &str,
+    target_exe: &str,
+    profile: Option<crate::rules::ProfileRef>,
+    source_exe: Option<&str>,
+) -> Option<Rule> {
+    let target = crate::rules::target_of(url);
+    remember_competitor_for_target_source(settings, &target, target_exe, profile, source_exe)
 }
 
 /// Поднять правило на одну позицию (порядок списка правил — ничья при
@@ -1158,6 +1208,97 @@ mod tests {
                 r"C:\X\d.exe",
                 None,
                 Some(r"c:\tools\chat.exe"),
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn remember_competitor_for_url_port_and_path_rules_win() {
+        // Порт-шаблон реально сильнее запомненного голого хоста — только
+        // на своём порте; на другом порте запомненное побеждает.
+        let settings = Settings {
+            rules: vec![rule("example.org:3000", r"C:\X\a.exe", true)],
+            ..Settings::default()
+        };
+        let winner = remember_competitor_for_url(
+            &settings,
+            "http://example.org:3000/x",
+            r"C:\X\b.exe",
+            None,
+        )
+        .unwrap();
+        assert_eq!(winner.pattern, "example.org:3000");
+        assert!(
+            remember_competitor_for_url(
+                &settings,
+                "http://example.org:4000/x",
+                r"C:\X\b.exe",
+                None
+            )
+            .is_none()
+        );
+        // Путь-шаблон — только на своём пути.
+        let settings = Settings {
+            rules: vec![rule("example.org/docs/*", r"C:\X\a.exe", true)],
+            ..Settings::default()
+        };
+        let winner = remember_competitor_for_url(
+            &settings,
+            "https://example.org/docs/a",
+            r"C:\X\b.exe",
+            None,
+        )
+        .unwrap();
+        assert_eq!(winner.pattern, "example.org/docs/*");
+        assert!(
+            remember_competitor_for_url(
+                &settings,
+                "https://example.org/other",
+                r"C:\X\b.exe",
+                None
+            )
+            .is_none()
+        );
+        assert_eq!(settings.rules.len(), 1);
+    }
+
+    #[test]
+    fn remember_competitor_url_source_port_rule_wins_only_for_its_source() {
+        // Совместно: источниковый порт-шаблон конкурирует с запоминаемым
+        // общим только на своём порте и при своём источнике.
+        let mut sourced = rule("example.org:3000", r"C:\X\a.exe", true);
+        sourced.source_exe = Some(r"c:\tools\mail.exe".to_string());
+        let settings = Settings {
+            rules: vec![sourced],
+            ..Settings::default()
+        };
+        let winner = remember_competitor_for_url_source(
+            &settings,
+            "http://example.org:3000/x",
+            r"C:\X\b.exe",
+            None,
+            Some(r"c:\tools\mail.exe"),
+        )
+        .unwrap();
+        assert_eq!(winner.pattern, "example.org:3000");
+        assert!(
+            remember_competitor_for_url_source(
+                &settings,
+                "http://example.org:3000/x",
+                r"C:\X\b.exe",
+                None,
+                Some(r"c:\tools\chat.exe"),
+            )
+            .is_none()
+        );
+        assert!(
+            remember_competitor_for_url_source(
+                &settings,
+                "http://example.org:4000/x",
+                r"C:\X\b.exe",
+                None,
+                Some(r"c:\tools\mail.exe"),
             )
             .is_none()
         );
