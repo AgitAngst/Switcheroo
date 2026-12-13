@@ -192,6 +192,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "anvil-d3d"
+version = "1.0.0"
+source = "git+https://github.com/AgitAngst/Anvil?tag=kit-v1.0.0#5b4e3995ef95085758e38c860de05b4684b197a3"
+dependencies = [
+ "egui",
+ "egui-winit",
+ "windows",
+ "winit",
+]
+
+[[package]]
 name = "anvil-ui"
 version = "1.0.0"
 source = "git+https://github.com/AgitAngst/Anvil?tag=kit-v1.0.0#5b4e3995ef95085758e38c860de05b4684b197a3"
@@ -3590,6 +3601,7 @@ dependencies = [
 name = "switcheroo"
 version = "0.8.1"
 dependencies = [
+ "anvil-d3d",
  "anvil-ui",
  "anvil-update",
  "eframe",

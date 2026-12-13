@@ -32,6 +32,9 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 resvg = { version = "0.51", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+# Окно выбора на Direct3D 11 (тот же git/тег кита, что anvil-ui); eframe
+# остаётся для egui и non-Windows.
+anvil-d3d = { git = "https://github.com/AgitAngst/Anvil", tag = "kit-v1.0.0" }
 # Чтение реестра браузеров и регистрация обработчика http/https (HKCU).
 winreg = "0.52"
 # Настоящие значки браузеров из exe (SHGetFileInfo + GDI), мьютекс единственного
