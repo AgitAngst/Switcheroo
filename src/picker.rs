@@ -90,6 +90,10 @@ const MAX_WINDOW_H: f32 = 720.0;
 /// Строки окна: ключ — русская строка, значение — английская.
 const STRINGS: &[(&str, &str)] = &[
     ("Выберите браузер", "Choose a browser"),
+    (
+        "Выберите браузер — из приложения {}",
+        "Choose a browser — from {}",
+    ),
     ("Браузеры не найдены", "No browsers found"),
     (
         "Установите браузер и запустите Switcheroo снова.",
@@ -163,6 +167,7 @@ const STRINGS: &[(&str, &str)] = &[
     ("Отмена", "Cancel"),
     ("Закрепить / открепить", "Pin / unpin"),
     ("Закрыть", "Close"),
+    ("Показать выбор при открытии", "Show picker on open"),
     ("Перейти к кнопкам", "Move to buttons"),
     ("Esc — закрыть помощь", "Esc closes help"),
     ("Контейнеры", "Containers"),
@@ -254,6 +259,19 @@ pub(crate) fn text(lang: Lang, key: &str) -> &str {
             .iter()
             .find(|(ru, _)| *ru == key)
             .map_or(key, |(_, en)| en),
+    }
+}
+
+/// Подпись слота под титулом picker: известный источник входа назван только
+/// именем файла exe (полный путь — подсказка по подписи), неизвестный —
+/// прежняя подпись без изменений.
+fn picker_caption(lang: Lang, source_exe: Option<&str>) -> String {
+    match source_exe {
+        Some(source) if !source.is_empty() => {
+            let file = source.rsplit('\\').next().unwrap_or(source);
+            text(lang, "Выберите браузер — из приложения {}").replacen("{}", file, 1)
+        }
+        _ => text(lang, "Выберите браузер").to_string(),
     }
 }
 
@@ -1122,6 +1140,54 @@ fn parse_shot_scale(value: Option<&str>) -> f32 {
     1.0
 }
 
+/// Подготовленный адрес показа: единый путь подготовки URL для всех входов
+/// (CLI-маршрут main, принятое по IPC сообщение, повтор после настроек).
+/// `cleaned` — пара очищенный/исходный адрес (#3, оригинал для переключения
+/// «Оригинал»); `source_exe`/`force_picker` — контекст входа (#1/#2/#5:
+/// источник-исполняемое переднего окна и Shift у отправителя). Очистка
+/// применяется ровно один раз на входе: main чистит до маршрутизации и
+/// передаёт готовую пару, IPC-приём в открытом picker чистит принятое
+/// (`from_message`) тем же модулем до резолвера.
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedUrl {
+    pub cleaned: crate::url_clean::CleanedUrl,
+    pub source_exe: Option<String>,
+    pub force_picker: bool,
+}
+
+impl PreparedUrl {
+    /// Готовая очищенная пара с контекстом (путь main после очистки).
+    /// Источник нормализуется тем же `source_app`, что относит его резолвер.
+    pub fn new(
+        cleaned: crate::url_clean::CleanedUrl,
+        source_exe: Option<String>,
+        force_picker: bool,
+    ) -> Self {
+        PreparedUrl {
+            cleaned,
+            source_exe: source_exe
+                .as_deref()
+                .and_then(crate::source_app::clean_source_exe),
+            force_picker,
+        }
+    }
+
+    /// Сообщение входа до очистки (IPC-канал): чистится здесь, точка стыковки
+    /// с распаковкой обёрток (#4) — распаковка перед этой очисткой.
+    pub fn from_message(message: &crate::ipc::Incoming, clean_enabled: bool) -> Self {
+        let cleaned = crate::url_clean::clean_if_enabled(&message.url, clean_enabled);
+        PreparedUrl {
+            cleaned,
+            source_exe: message
+                .source_exe
+                .clone()
+                .as_deref()
+                .and_then(crate::source_app::clean_source_exe),
+            force_picker: message.force_picker,
+        }
+    }
+}
+
 struct PickerApp {
     /// Адрес запуска по умолчанию: очищенный, если настройка очистки включена
     /// и модуль что-то удалил; иначе исходный. Оригинал — `original_url`.
@@ -1134,6 +1200,15 @@ struct PickerApp {
     /// Пользователь переключился на исходную ссылку: запускается и копируется
     /// она, шапка показывает её путь; строка индикатора остаётся на месте.
     use_original: bool,
+    /// Исходное приложение этого показа (нормализованный exe переднего окна
+    /// при входе; оценка, заголовки не хранятся); `None` — неизвестно.
+    /// Подпись слота называет его именем файла, резолвер — тем же единым
+    /// путём, что CLI и IPC.
+    source_exe: Option<String>,
+    /// Контекст #5: при `true` (Shift у отправителя) принятый по правилу
+    /// адрес не запускается напрямую, а показывает окно с предвыбором
+    /// (см. `apply_incoming_message`).
+    force_picker: bool,
     browsers: Vec<Browser>,
     choices: Vec<crate::profiles::Choice>,
     discovered: std::collections::HashMap<String, crate::profiles::Discovered>,
@@ -1200,10 +1275,11 @@ struct PickerApp {
     /// Причина пустого списка без доступных браузеров (нет установленных /
     /// все скрыты или удалены); тексты пустого состояния — по ней.
     empty_reason: Option<PickerEmptyReason>,
-    /// Исход наружу при «Открыть настройки» в пустом состоянии: ссылка
-    /// для повторного выбора после настроек (main ведёт её заново тем же
-    /// маршрутом в этом же процессе — singleton/IPC переход не блокируют).
-    outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// Исход наружу при «Открыть настройки» в пустом состоянии: сообщение
+    /// для повторного выбора после настроек целиком (main ведёт его заново
+    /// тем же маршрутом в этом же процессе — singleton/IPC переход не
+    /// блокируют; источник и `force_picker` сохраняются).
+    outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::Incoming>>>,
     /// Фокус кнопке настроек в пустом состоянии уже отдан (один раз на показ).
     empty_settings_focused: bool,
     /// Замеренная нужная высота окна пустого состояния (низ реального
@@ -1287,6 +1363,12 @@ enum EscapeAction {
     CloseWindow,
 }
 
+/// Принятый по IPC адрес без `force_picker` правило может открыть напрямую;
+/// с ним — только предвыбор в уже открытом окне (Shift при открытии).
+fn incoming_may_direct_launch(force_picker: bool) -> bool {
+    !force_picker
+}
+
 fn escape_action(editing_url: bool, help_open: bool, search_visible: bool) -> EscapeAction {
     if editing_url {
         EscapeAction::CancelUrlEdit
@@ -1303,7 +1385,7 @@ impl PickerApp {
     #[allow(clippy::too_many_arguments)]
     fn new(
         cc: &eframe::CreationContext<'_>,
-        cleaned: crate::url_clean::CleanedUrl,
+        prepared: PreparedUrl,
         browsers: Vec<Browser>,
         config: crate::config::Settings,
         selected: usize,
@@ -1311,13 +1393,18 @@ impl PickerApp {
         preselect: Option<crate::profiles::Choice>,
         mru: crate::mru::MruState,
         empty_reason: Option<PickerEmptyReason>,
-        outcome: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+        outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::Incoming>>>,
     ) -> PickerApp {
         let lang = config.language.to_kit();
         crate::accent::install_with_appearance(&cc.egui_ctx, config.theme, config.font_scale_pct());
         anvil_ui::lang::set_language(&cc.egui_ctx, lang);
         // Очистка уже применена вызывающим до маршрутизации (main или IPC-приём
         // ниже); здесь только раскладываем итог: адрес запуска, оригинал и имена.
+        let PreparedUrl {
+            cleaned,
+            source_exe,
+            force_picker,
+        } = prepared;
         let url = cleaned.url.clone();
         let original_url = cleaned.changed().then(|| cleaned.original.clone());
         let removed_params = cleaned.removed.clone();
@@ -1385,6 +1472,8 @@ impl PickerApp {
             original_url,
             removed_params,
             use_original: false,
+            source_exe,
+            force_picker,
             browsers,
             choices,
             discovered,
@@ -1512,6 +1601,11 @@ impl PickerApp {
     /// применяется: правка живёт внутри уже открытого выбора, а не новым
     /// маршрутом (автоматического запуска по Enter нет вовсе).
     fn sync_mru_for_url(&mut self) {
+        // Выбор до перестройки списков: без MRU-записи нового хоста тот же
+        // выбор (по составу) остаётся выбранным и после отката порядка —
+        // числовой индекс после перестройки указывал бы уже другую строку,
+        // а предвыбор старого адреса не должен молча становиться другим.
+        let before = self.choices.get(self.selected).cloned();
         let entry = self
             .mru
             .entry_for_host(&crate::rules::host_of(&self.url))
@@ -1532,6 +1626,17 @@ impl PickerApp {
             self.clamp_selected_to_filter();
         } else {
             self.rebuild_choices();
+            if let Some(was) = before
+                && let Some(pos) = self.choices.iter().position(|c| {
+                    c.browser == was.browser
+                        && c.kind == was.kind
+                        && c.profile == was.profile
+                        && c.container == was.container
+                })
+            {
+                self.selected = pos;
+            }
+            self.clamp_selected_to_filter();
         }
     }
 
@@ -1660,9 +1765,10 @@ impl PickerApp {
 
     /// Предупреждение карточки запоминания: существующее включённое правило
     /// реально победит то, что создастся для выбранного сейчас браузера
-    /// (симуляция `config::remember_competitor` тем же резолвером, что
-    /// маршрутизация). Профиль выбранного учитывается; прежние правила
-    /// не двигаются и не удаляются — конкуренту просто сообщают.
+    /// (симуляция `config::remember_competitor_for_url_source` тем же единым
+    /// резолвером адреса+источника, что маршрутизация). Профиль выбранного
+    /// учитывается; прежние правила не двигаются и не удаляются —
+    /// конкуренту просто сообщают.
     fn remember_warning_text(&self) -> Option<String> {
         if !(self.remember && self.remember_visible_flag) {
             return None;
@@ -1673,8 +1779,13 @@ impl PickerApp {
         let disc = self.discovered.get(&norm).cloned().unwrap_or_default();
         let prefs = self.config.profiles_for(&norm).cloned();
         let stored = crate::profiles::stored_profile_ref(choice, &disc, prefs.as_ref());
-        let host = crate::rules::host_of(&self.url);
-        let winner = crate::config::remember_competitor(&self.config, &host, &browser.exe, stored)?;
+        let winner = crate::config::remember_competitor_for_url_source(
+            &self.config,
+            &self.url,
+            &browser.exe,
+            stored,
+            self.source_exe.as_deref(),
+        )?;
         let target_name = self
             .browsers
             .iter()
@@ -1831,6 +1942,8 @@ impl PickerApp {
             original_url: shot_original,
             removed_params: shot_removed,
             use_original: false,
+            source_exe: None,
+            force_picker: false,
             browsers: demo_list,
             choices,
             discovered,
@@ -2207,6 +2320,7 @@ impl PickerApp {
                     enabled: true,
                     profile: None,
                     action: crate::rules::RuleAction::Open,
+                    source_exe: None,
                 });
             }
             self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
@@ -2305,12 +2419,15 @@ impl PickerApp {
         // picker не отменяет. Tab/стрелки ходят по крестику и пунктам списка,
         // Enter/Space на крестике закрывают; строки ничего не запускают.
         if self.help_open {
-            let (escape, tab_fwd, tab_back, down, up, home, end, page_dn, page_up, activate) = ctx
+            let (escape, tab_back, tab_fwd, down, up, home, end, page_dn, page_up, activate) = ctx
                 .input_mut(|i| {
                     (
                         i.consume_key(egui::Modifiers::NONE, Key::Escape),
-                        i.consume_key(egui::Modifiers::NONE, Key::Tab),
+                        // Shift+Tab — раньше голого Tab: `consume_key(NONE)`
+                        // по `matches_logically` съедает и событие с Shift,
+                        // иначе обратный ход фокуса никогда не срабатывал.
                         i.consume_key(egui::Modifiers::SHIFT, Key::Tab),
+                        i.consume_key(egui::Modifiers::NONE, Key::Tab),
                         i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
                         i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
                         i.consume_key(egui::Modifiers::NONE, Key::Home),
@@ -2657,6 +2774,9 @@ impl PickerApp {
     /// поддержанные сочетания, без выдуманных.
     fn help_items() -> &'static [(&'static [&'static str], &'static str)] {
         &[
+            // Shift — момент открытия ссылки снаружи picker, не клавиша внутри
+            // окна: внутри Shift+Tab и печать работают как раньше.
+            (&["Shift"], "Показать выбор при открытии"),
             (&["↑", "↓"], "Выбор"),
             (&["Enter"], "Открыть"),
             (&["1–9"], "Открыть по номеру"),
@@ -3372,7 +3492,11 @@ impl PickerApp {
     /// Принятый по IPC адрес: сброс запоминания и поиска, правило решает как
     /// в run_url — совпало и доступно → прямой запуск и закрытие (`true`),
     /// иначе новый URL с предвыбором браузера правила и пересчётом высоты.
-    fn apply_incoming_url(&mut self, ctx: &egui::Context, url: String) -> bool {
+    fn apply_incoming_message(
+        &mut self,
+        ctx: &egui::Context,
+        message: crate::ipc::Incoming,
+    ) -> bool {
         // Принятый адрес побеждает и незавершённую правку (last wins,
         // как между самими адресами): черновик выбрасывается, поле
         // закрыто, фокус из него убран до замены адреса ниже.
@@ -3380,15 +3504,21 @@ impl PickerApp {
         self.url_edit_error = None;
         self.url_edit_focus_pending = false;
         ctx.memory_mut(|m| m.surrender_focus(url_edit_id()));
-        // Та же очистка до маршрутизации, что у обычного входа: адрес по IPC
-        // чистится здесь (открытый picker маршрутизирует сам), точка стыковки
-        // с #4 — распаковка обёртки перед этой очисткой. Очищенное состояние
-        // этого адреса заменяет прежнее целиком (оригинал/удалённое/режим).
-        let cleaned = crate::url_clean::clean_if_enabled(&url, self.config.clean_tracking);
-        self.original_url = cleaned.changed().then(|| cleaned.original.clone());
-        self.removed_params = cleaned.removed.clone();
+        // Единая подготовка входа: очистка до маршрутизации тем же модулем,
+        // что у CLI (точка стыковки с #4 — распаковка перед этой очисткой),
+        // источник и Shift — из сообщения. Контекст и очищенное состояние
+        // этого адреса заменяют прежние целиком: прежний источник, оригинал
+        // и режим переключателя в новый показ не протекают.
+        let prepared = PreparedUrl::from_message(&message, self.config.clean_tracking);
+        self.original_url = prepared
+            .cleaned
+            .changed()
+            .then(|| prepared.cleaned.original.clone());
+        self.removed_params = prepared.cleaned.removed.clone();
         self.use_original = false;
-        let url = cleaned.url.clone();
+        self.source_exe = prepared.source_exe.clone();
+        self.force_picker = prepared.force_picker;
+        let url = prepared.cleaned.url.clone();
         self.url = url.clone();
         self.url_edit_text = url.clone();
         self.remember = false;
@@ -3406,17 +3536,23 @@ impl PickerApp {
         self.help_focus = 0;
         self.help_scroll_focus = false;
         ctx.memory_mut(|m| m.surrender_focus(search_id()));
-        let host = crate::rules::host_of(&url);
         let mut preselect_browser: Option<usize> = None;
-        if let Some(hit) = crate::rules::best_rule(&host, &self.config.rules)
-            && let Some(bi) = self
-                .browsers
-                .iter()
-                .position(|b| crate::browsers::normalize_exe(&b.exe) == hit.rule.target)
+        // Тот же единый резолвер, что у CLI-входа: полный адрес + источник
+        // принятого сообщения (Shift предвыбирает ту же цель, но не запускает).
+        if let Some(hit) = crate::rules::best_rule_for_url_source(
+            &url,
+            &self.config.rules,
+            self.source_exe.as_deref(),
+        ) && let Some(bi) = self
+            .browsers
+            .iter()
+            .position(|b| crate::browsers::normalize_exe(&b.exe) == hit.rule.target)
         {
             preselect_browser = Some(bi);
             let browser = self.browsers[bi].clone();
-            if browser.exists {
+            // `force_picker` (Shift у отправителя): прямого запуска нет —
+            // окно остаётся с предвыбором браузера правила ниже.
+            if browser.exists && incoming_may_direct_launch(self.force_picker) {
                 let norm = crate::browsers::normalize_exe(&browser.exe);
                 let disc = self.discovered.get(&norm).cloned().unwrap_or_default();
                 let prefs = self.config.profiles_for(&norm).cloned();
@@ -3493,8 +3629,8 @@ impl eframe::App for PickerApp {
             // определяет финальное состояние, прямой запуск закрывает окно.
             // Положение открытого окна здесь не трогаем: адрес меняет только
             // содержимое и высоту, позицию задаёт лишь старт показа.
-            for url in crate::ipc::drain_incoming() {
-                if self.apply_incoming_url(ctx, url) {
+            for message in crate::ipc::drain_incoming() {
+                if self.apply_incoming_message(ctx, message) {
                     break;
                 }
             }
@@ -3691,11 +3827,18 @@ impl eframe::App for PickerApp {
                 } else {
                     // Заголовок группы — мелкий полужирный вторичный, как
                     // подписи разделов настроек («Порядок в окне выбора»).
-                    ui.label(
-                        RichText::new(text(lang, "Выберите браузер"))
+                    // Известный источник входа назван здесь же, без роста
+                    // высоты окна: только имя файла, полный путь — подсказка.
+                    let caption = picker_caption(lang, self.source_exe.as_deref());
+                    let source_tip = self.source_exe.clone().filter(|s| !s.is_empty());
+                    let caption_resp = ui.label(
+                        RichText::new(caption)
                             .font(anvil_ui::semibold(12.0))
                             .color(p.weak),
                     );
+                    if let Some(tip) = source_tip {
+                        caption_resp.on_hover_text(tip);
+                    }
                 }
                 ui.add_space(12.0);
 
@@ -4475,13 +4618,14 @@ impl eframe::App for PickerApp {
                 self.apply_height(&ctx, search_visible);
             }
             Some(UiAction::OpenSettings) => {
-                // Исход — ссылка для повторного выбора: main после закрытия
-                // окна откроет настройки в этом же процессе (singleton уже
-                // наш) и вернёт ссылку тому же маршруту. Здесь ничего не
-                // запускаем: выборов нет, ошибочно открыть нечего. Идёт
-                // правка — сперва подтвердить черновик: исходом уходит
-                // новый адрес; негодный остаётся в поле с ошибкой, настройки
-                // не открываются, старый адрес молча не подменяется.
+                // Исход — сообщение для повторного выбора целиком (адрес,
+                // источник, `force_picker`): main после закрытия окна откроет
+                // настройки в этом же процессе (singleton уже наш) и вернёт
+                // его тому же маршруту. Здесь ничего не запускаем: выборов
+                // нет, ошибочно открыть нечего. Идёт правка — сперва
+                // подтвердить черновик: исходом уходит новый адрес; негодный
+                // остаётся в поле с ошибкой, настройки не открываются, старый
+                // адрес молча не подменяется.
                 if self.editing_url && !self.commit_url_edit(&ctx) {
                     // Правка остаётся открытой с ошибкой; действие снято.
                 } else {
@@ -4489,14 +4633,18 @@ impl eframe::App for PickerApp {
                         && let Ok(mut slot) = self.outcome.lock()
                     {
                         // Повторный маршрут после настроек чистит заново —
-                        // исходный адрес целиком, иначе оригинал потерялся бы
-                        // в переходе. После подтверждения правки оригинала уже
-                        // нет (состояние очистки сброшено) — уходит новый адрес.
-                        *slot = Some(
-                            self.original_url
+                        // исходный (до очистки) адрес целиком, иначе оригинал
+                        // потерялся бы в переходе; источник и Shift
+                        // сохраняются. После подтверждения правки оригинала
+                        // уже нет (очистка сброшена) — уходит новый адрес.
+                        *slot = Some(crate::ipc::Incoming {
+                            url: self
+                                .original_url
                                 .clone()
                                 .unwrap_or_else(|| self.url.clone()),
-                        );
+                            source_exe: self.source_exe.clone(),
+                            force_picker: self.force_picker,
+                        });
                     }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -4527,35 +4675,36 @@ impl eframe::App for PickerApp {
     }
 }
 
-/// Обычный запуск окна выбора по ссылке. Тема, язык и запоминание — из настроек
+/// Обычный запуск окна выбора по сообщению (адрес + контекст входа: источник,
+/// `force_picker`). Тема, язык и запоминание — из настроек
 /// (по умолчанию системные из `Settings::default`), `selected` — preselect
 /// строки правила при fallback после ошибки прямого запуска.
 /// Возвращает код выхода и, только из пустого состояния без доступных
-/// браузеров, ссылку для повторного выбора после настроек (`Some(url)`) —
-/// main ведёт её после окна настроек тому же маршруту в этом же процессе.
+/// браузеров, сообщение для повторного выбора после настроек целиком —
+/// main ведёт его после окна настроек тому же маршруту в этом же процессе.
 pub fn run_picker(
-    cleaned: crate::url_clean::CleanedUrl,
+    prepared: PreparedUrl,
     browsers: Vec<Browser>,
     config: crate::config::Settings,
     selected: usize,
     empty_reason: Option<PickerEmptyReason>,
-) -> (ExitCode, Option<String>) {
-    run_picker_with_preselect(cleaned, browsers, config, selected, None, empty_reason)
+) -> (ExitCode, Option<crate::ipc::Incoming>) {
+    run_picker_with_preselect(prepared, browsers, config, selected, None, empty_reason)
 }
 
 /// То же с предвыбором точного выбора правила («Показать выбор»): профиль/
 /// контейнер разворачивается на показ, недоступный выбор откатывается к
 /// строке браузера (`selected` — индекс браузера в `browsers`).
 pub fn run_picker_with_preselect(
-    cleaned: crate::url_clean::CleanedUrl,
+    prepared: PreparedUrl,
     browsers: Vec<Browser>,
     config: crate::config::Settings,
     selected: usize,
     preselect: Option<crate::profiles::Choice>,
     empty_reason: Option<PickerEmptyReason>,
-) -> (ExitCode, Option<String>) {
+) -> (ExitCode, Option<crate::ipc::Incoming>) {
     crate::ipc::start_server_once();
-    let remember_row = remember_visible(&cleaned.url, browsers.len());
+    let remember_row = remember_visible(&prepared.cleaned.url, browsers.len());
     let custom_norms: std::collections::HashSet<String> = config
         .custom
         .iter()
@@ -4579,7 +4728,7 @@ pub fn run_picker_with_preselect(
     let mru_state = crate::mru::MruState::load();
     let mru_entry = if preselect.is_none() {
         mru_state
-            .entry_for_host(&crate::rules::host_of(&cleaned.url))
+            .entry_for_host(&crate::rules::host_of(&prepared.cleaned.url))
             .cloned()
     } else {
         None
@@ -4613,7 +4762,7 @@ pub fn run_picker_with_preselect(
         false,
         density_of(config.picker_density),
     );
-    if cleaned.changed() {
+    if prepared.cleaned.changed() {
         initial_height += CLEANED_ZONE_H;
     }
     let zoom = crate::accent::zoom_factor(config.font_scale_pct());
@@ -4661,7 +4810,7 @@ pub fn run_picker_with_preselect(
     if let Some(icon) = window_icon_data() {
         options.viewport = options.viewport.with_icon(icon);
     }
-    let outcome: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+    let outcome: std::sync::Arc<std::sync::Mutex<Option<crate::ipc::Incoming>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
     let outcome_for_app = outcome.clone();
     match eframe::run_native(
@@ -4670,7 +4819,7 @@ pub fn run_picker_with_preselect(
         Box::new(move |cc| {
             Ok(Box::new(PickerApp::new(
                 cc,
-                cleaned,
+                prepared,
                 browsers,
                 config,
                 selected,
@@ -4898,6 +5047,8 @@ mod tests {
             original_url: None,
             removed_params: Vec::new(),
             use_original: false,
+            source_exe: None,
+            force_picker: false,
             running: vec![false; browsers.len()],
             browsers,
             choices,
@@ -5230,7 +5381,10 @@ mod tests {
         app.start_url_edit(&ctx);
         app.url_edit_text = "https://draft.example/junk".to_string();
         app.url_edit_error = Some(UrlEditError::Invalid);
-        let launched = app.apply_incoming_url(&ctx, "https://incoming.example/a".to_string());
+        let launched = app.apply_incoming_message(
+            &ctx,
+            crate::ipc::Incoming::new("https://incoming.example/a"),
+        );
         assert!(!launched);
         assert!(!app.editing_url, "IPC отменяет незавершённую правку");
         assert!(app.url_edit_error.is_none());
@@ -5385,8 +5539,10 @@ mod tests {
         app.use_original = true;
         app.start_url_edit(&ctx);
         app.url_edit_text = "https://draft.example/junk".to_string();
-        let launched =
-            app.apply_incoming_url(&ctx, "https://incoming.example/a?id=9&fbclid=z".to_string());
+        let launched = app.apply_incoming_message(
+            &ctx,
+            crate::ipc::Incoming::new("https://incoming.example/a?id=9&fbclid=z"),
+        );
         assert!(!launched);
         assert!(!app.editing_url);
         assert_eq!(app.url, "https://incoming.example/a?id=9");
@@ -5398,6 +5554,122 @@ mod tests {
         assert_eq!(app.effective_url(), "https://incoming.example/a?id=9");
     }
 
+    fn joint_rule(pattern: &str, target_exe: &str, source: Option<&str>) -> crate::rules::Rule {
+        crate::rules::Rule {
+            pattern: pattern.to_string(),
+            target: crate::browsers::normalize_exe(target_exe),
+            enabled: true,
+            profile: None,
+            action: crate::rules::RuleAction::Open,
+            source_exe: source.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn ipc_during_edit_resolves_source_port_path_after_cleaning_with_shift() {
+        // Пересечение всех путей входа: во время F2-правки приходит IPC с
+        // источником и Shift; адрес несёт трекинг-метку, порт и путь.
+        // Единая подготовка чистит его, резолвер адреса+источника выбирает
+        // конкретное правило (порт+путь+источник) вместо общего, Shift
+        // запрещает прямой запуск (только предвыбор), правка отменена.
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        app.config.clean_tracking = true;
+        let sample_exe = app.browsers[2].exe.clone();
+        let demo_exe = app.browsers[1].exe.clone();
+        app.config
+            .rules
+            .push(joint_rule("other.example", &sample_exe, None));
+        app.config.rules.push(joint_rule(
+            "other.example:8443/secure",
+            &demo_exe,
+            Some(r"C:\Tools\mail.exe"),
+        ));
+        app.start_url_edit(&ctx);
+        app.url_edit_text = "https://draft.example/junk".to_string();
+        let message = crate::ipc::Incoming {
+            url: "https://other.example:8443/secure?utm_source=x&id=1".to_string(),
+            source_exe: Some(r"C:\Tools\mail.exe".to_string()),
+            force_picker: true,
+        };
+        let closed = app.apply_incoming_message(&ctx, message);
+        assert!(!closed, "Shift: прямого запуска и закрытия нет");
+        assert!(!app.editing_url, "IPC отменил незавершённую правку");
+        assert!(!app.launched && app.error.is_none(), "автозапуска не было");
+        assert_eq!(app.url, "https://other.example:8443/secure?id=1");
+        assert_eq!(
+            app.original_url.as_deref(),
+            Some("https://other.example:8443/secure?utm_source=x&id=1")
+        );
+        assert_eq!(app.removed_params, ["utm_source"]);
+        assert!(app.force_picker);
+        let chosen = &app.choices[app.selected];
+        assert_eq!(
+            chosen.browser, 1,
+            "победа правила порт+путь+источник (Demo), а не общего (Sample)"
+        );
+        assert_eq!(
+            chosen.kind,
+            crate::profiles::ChoiceKind::Browser,
+            "предвыбор — строка браузера правила"
+        );
+    }
+
+    #[test]
+    fn f2_commit_no_autolaunch_no_stale_rule_preview_uses_new_url_and_source() {
+        // После F2: подтверждение не запускает браузер даже когда новый адрес
+        // точно попадает под правило прямого открытия, а превью/предупреждение
+        // запоминания считается по новому адресу с тем же источником —
+        // правило старого адреса в нём не участвует.
+        let ctx = egui::Context::default();
+        crate::accent::install(&ctx, ThemeChoice::Dark);
+        let mut app = test_picker_app();
+        let example_exe = app.browsers[0].exe.clone();
+        let demo_exe = app.browsers[1].exe.clone();
+        app.config
+            .rules
+            .push(joint_rule("=old.example", &example_exe, None));
+        app.config.rules.push(joint_rule(
+            "new.example:8443/secure",
+            &demo_exe,
+            Some(r"C:\Tools\mail.exe"),
+        ));
+        app.url = "https://old.example/page".to_string();
+        app.source_exe = crate::source_app::clean_source_exe(r"C:\Tools\mail.exe");
+        app.force_picker = true;
+        app.selected = 0; // строка Example — предвыбор старого адреса
+        app.start_url_edit(&ctx);
+        assert_eq!(app.url_edit_text, "https://old.example/page");
+        app.url_edit_text = "https://new.example:8443/secure?id=7".to_string();
+        assert!(app.commit_url_edit(&ctx));
+        assert!(!app.editing_url);
+        assert!(!app.launched, "подтверждение правки не запускает");
+        assert!(
+            app.error.is_none(),
+            "прямого запуска по новому правилу не было"
+        );
+        assert_eq!(app.url, "https://new.example:8443/secure?id=7");
+        assert_eq!(app.effective_url(), "https://new.example:8443/secure?id=7");
+        // Выбор остался тем же по составу (Example), а предупреждение
+        // запоминания — уже по новому адресу+источнику: побеждает правило
+        // Demo с портом/путём, не прежнее точное old.example.
+        let chosen = &app.choices[app.selected];
+        assert_eq!(chosen.browser, 0, "выбранный браузер прежний (Example)");
+        app.remember = true;
+        let warning = app
+            .remember_warning_text()
+            .expect("предупреждение по новому адресу показано");
+        assert!(
+            warning.contains("Demo Browser") && warning.contains("new.example:8443/secure"),
+            "предупреждение по новому правилу: {warning}"
+        );
+        assert!(
+            !warning.contains("old.example"),
+            "старого правила в предупреждении нет: {warning}"
+        );
+    }
+
     #[test]
     fn incoming_url_closes_help_and_search() {
         let ctx = egui::Context::default();
@@ -5405,11 +5677,37 @@ mod tests {
         app.help_open = true;
         app.search_active = true;
         app.search_query = "exa".to_string();
-        let launched = app.apply_incoming_url(&ctx, "https://other.example/path".to_string());
+        let launched = app.apply_incoming_message(
+            &ctx,
+            crate::ipc::Incoming {
+                url: "https://other.example/path".to_string(),
+                source_exe: Some(r"c:\tools\mail.exe".to_string()),
+                force_picker: true,
+            },
+        );
         assert!(!launched);
         assert!(!app.help_open, "новый адрес закрывает помощь");
         assert!(!app.search_active, "новый адрес сбрасывает поиск");
         assert_eq!(app.url, "https://other.example/path");
+        // Контекст заменённого адреса целиком новый: источник и force_picker
+        // пришли с сообщением, прежние не протекли.
+        assert_eq!(app.source_exe.as_deref(), Some(r"c:\tools\mail.exe"));
+        assert!(app.force_picker);
+    }
+
+    #[test]
+    fn picker_caption_names_source_file_or_stays_plain() {
+        assert_eq!(picker_caption(Lang::Ru, None), "Выберите браузер");
+        assert_eq!(picker_caption(Lang::En, None), "Choose a browser");
+        assert_eq!(
+            picker_caption(Lang::Ru, Some(r"c:\tools\mail.exe")),
+            "Выберите браузер — из приложения mail.exe"
+        );
+        assert_eq!(
+            picker_caption(Lang::En, Some(r"c:\tools\mail.exe")),
+            "Choose a browser — from mail.exe"
+        );
+        assert_eq!(picker_caption(Lang::Ru, Some("")), "Выберите браузер");
     }
 
     #[test]
@@ -5420,9 +5718,9 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = test_picker_app();
         app.config.clean_tracking = true;
-        let launched = app.apply_incoming_url(
+        let launched = app.apply_incoming_message(
             &ctx,
-            "https://other.example/p?utm_source=x&id=1&fbclid=y".to_string(),
+            crate::ipc::Incoming::new("https://other.example/p?utm_source=x&id=1&fbclid=y"),
         );
         assert!(!launched);
         assert_eq!(app.url, "https://other.example/p?id=1");
@@ -5435,9 +5733,9 @@ mod tests {
         assert!(app.cleaned_indicator_visible());
 
         let mut off = test_picker_app();
-        let _ = off.apply_incoming_url(
+        let _ = off.apply_incoming_message(
             &ctx,
-            "https://other.example/p?utm_source=x&id=1".to_string(),
+            crate::ipc::Incoming::new("https://other.example/p?utm_source=x&id=1"),
         );
         assert_eq!(off.url, "https://other.example/p?utm_source=x&id=1");
         assert!(off.original_url.is_none());
@@ -5974,19 +6272,20 @@ mod tests {
 
     #[test]
     fn help_panel_caps_to_window_and_scrolls_list() {
-        let (panel, list) = PickerApp::help_layout(240.0, 9);
+        let rows = PickerApp::help_items().len();
+        let (panel, list) = PickerApp::help_layout(240.0, rows);
         assert!(panel <= 180.0, "панель не выше места над футером");
         assert!(
-            list < 9.0 * PickerApp::HELP_ROW_H,
+            list < rows as f32 * PickerApp::HELP_ROW_H,
             "список должен прокручиваться"
         );
-        let (panel, list) = PickerApp::help_layout(800.0, 9);
+        let (panel, list) = PickerApp::help_layout(800.0, rows);
         assert!(panel < 800.0);
         assert_eq!(
             list,
-            9.0 * PickerApp::HELP_ROW_H + 8.0 * PickerApp::HELP_ROW_GAP
+            rows as f32 * PickerApp::HELP_ROW_H + (rows - 1) as f32 * PickerApp::HELP_ROW_GAP
         );
-        let (panel, list) = PickerApp::help_layout(180.0, 9);
+        let (panel, list) = PickerApp::help_layout(180.0, rows);
         assert!(panel <= 120.0);
         assert!(
             panel + HINT_ZONE_H + 12.0 <= 180.0 - 8.0,
@@ -6137,9 +6436,120 @@ mod tests {
     }
 
     #[test]
+    fn shift_tab_inside_picker_still_moves_focus_back() {
+        // Граница функции: Shift читается только при открытии ссылки, внутри
+        // уже открытого picker он не перехватывается — Shift+Tab в панели
+        // помощи по-прежнему уводит фокус назад, окно не закрывается и
+        // ничего не запускается.
+        let ctx = egui::Context::default();
+        let mut app = test_picker_app();
+        app.help_open = true;
+        let len = PickerApp::help_items().len();
+        app.help_focus = len;
+        let shift_tab = egui::Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        let out = run_keys(&ctx, &mut app, vec![shift_tab]);
+        assert_eq!(app.help_focus, len - 1, "Shift+Tab — фокус назад по панели");
+        assert!(app.help_open, "Shift+Tab панель не закрывает");
+        assert!(!has_close(&out), "Shift+Tab picker не отменяет");
+        assert!(app.error.is_none(), "Shift+Tab ничего не запускает");
+    }
+
+    #[test]
+    fn forced_incoming_with_source_preselects_specific_rule_without_launch() {
+        // Совместный кейс источника и Shift в уже открытом picker: при своём
+        // источнике побеждает источниковое правило «Не открывать» (цель —
+        // второй демо-браузер), force не даёт прямому запуску закрыть окно;
+        // при чужом источнике то же сообщение предвыбирает общее правило.
+        assert!(incoming_may_direct_launch(false));
+        assert!(!incoming_may_direct_launch(true));
+        let ctx = egui::Context::default();
+        let demos = demo_browsers();
+        let generic_target = crate::browsers::normalize_exe(&demos[2].exe);
+        let specific_target = crate::browsers::normalize_exe(&demos[1].exe);
+        let base_rule = |target: String, action, source: Option<&str>| crate::rules::Rule {
+            pattern: "example.com".to_string(),
+            target,
+            enabled: true,
+            profile: None,
+            action,
+            source_exe: source.map(str::to_string),
+        };
+        let setup = |app: &mut PickerApp| {
+            app.config.rules = vec![
+                base_rule(generic_target.clone(), crate::rules::RuleAction::Open, None),
+                base_rule(
+                    specific_target.clone(),
+                    crate::rules::RuleAction::DoNothing,
+                    Some(r"c:\tools\mail.exe"),
+                ),
+            ];
+        };
+        let row_of = |app: &PickerApp, browser: usize| {
+            app.choices
+                .iter()
+                .position(|c| {
+                    c.browser == browser && c.kind == crate::profiles::ChoiceKind::Browser
+                })
+                .expect("строка демо-браузера в списке")
+        };
+        // Свой источник: источниковое правило, цель предвыбрана, окно живо.
+        let mut app = test_picker_app();
+        setup(&mut app);
+        let want = row_of(&app, 1);
+        let closed = app.apply_incoming_message(
+            &ctx,
+            crate::ipc::Incoming {
+                url: "https://example.com/forced".to_string(),
+                source_exe: Some(r"c:\tools\mail.exe".to_string()),
+                force_picker: true,
+            },
+        );
+        assert!(!closed, "forced incoming не закрывает picker");
+        assert_eq!(
+            app.selected, want,
+            "предвыбран браузер источникового правила"
+        );
+        assert!(app.force_picker);
+        assert_eq!(app.source_exe.as_deref(), Some(r"c:\tools\mail.exe"));
+        assert!(app.error.is_none(), "прямого запуска не было — ошибки нет");
+        // Чужой источник: общее правило, его браузер предвыбран, окно живо.
+        let mut app = test_picker_app();
+        setup(&mut app);
+        let want = row_of(&app, 2);
+        let closed = app.apply_incoming_message(
+            &ctx,
+            crate::ipc::Incoming {
+                url: "https://example.com/forced".to_string(),
+                source_exe: Some(r"c:\tools\chat.exe".to_string()),
+                force_picker: true,
+            },
+        );
+        assert!(!closed);
+        assert_eq!(app.selected, want, "предвыбран браузер общего правила");
+    }
+
+    #[test]
+    fn help_lists_shift_at_open_before_picker_keys() {
+        // Пункт помощи про Shift — про момент открытия, первым в списке,
+        // с переводом (тест словаря ловит отсутствующий EN отдельно).
+        let (keys, desc) = PickerApp::help_items()[0];
+        assert_eq!(keys, &["Shift"]);
+        assert_eq!(text(Lang::En, desc), "Show picker on open");
+        assert_eq!(text(Lang::Ru, desc), "Показать выбор при открытии");
+    }
+
+    #[test]
     fn help_lists_only_declared_actions() {
         let items = PickerApp::help_items();
-        assert_eq!(items.len(), 10);
+        // 11 пунктов: 9 прежних действий окна + F2 (правка адреса) + Shift
+        // при открытии ссылки.
+        assert_eq!(items.len(), 11);
         for (keys, label) in items {
             assert!(!keys.is_empty());
             assert_ne!(text(Lang::En, label), *label, "нет перевода: {label}");
