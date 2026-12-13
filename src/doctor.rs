@@ -88,6 +88,12 @@ pub struct DoctorInput {
     pub custom_count: usize,
     /// Записей настроек профилей (по браузеру) в настройках.
     pub profiles_count: usize,
+    /// Включён ли необязательный журнал решений в настройках.
+    pub journal_enabled: bool,
+    /// Годных записей в файле журнала (содержимое не печатается).
+    pub journal_entries: usize,
+    /// Размер файлов журнала в байтах (основной + ротированная копия).
+    pub journal_bytes: u64,
 }
 
 /// Совпадает ли exe из команды ProgId с путём текущего exe (с раскрытием `%VAR%`).
@@ -225,6 +231,13 @@ pub fn build_report(input: &DoctorInput) -> String {
     lines.push(format!("rules: {}", input.rules_count));
     lines.push(format!("custom: {}", input.custom_count));
     lines.push(format!("profiles: {}", input.profiles_count));
+    // Журнал — только счётчики: ни хостов, ни правил из записей наружу нет.
+    lines.push(format!(
+        "journal: {}",
+        if input.journal_enabled { "on" } else { "off" }
+    ));
+    lines.push(format!("journal-entries: {}", input.journal_entries));
+    lines.push(format!("journal-bytes: {}", input.journal_bytes));
     lines.join("\n")
 }
 
@@ -265,18 +278,21 @@ pub fn run() -> ExitCode {
     };
 
     let (config_path, config_exists, config_status, counts) = match crate::config::settings_path() {
-        None => (None, false, ConfigStatus::Unavailable, (0, 0, 0)),
+        None => (None, false, ConfigStatus::Unavailable, (0, 0, 0, false)),
         Some(path) => {
             let display = path.to_string_lossy().into_owned();
             match std::fs::read_to_string(&path) {
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    (Some(display), false, ConfigStatus::Missing, (0, 0, 0))
-                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => (
+                    Some(display),
+                    false,
+                    ConfigStatus::Missing,
+                    (0, 0, 0, false),
+                ),
                 Err(err) => (
                     Some(display),
                     path.is_file(),
                     ConfigStatus::Error(format!("io: {:?}", err.kind())),
-                    (0, 0, 0),
+                    (0, 0, 0, false),
                 ),
                 Ok(text) => match serde_json::from_str::<Settings>(&text) {
                     Ok(settings) => (
@@ -287,13 +303,14 @@ pub fn run() -> ExitCode {
                             settings.rules.len(),
                             settings.custom.len(),
                             settings.profiles.len(),
+                            settings.journal_enabled,
                         ),
                     ),
                     Err(err) => (
                         Some(display),
                         true,
                         ConfigStatus::Error(json_error_kind(&err)),
-                        (0, 0, 0),
+                        (0, 0, 0, false),
                     ),
                 },
             }
@@ -324,6 +341,9 @@ pub fn run() -> ExitCode {
         rules_count: counts.0,
         custom_count: counts.1,
         profiles_count: counts.2,
+        journal_enabled: counts.3,
+        journal_entries: crate::journal::stats().0,
+        journal_bytes: crate::journal::stats().1,
     };
     println!("{}", build_report(&input));
     exit_code(&input)
@@ -350,6 +370,9 @@ mod tests {
             rules_count: 2,
             custom_count: 1,
             profiles_count: 4,
+            journal_enabled: true,
+            journal_entries: 7,
+            journal_bytes: 1536,
         }
     }
 
@@ -367,10 +390,29 @@ mod tests {
             "browsers-found: 3\n",
             "rules: 2\n",
             "custom: 1\n",
-            "profiles: 4",
+            "profiles: 4\n",
+            "journal: on\n",
+            "journal-entries: 7\n",
+            "journal-bytes: 1536",
         );
         assert_eq!(build_report(&input), expected);
         assert_eq!(exit_code(&input), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn journal_off_counts_printed_without_contents() {
+        let mut input = sample_input();
+        input.journal_enabled = false;
+        input.journal_entries = 0;
+        input.journal_bytes = 0;
+        let report = build_report(&input);
+        assert!(report.contains("journal: off"), "{report}");
+        assert!(report.contains("journal-entries: 0"), "{report}");
+        assert!(report.contains("journal-bytes: 0"), "{report}");
+        // Счётчики — числа: содержимое записей (хосты/правила) не печатается.
+        for banned in ["example.com", "youtube", "\"rule\""] {
+            assert!(!report.contains(banned), "{report}");
+        }
     }
 
     #[test]

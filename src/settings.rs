@@ -504,6 +504,39 @@ const STRINGS: &[(&str, &str)] = &[
         "Ярлык указывает на текущий exe: пересборка по тому же пути подхватится сама, после переезда exe нажмите «Обновить ярлык»; удалённый exe ярлык не запустит.",
         "The shortcut points at the current exe: a rebuild in the same place is picked up automatically; after moving the exe, press “Update shortcut”; a deleted exe will not be launched by the shortcut.",
     ),
+    ("Журнал открытий", "Opening log"),
+    ("Вести журнал решений", "Keep a decision journal"),
+    (
+        "Записывает время, источник, схему и хост адреса до и после подготовки, решившее правило или режим, цель (имя файла браузера) и итог запуска — локально, в journal.jsonl рядом с настройками (до 1 МиБ, со сдвинутой копией — до 2 МиБ). Путь, параметры и фрагмент адреса не пишутся; приватные и оконные запуски не записываются вовсе. Ошибка записи журнал молча пропускает и запуск не мешает.",
+        "Records the time, source, scheme and host of the address before and after preparation, the deciding rule or mode, the target (browser exe file name) and the launch result — locally, in journal.jsonl next to the settings (up to 1 MiB, plus a rotated copy). Path, parameters and fragment are not written; private and app-window launches are not recorded at all. A write error is skipped silently and never blocks a launch.",
+    ),
+    ("Очистить журнал", "Clear journal"),
+    ("Очистить журнал?", "Clear the journal?"),
+    (
+        "Записи будут удалены из файла журнала; сами браузеры и запуски это не меняет.",
+        "Entries will be deleted from the journal file; browsers and launches themselves are not affected.",
+    ),
+    ("Журнал очищен", "Journal cleared"),
+    ("Не удалось очистить журнал", "Could not clear the journal"),
+    ("Поиск по журналу", "Search the journal"),
+    ("Журнал пуст", "The journal is empty"),
+    ("Ничего не найдено", "Nothing found"),
+    ("{} записей, {} байт", "{} entries, {} bytes"),
+    ("Показано {} из {} записей", "Showing {} of {} entries"),
+    ("Правило", "Rule"),
+    ("Ничья правил", "Rule tie"),
+    ("Выбор пользователя", "User choice"),
+    ("Запущено", "Launched"),
+    ("Не удалось", "Failed"),
+    ("Подавлено", "Suppressed"),
+    ("Из командной строки", "From the command line"),
+    ("Из другого экземпляра", "From another instance"),
+    ("Из буфера обмена", "From the clipboard"),
+    ("Из проверки в настройках", "From a settings test"),
+    (
+        "Журнал выключен: включите переключатель выше, и решения начнут записываться.",
+        "The journal is off: turn the switch above on and decisions will be recorded.",
+    ),
 ];
 
 fn text(lang: Lang, key: &str) -> &str {
@@ -730,6 +763,7 @@ enum DeleteKind {
 enum DataConfirm {
     Import { path: PathBuf },
     Reset,
+    ClearJournal,
 }
 
 struct BrowserEditor {
@@ -866,6 +900,17 @@ pub struct SettingsApp {
     clipboard_status: crate::hotkey_shortcut::ShortcutStatus,
     /// Итог последнего действия с ярлыком строкой в той же карточке.
     clipboard_result: Option<Result<String, String>>,
+    /// Записи журнала решений группы «Журнал открытий» (загружаются один раз при
+    /// первом показе вкладки; снимки держат демо-записи и файл не читают).
+    journal_entries: Vec<crate::journal::JournalEntry>,
+    /// Запрос поиска по журналу (фильтр только показа, в файл не пишется).
+    journal_query: String,
+    /// Загружены ли записи с диска в этом показе настроек.
+    journal_loaded: bool,
+    /// Суммарный размер файлов журнала на момент загрузки/очистки.
+    journal_bytes: u64,
+    /// Итог последней очистки журнала строкой в группе «Журнал открытий».
+    journal_result: Option<Result<String, String>>,
 }
 
 impl SettingsApp {
@@ -947,6 +992,11 @@ impl SettingsApp {
             clipboard_capture: false,
             clipboard_status: crate::hotkey_shortcut::status_current(),
             clipboard_result: None,
+            journal_entries: Vec::new(),
+            journal_query: String::new(),
+            journal_loaded: false,
+            journal_bytes: 0,
+            journal_result: None,
         }
     }
 
@@ -958,10 +1008,14 @@ impl SettingsApp {
         anvil_ui::motion::set_reduced(&cc.egui_ctx, true);
         let mut config = demo_config();
         config.language = LangCfg::Ru;
+        // Демо группы «Журнал открытий»: переключатель включён, записи —
+        // выдуманные ниже (`--journal-empty` — пустой журнал).
+        config.journal_enabled = true;
         // `--save-error`: выдуманный отказ записи строкой под вкладками.
         let save_error_seed = shots
             .save_error
             .then(|| crate::picker::SHOT_SAVE_ERROR.to_string());
+        let journal_empty_shot = shots.journal_empty;
         let rows = Self::build_rows(crate::picker::demo_browsers(), &config);
         SettingsApp {
             config,
@@ -1030,6 +1084,17 @@ impl SettingsApp {
                 hotkey: Some(crate::hotkey_shortcut::Hotkey::suggested()),
             },
             clipboard_result: None,
+            // Снимки показывают выдуманные записи и настоящий файл не читают;
+            // `--journal-empty` — пустой журнал (заметка вместо списка).
+            journal_entries: if journal_empty_shot {
+                Vec::new()
+            } else {
+                crate::journal::demo_entries()
+            },
+            journal_query: String::new(),
+            journal_loaded: true,
+            journal_bytes: if journal_empty_shot { 0 } else { 1280 },
+            journal_result: None,
         }
     }
 
@@ -3982,8 +4047,14 @@ impl SettingsApp {
                 text(self.lang, "Сбросить настройки").to_string(),
                 String::new(),
             ),
+            DataConfirm::ClearJournal => (
+                text(self.lang, "Очистить журнал?").to_string(),
+                text(self.lang, "Очистить журнал").to_string(),
+                String::new(),
+            ),
         };
         let is_import = matches!(kind, DataConfirm::Import { .. });
+        let is_clear_journal = matches!(kind, DataConfirm::ClearJournal);
         let mut open = true;
         let mut confirmed = false;
         let modal = Modal::new(egui::Id::new("switcheroo-data-confirm"))
@@ -4013,6 +4084,14 @@ impl SettingsApp {
                             &import_name,
                         ),
                     );
+                } else if is_clear_journal {
+                    widgets::note(
+                        ui,
+                        text(
+                            self.lang,
+                            "Записи будут удалены из файла журнала; сами браузеры и запуски это не меняет.",
+                        ),
+                    );
                 } else {
                     widgets::note(
                         ui,
@@ -4036,7 +4115,19 @@ impl SettingsApp {
         if modal.should_close() {
             open = false;
         }
-        if confirmed {
+        if confirmed && matches!(self.data_confirm, Some(DataConfirm::ClearJournal)) {
+            self.data_confirm = None;
+            if self.shots.is_none() && crate::journal::clear() {
+                self.journal_entries.clear();
+                self.journal_bytes = 0;
+                self.journal_loaded = true;
+                self.journal_result = Some(Ok(text(self.lang, "Журнал очищен").to_string()));
+            } else {
+                self.journal_result = Some(Err(
+                    text(self.lang, "Не удалось очистить журнал").to_string()
+                ));
+            }
+        } else if confirmed {
             let active = crate::config::settings_path();
             let outcome: Result<Settings, String> = match (self.data_confirm.take(), &active) {
                 (Some(DataConfirm::Import { path }), Some(active)) => {
@@ -6426,6 +6517,9 @@ impl SettingsApp {
         }
 
         ui.add_space(14.0);
+        // Журнал открытий — отдельной группой после «Данных» (#14).
+        self.journal_group(ui, p);
+        ui.add_space(14.0);
         // Строка «О программе» — та же групповая поверхность, что у остальных
         // групп: кромка `surface_border`, отступ содержимого 14, подложка
         // hover внутри кромки и кольцо фокуса при доступе с клавиатуры.
@@ -6558,6 +6652,207 @@ fn demo_config() -> Settings {
     };
     settings.set_hidden(&norm(2), true);
     settings
+}
+
+impl SettingsApp {
+    /// Группа «Журнал открытий» (#14) во вкладке «Настройки» после
+    /// «Данных»: переключатель необязательного журнала, путь и счётчики
+    /// файла, поиск по записям и очистка с подтверждением — всё в одной
+    /// карточке группы, список внутри неё же (своя прокручиваемая область
+    /// 200px; страница крутится снаружи целиком, список — внутри, колесо
+    /// над списком крутит список). Записи с конца файла (новые сверху, не
+    /// больше 200), строкой вида «время · источник · причина · цель ·
+    /// итог» (длинное режется с подсказкой) и моно-строкой адресов;
+    /// адреса в записях — только `scheme://host`.
+    fn journal_group(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let lang = self.lang;
+        if !self.journal_loaded && self.shots.is_none() {
+            if let Some(dir) = crate::journal::journal_dir() {
+                self.journal_entries = crate::journal::load_all(&dir);
+                self.journal_bytes = crate::journal::stats_in(&dir).1;
+            }
+            self.journal_loaded = true;
+        }
+        let source_label = |code: &str| match code {
+            "cli" => text(lang, "Из командной строки"),
+            "ipc" => text(lang, "Из другого экземпляра"),
+            "clipboard" => text(lang, "Из буфера обмена"),
+            _ => text(lang, "Из проверки в настройках"),
+        };
+        let decision_label = |code: &str| match code {
+            "rule" => text(lang, "Правило"),
+            "rule-tie" => text(lang, "Ничья правил"),
+            "fallback" => text(lang, "Запасной браузер"),
+            "only-running" => text(lang, "Единственный запущенный"),
+            "user" => text(lang, "Выбор пользователя"),
+            _ => text(lang, "Окно выбора"),
+        };
+        let result_label = |code: &str| match code {
+            "launched" => text(lang, "Запущено"),
+            "failed" => text(lang, "Не удалось"),
+            "suppressed" => text(lang, "Подавлено"),
+            _ => text(lang, "Окно выбора"),
+        };
+        group_label(ui, p, text(lang, "Журнал открытий"));
+        ui.add_space(6.0);
+        let mut enabled = self.config.journal_enabled;
+        let mut clear_clicked = false;
+        let filtered = crate::journal::filter_entries(&self.journal_entries, &self.journal_query);
+        rest_group_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            widgets::switch(ui, &mut enabled, text(lang, "Вести журнал решений"));
+            ui.add_space(4.0);
+            widgets::note(
+                ui,
+                text(
+                    lang,
+                    "Записывает время, источник, схему и хост адреса до и после подготовки, решившее правило или режим, цель (имя файла браузера) и итог запуска — локально, в journal.jsonl рядом с настройками (до 1 МиБ, со сдвинутой копией — до 2 МиБ). Путь, параметры и фрагмент адреса не пишутся; приватные и оконные запуски не записываются вовсе. Ошибка записи журнал молча пропускает и запуск не мешает.",
+                ),
+            );
+            group_divider(ui, p);
+            // Путь файла и счётчики — тем же приёмом, что путь копии в
+            // «Данных»: моноширинно по ширине карточки, полный — в подсказке.
+            let display_path = if self.shots.is_some() {
+                PathBuf::from(r"C:\Users\Example\AppData\Local\Switcheroo\journal.jsonl")
+            } else {
+                crate::journal::journal_path().unwrap_or_default()
+            };
+            let full = display_path.display().to_string();
+            if !full.is_empty() {
+                let fitted =
+                    fit_to_width(ui, &full, FontId::monospace(12.5), ui.available_width());
+                widgets::mono(ui, &fitted, Some(p.weak)).on_hover_text(full);
+                ui.add_space(4.0);
+            }
+            ui.label(
+                RichText::new(fill2(
+                    text(lang, "{} записей, {} байт"),
+                    &self.journal_entries.len().to_string(),
+                    &self.journal_bytes.to_string(),
+                ))
+                .size(13.0)
+                .color(p.text),
+            );
+            ui.add_space(8.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.journal_query)
+                    .hint_text(text(lang, "Поиск по журналу"))
+                    .desired_width(ui.available_width()),
+            );
+            ui.add_space(8.0);
+            let can_clear = !self.journal_entries.is_empty() && self.shots.is_none();
+            ui.add_enabled_ui(can_clear, |ui| {
+                if widgets::button(ui, widgets::Kind::Danger, None, text(lang, "Очистить журнал"))
+                    .clicked()
+                {
+                    clear_clicked = true;
+                }
+            });
+            match &self.journal_result {
+                Some(Ok(message)) => {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(message).size(13.0).color(p.success));
+                }
+                Some(Err(err)) => {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(err).size(13.0).color(p.danger));
+                }
+                None => {}
+            }
+            group_divider(ui, p);
+            if self.journal_entries.is_empty() {
+                let note = if enabled {
+                    text(lang, "Журнал пуст")
+                } else {
+                    text(
+                        lang,
+                        "Журнал выключен: включите переключатель выше, и решения начнут записываться.",
+                    )
+                };
+                widgets::note(ui, note);
+            } else if filtered.is_empty() {
+                widgets::note(ui, text(lang, "Ничего не найдено"));
+            } else {
+                // Список внутри карточки группы: своя область 200px с
+                // прокруткой (`min_scrolled_height` держит её высоту и в
+                // прокрутке страницы — проверено снимками), страница
+                // крутится снаружи целиком.
+                egui::ScrollArea::vertical()
+                    .max_height(200.0)
+                    .min_scrolled_height(200.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if filtered.len() > 200 {
+                            widgets::note(
+                                ui,
+                                fill2(
+                                    text(lang, "Показано {} из {} записей"),
+                                    "200",
+                                    &filtered.len().to_string(),
+                                ),
+                            );
+                            group_divider(ui, p);
+                        }
+                        for (i, entry) in filtered.iter().rev().take(200).enumerate() {
+                            if i > 0 {
+                                group_divider(ui, p);
+                            }
+                            let line1 = format!(
+                                "{} · {} · {} · {} · {}",
+                                crate::journal::short_time(&entry.ts),
+                                source_label(&entry.source),
+                                decision_label(&entry.decision),
+                                entry.target.as_deref().unwrap_or("—"),
+                                result_label(&entry.result),
+                            );
+                            let fitted1 = fit_to_width(
+                                ui,
+                                &line1,
+                                anvil_ui::semibold(13.0),
+                                ui.available_width(),
+                            );
+                            ui.label(
+                                RichText::new(fitted1)
+                                    .font(anvil_ui::semibold(13.0))
+                                    .color(p.text),
+                            )
+                            .on_hover_text(line1);
+                            ui.add_space(2.0);
+                            let mut detail = if entry.url_before == entry.url_after {
+                                entry.url_after.clone()
+                            } else {
+                                format!("{} → {}", entry.url_before, entry.url_after)
+                            };
+                            if let Some(rule) = &entry.rule {
+                                detail.push_str(&format!(" · {rule}"));
+                            }
+                            let fitted2 = fit_to_width(
+                                ui,
+                                &detail,
+                                FontId::monospace(12.5),
+                                ui.available_width(),
+                            );
+                            ui.label(
+                                RichText::new(fitted2)
+                                    .font(FontId::monospace(12.5))
+                                    .color(p.weak),
+                            )
+                            .on_hover_text(detail);
+                            ui.add_space(4.0);
+                        }
+                    });
+            }
+        });
+        if enabled != self.config.journal_enabled {
+            self.config.journal_enabled = enabled;
+            self.journal_result = None;
+            self.save();
+        }
+        if clear_clicked && self.persist {
+            self.journal_result = None;
+            self.data_confirm = Some(DataConfirm::ClearJournal);
+        }
+    }
 }
 
 impl eframe::App for SettingsApp {

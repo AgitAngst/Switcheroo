@@ -29,6 +29,7 @@ mod exe_icons;
 mod favicon;
 mod hotkey_shortcut;
 mod ipc;
+mod journal;
 mod link_unwrap;
 mod mru;
 mod no_match;
@@ -110,7 +111,10 @@ fn open_settings(forward: Option<ipc::Incoming>) -> ExitCode {
         return code;
     }
     match settings::run_settings(config::Settings::load()) {
-        Ok(Some(message)) => run_url(message),
+        // Тест-кнопка «Открыть» в том же процессе — источник `settings`
+        // для журнала; адрес, принятый окном настроек по IPC, сюда приходит
+        // уже без провода источника и получает ту же метку (см. `journal`).
+        Ok(Some(message)) => run_url(message, journal::Source::Settings),
         Ok(None) => ExitCode::SUCCESS,
         Err(code) => code,
     }
@@ -328,6 +332,7 @@ fn preselect_target_choice(
 /// Шаг маршрута в окно выбора с необязательным предвыбором цели решения:
 /// `selected` — строка браузера цели в видимом списке (нет её — 0), точный
 /// профиль/контейнер — `preselect_target_choice`.
+#[allow(clippy::too_many_arguments)]
 fn open_picker_step(
     prepared: picker::PreparedUrl,
     picked: Vec<browsers::Browser>,
@@ -336,6 +341,7 @@ fn open_picker_step(
     preselect: Option<no_match::PreselectTarget>,
     app_preselect_target: Option<no_match::PreselectTarget>,
     empty_reason: Option<config::PickerEmptyReason>,
+    origin: journal::Source,
 ) -> RouteStep {
     let selected = preselect
         .as_ref()
@@ -360,6 +366,7 @@ fn open_picker_step(
         choice,
         app_preselect,
         empty_reason,
+        origin,
     );
     picker_step(code, retry)
 }
@@ -371,13 +378,15 @@ fn open_picker_step(
 /// наш, IPC переход не блокирует и ссылку ошибочно никуда не запускает:
 /// выборов в пустом picker нет) и повторный проход со свежим списком
 /// браузеров. Цикл итеративный — стек от числа переходов не растёт.
-fn run_url(message: ipc::Incoming) -> ExitCode {
+fn run_url(message: ipc::Incoming, origin: journal::Source) -> ExitCode {
     if let Err(code) = acquire_or_exit_for(Some(&message)) {
         return code;
     }
-    drive_routes(message, route_once, || {
-        settings::run_settings(config::Settings::load())
-    })
+    drive_routes(
+        message,
+        |message| route_once(message, origin),
+        || settings::run_settings(config::Settings::load()),
+    )
 }
 
 /// Режим `--clipboard`: прочитать буфер один раз, взять ровно одну
@@ -397,12 +406,40 @@ fn run_clipboard() -> ExitCode {
         }
     };
     match clipboard::parse_clipboard_url(&text) {
-        Ok(url) => run_url(clipboard::message_for(url)),
+        Ok(url) => run_url(clipboard::message_for(url), journal::Source::Clipboard),
         Err(err) => {
             eprintln!("switcheroo: clipboard: {err}");
             ExitCode::from(1)
         }
     }
+}
+
+/// Запись журнала решений маршрута, если владелец включил журнал: адреса
+/// санитизируются в `journal` (`scheme://host` до/после подготовки),
+/// вызывающий сюда приватные/оконные запуски не передаёт вовсе.
+#[allow(clippy::too_many_arguments)]
+fn journal_route_record(
+    config: &config::Settings,
+    origin: journal::Source,
+    raw_url: &str,
+    prepared: &picker::PreparedUrl,
+    decision: &str,
+    rule_pattern: Option<&str>,
+    target_exe: Option<&str>,
+    result: &str,
+) {
+    if !config.journal_enabled {
+        return;
+    }
+    journal::record(&journal::JournalEntry::now(
+        origin,
+        raw_url,
+        &prepared.cleaned.url,
+        decision,
+        rule_pattern,
+        target_exe,
+        result,
+    ));
 }
 
 /// Один проход маршрута ссылки. Решение — единое ядро `no_match::decide`
@@ -418,8 +455,11 @@ fn run_clipboard() -> ExitCode {
 /// обычный выбор его не наследуют. Ошибка прямого запуска — окно выбора
 /// с предвыбором неудавшейся цели. Пустой picker может вернуть шаг
 /// `OpenSettings` — цикл в `run_url` откроет настройки и повторит проход.
-fn route_once(message: ipc::Incoming) -> RouteStep {
+fn route_once(message: ipc::Incoming, origin: journal::Source) -> RouteStep {
     let url = message.url.clone();
+    // Сырой вход до подготовки — для журнала (`url_before`); дальше `url`
+    // перекрывается очищенным настоящим адресом.
+    let raw_url = url.clone();
     let config = config::Settings::load();
     // Единая подготовка URL до маршрутизации: известная обёртка сначала
     // распутывается локально, затем трекинг-параметры чистятся уже из
@@ -475,10 +515,40 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                 url_rewrite::StageOutcome::Protocol { .. } => {
                     let proto_url = outcome.direct_url().unwrap_or_default().to_string();
                     let prefix = rule.protocol.as_deref().unwrap_or_default();
+                    // Журнал этапа (#13×#14): решение правила и исход открытия
+                    // адреса приложения; адрес после — санитизируется ядром
+                    // журнала (`scheme://host`, путь/запрос наружу не уходят).
+                    let journal_protocol = |result: &str| {
+                        if config.journal_enabled {
+                            journal::record(&journal::JournalEntry::now(
+                                origin,
+                                &url,
+                                &proto_url,
+                                journal::DECISION_RULE,
+                                Some(&rule.pattern),
+                                None,
+                                result,
+                            ));
+                        }
+                    };
                     return match url_rewrite::open_protocol_url(&proto_url, prefix) {
-                        Ok(()) => RouteStep::Done(ExitCode::SUCCESS),
+                        Ok(()) => {
+                            journal_protocol(journal::RESULT_LAUNCHED);
+                            RouteStep::Done(ExitCode::SUCCESS)
+                        }
                         Err(err) => {
                             eprintln!("switcheroo: protocol launch failed: {err}");
+                            journal_protocol(journal::RESULT_FAILED);
+                            journal_route_record(
+                                &config,
+                                origin,
+                                &url,
+                                &prepared,
+                                journal::DECISION_RULE,
+                                Some(&rule.pattern),
+                                Some(&rule.target),
+                                journal::RESULT_PICKER,
+                            );
                             open_picker_step(
                                 prepared,
                                 picked,
@@ -487,12 +557,33 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                                 None,
                                 None,
                                 empty_reason,
+                                origin,
                             )
                         }
                     };
                 }
                 url_rewrite::StageOutcome::Invalid { reason } => {
                     eprintln!("switcheroo: rule stage failed: {reason:?}");
+                    journal_route_record(
+                        &config,
+                        origin,
+                        &url,
+                        &prepared,
+                        journal::DECISION_RULE,
+                        Some(&rule.pattern),
+                        Some(&rule.target),
+                        journal::RESULT_FAILED,
+                    );
+                    journal_route_record(
+                        &config,
+                        origin,
+                        &url,
+                        &prepared,
+                        journal::DECISION_RULE,
+                        Some(&rule.pattern),
+                        Some(&rule.target),
+                        journal::RESULT_PICKER,
+                    );
                     let preselect = no_match::PreselectTarget {
                         target: rule.target.clone(),
                         profile: rule.profile.clone(),
@@ -505,6 +596,7 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                         Some(preselect),
                         None,
                         empty_reason,
+                        origin,
                     );
                 }
                 url_rewrite::StageOutcome::Http { .. } | url_rewrite::StageOutcome::NoStage => {}
@@ -545,7 +637,20 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
             )
         };
         match decision {
-            no_match::RouteDecision::Suppress => return RouteStep::Done(ExitCode::SUCCESS),
+            no_match::RouteDecision::Suppress => {
+                let winner = resolution.winner_rule();
+                journal_route_record(
+                    &config,
+                    origin,
+                    &raw_url,
+                    &prepared,
+                    journal::DECISION_RULE,
+                    winner.map(|rule| rule.pattern.as_str()),
+                    winner.map(|rule| rule.target.as_str()),
+                    journal::RESULT_SUPPRESSED,
+                );
+                return RouteStep::Done(ExitCode::SUCCESS);
+            }
             no_match::RouteDecision::Direct {
                 target,
                 profile,
@@ -570,7 +675,25 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                 };
                 match try_direct_launch(&config, &full, &target, &profile, app_window, &launch_url)
                 {
-                    Ok(()) => return RouteStep::Done(ExitCode::SUCCESS),
+                    Ok(()) => {
+                        // Оконный запуск в журнал не пишем (приватность, #14).
+                        if !app_window {
+                            journal_route_record(
+                                &config,
+                                origin,
+                                &raw_url,
+                                &prepared,
+                                journal::direct_decision_label(cause),
+                                (cause == no_match::DirectCause::Rule)
+                                    .then(|| resolution.winner_rule())
+                                    .flatten()
+                                    .map(|rule| rule.pattern.as_str()),
+                                Some(target.as_str()),
+                                journal::RESULT_LAUNCHED,
+                            );
+                        }
+                        return RouteStep::Done(ExitCode::SUCCESS);
+                    }
                     Err((err, app_intent_survives)) => {
                         // Не угадывать повторно: неудача прямого запуска —
                         // окно выбора с предвыбором этой цели. Намерение окна
@@ -583,6 +706,21 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                             no_match::DirectCause::FallbackBrowser => "fallback browser",
                         };
                         eprintln!("switcheroo: {what} launch failed: {err}");
+                        if !app_window {
+                            journal_route_record(
+                                &config,
+                                origin,
+                                &raw_url,
+                                &prepared,
+                                journal::direct_decision_label(cause),
+                                (cause == no_match::DirectCause::Rule)
+                                    .then(|| resolution.winner_rule())
+                                    .flatten()
+                                    .map(|rule| rule.pattern.as_str()),
+                                Some(target.as_str()),
+                                journal::RESULT_FAILED,
+                            );
+                        }
                         let failed = no_match::PreselectTarget {
                             target: target.clone(),
                             profile: profile.clone(),
@@ -602,6 +740,7 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                             Some(failed.clone()),
                             app_intent_survives.then_some(failed),
                             empty_reason,
+                            origin,
                         );
                     }
                 }
@@ -609,8 +748,36 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
             no_match::RouteDecision::Picker {
                 preselect,
                 app_window,
-                ..
+                reason,
             } => {
+                // Решение «показать окно» — запись без запуска: фактический
+                // выбор пользователя позже напишет picker (`user`), а сам
+                // оконный/приватный запуск туда не попадает.
+                let label = journal::picker_decision_label(
+                    reason,
+                    resolution.winner_rule().is_some(),
+                    config.no_match,
+                );
+                let rule_pattern = if label == journal::DECISION_RULE_TIE {
+                    resolution
+                        .tied_rules()
+                        .first()
+                        .map(|hit| hit.rule.pattern.as_str())
+                } else if label == journal::DECISION_RULE {
+                    resolution.winner_rule().map(|rule| rule.pattern.as_str())
+                } else {
+                    None
+                };
+                journal_route_record(
+                    &config,
+                    origin,
+                    &raw_url,
+                    &prepared,
+                    label,
+                    rule_pattern,
+                    preselect.as_ref().map(|pre| pre.target.as_str()),
+                    journal::RESULT_PICKER,
+                );
                 let app_target = if app_window { preselect.clone() } else { None };
                 // Http-этап совпавшего правила окно выбора запускает
                 // заменённым адресом при любом подтверждённом выборе;
@@ -627,11 +794,24 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                     preselect,
                     app_target,
                     empty_reason,
+                    origin,
                 );
             }
         }
     }
-    let (code, retry) = picker::run_picker(prepared, picked, full, config, 0, empty_reason);
+    // Не-http(s) вход: окно выбора открывается как раньше, решение одно —
+    // обычный picker без правила и цели.
+    journal_route_record(
+        &config,
+        origin,
+        &raw_url,
+        &prepared,
+        journal::DECISION_PICKER,
+        None,
+        None,
+        journal::RESULT_PICKER,
+    );
+    let (code, retry) = picker::run_picker(prepared, picked, full, config, 0, empty_reason, origin);
     picker_step(code, retry)
 }
 
@@ -723,7 +903,7 @@ fn main() -> ExitCode {
             // не совпадает с правилами с условием по источнику.
             let mut message = ipc::Incoming::with_source(url, source_app::detect_source_exe());
             message.force_picker = force_picker;
-            run_url(message)
+            run_url(message, journal::Source::Cli)
         }
         None => open_settings(None),
     }
