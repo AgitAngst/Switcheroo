@@ -938,6 +938,9 @@ pub(crate) struct ShotItem {
     /// `--scroll-bottom`: сцена настроек прокручена к низу тела вкладки
     /// (группа «Системные настройки» в кадре); только снимки, на вид не влияет.
     pub(crate) scroll_bottom: bool,
+    /// `--scroll-frac 0..1`: сцена настроек прокручена на долю максимума
+    /// прокрутки тела вкладки (кадр середины длинной вкладки); только снимки.
+    pub(crate) scroll_frac: Option<f32>,
 }
 
 /// Очередь снимков `--screenshot`: сцена, язык, тёмная ли тема, куда сохранить.
@@ -975,7 +978,7 @@ impl Shots {
 impl Shots {
     /// `--screenshot <png|папка> [--theme light|dark|hc] [--lang ru|en]
     /// [--scene list|collapsed|empty|empty-hidden|search-empty|error|settings|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped] [--tab browsers|rules|program] [--scroll-bottom]
-    /// [--dialog editor|rule|about] [--remember] [--favicon] [--scale 1.0|1.25|1.5]
+    /// [--dialog editor|rule|about] [--remember] [--favicon] [--scale 1.0|1.25|1.5] [--scroll-frac 0..1]
     /// [--density large|compact]`.
     /// Для файла тема и язык по умолчанию одни (dark, ru); для папки — все
     /// четыре сочетания светлой/тёмной темы с обоими языками (явный `--theme`
@@ -1025,6 +1028,9 @@ impl Shots {
         // Масштаб снимков: 1.0/1.25/1.5 (или проценты 100/125/150); прочее — 1.0,
         // как прочие значения вне разбора не ломают старые запуски.
         let scale = parse_shot_scale(value("--scale").as_deref());
+        let scroll_frac = value("--scroll-frac")
+            .and_then(|v| v.parse::<f32>().ok())
+            .map(|f| f.clamp(0.0, 1.0));
         let mut queue = VecDeque::new();
         for &theme in &themes {
             for &lang in &langs {
@@ -1042,6 +1048,7 @@ impl Shots {
                     tab,
                     dialog,
                     scroll_bottom: args.iter().skip(1).any(|a| a == "--scroll-bottom"),
+                    scroll_frac,
                 });
             }
         }
@@ -1283,6 +1290,11 @@ struct PickerApp {
     /// (см. `apply_incoming_message`).
     force_picker: bool,
     browsers: Vec<Browser>,
+    /// Полный список на момент показа (включая скрытые из окна выбора,
+    /// без удалённых): явная цель принятого по IPC адреса — правило или
+    /// запасной браузер — ищется в нём целиком, как полный список
+    /// первичного запуска; строки показа строятся только по `browsers`.
+    all_browsers: Vec<Browser>,
     choices: Vec<crate::profiles::Choice>,
     discovered: std::collections::HashMap<String, crate::profiles::Discovered>,
     selected: usize,
@@ -1307,7 +1319,9 @@ struct PickerApp {
     /// кроме развёрнутости под предвыбор профиля/контейнера правила «Показать выбор».
     expanded_browsers: std::collections::HashSet<String>,
     expanded_profiles: std::collections::HashSet<String>,
-    /// Запущен ли браузер (один снимок процессов на показ); кадр не переснимает.
+    /// Запущен ли браузер (один снимок процессов на показ; принятый по IPC
+    /// адрес освежает снимок на новый запрос тем же решением, что первичный
+    /// запуск); кадр не переснимает.
     running: Vec<bool>,
     /// Закреплено поверх всех окон (F1); только сессия показа, старт — не закреплено.
     pinned: bool,
@@ -1454,6 +1468,7 @@ impl PickerApp {
         cc: &eframe::CreationContext<'_>,
         prepared: PreparedUrl,
         browsers: Vec<Browser>,
+        all_browsers: Vec<Browser>,
         config: crate::config::Settings,
         selected: usize,
         discovered: std::collections::HashMap<String, crate::profiles::Discovered>,
@@ -1551,6 +1566,7 @@ impl PickerApp {
             source_exe,
             force_picker,
             browsers,
+            all_browsers,
             choices,
             discovered,
             selected,
@@ -2100,6 +2116,7 @@ impl PickerApp {
             open_wrapper: false,
             source_exe: None,
             force_picker: false,
+            all_browsers: demo_list.clone(),
             browsers: demo_list,
             choices,
             discovered,
@@ -3707,6 +3724,26 @@ impl PickerApp {
 }
 
 impl PickerApp {
+    /// Обнаружение профилей цели маршрута: кэш показа для видимых браузеров,
+    /// для скрытой явной цели полного набора — обнаружение по exe на месте
+    /// (свои записи профилей не имеют — как у первичного запуска).
+    fn route_discovered(&self, browser: &Browser) -> crate::profiles::Discovered {
+        let norm = crate::browsers::normalize_exe(&browser.exe);
+        if let Some(disc) = self.discovered.get(&norm) {
+            return disc.clone();
+        }
+        if self
+            .config
+            .custom
+            .iter()
+            .any(|c| crate::config::custom_norm(&c.command) == norm)
+        {
+            crate::profiles::Discovered::default()
+        } else {
+            crate::profiles::discover(browser)
+        }
+    }
+
     /// Принятый по IPC адрес: сброс запоминания и поиска, единое ядро решает
     /// как в run_url — прямой запуск по правилу или запасной настройке при
     /// доступной цели → запуск и закрытие (`true`), «Не открывать» →
@@ -3762,29 +3799,38 @@ impl PickerApp {
         self.help_focus = 0;
         self.help_scroll_focus = false;
         ctx.memory_mut(|m| m.surrender_focus(search_id()));
-        let mut preselect_browser: Option<usize> = None;
+        // Каждое плечо решения присваивает предвыбор или завершает показ (`Suppress`/успешный запуск).
+        let preselect_browser: Option<usize>;
         // Единое ядро маршрута — то же, что у CLI-входа (`main::route_once`
-        // и `no_match::decide`): полный адрес + источник принятого сообщения,
-        // кандидаты — видимый список открытого окна со снимком запущенности
-        // показа. Правило старше запасной настройки, Shift старше обоих;
-        // «Не открывать» гасит запуск и здесь.
+        // и `no_match::decide`): полный адрес + источник принятого сообщения.
+        // Кандидаты — полный набор показа (`all_browsers`, включая скрытые
+        // явные цели), видимость — по списку окна, запущенность — свежий
+        // снимок процессов на этот запрос, а не снимок показа: набор
+        // запущенных мог измениться, пока окно было открыто. Правило старше
+        // запасной настройки, Shift старше обоих; «Не открывать» гасит
+        // запуск и здесь.
         let hit = crate::rules::best_rule_for_url_source(
             &url,
             &self.config.rules,
             self.source_exe.as_deref(),
         )
         .map(|m| m.rule);
-        let candidates: Vec<crate::no_match::Candidate> = self
+        let running_names = crate::running::snapshot_running_names();
+        self.running = crate::running::running_flags(
+            &self
+                .browsers
+                .iter()
+                .map(|b| b.exe.clone())
+                .collect::<Vec<_>>(),
+            &running_names,
+        );
+        let visible_norms: std::collections::HashSet<String> = self
             .browsers
             .iter()
-            .enumerate()
-            .map(|(i, b)| crate::no_match::Candidate {
-                norm: crate::browsers::normalize_exe(&b.exe),
-                exists: b.exists,
-                picker_visible: true,
-                running: self.running.get(i).copied().unwrap_or(false),
-            })
+            .map(|b| crate::browsers::normalize_exe(&b.exe))
             .collect();
+        let candidates =
+            crate::no_match::candidates_from(&self.all_browsers, &visible_norms, &running_names);
         let decision = crate::no_match::decide(
             hit,
             self.force_picker,
@@ -3792,7 +3838,14 @@ impl PickerApp {
             self.config.no_match_fallback.as_ref(),
             &candidates,
             |target: &str, profile: Option<&crate::rules::ProfileRef>| {
-                let disc = self.discovered.get(target).cloned().unwrap_or_default();
+                let Some(browser) = self
+                    .all_browsers
+                    .iter()
+                    .find(|b| crate::browsers::normalize_exe(&b.exe) == target)
+                else {
+                    return false;
+                };
+                let disc = self.route_discovered(browser);
                 let prefs = self.config.profiles_for(target).cloned();
                 let synthetic = crate::rules::Rule {
                     pattern: String::new(),
@@ -3818,14 +3871,20 @@ impl PickerApp {
                 profile,
                 cause,
             } => {
-                if let Some(bi) = self
+                // Цель ищется в полном наборе: скрытая явная цель (правило
+                // или запасной браузер) запускается и отсюда, как с
+                // первичного входа; предвыбор в окне — только видимой.
+                preselect_browser = self
                     .browsers
                     .iter()
-                    .position(|b| crate::browsers::normalize_exe(&b.exe) == target)
+                    .position(|b| crate::browsers::normalize_exe(&b.exe) == target);
+                if let Some(browser) = self
+                    .all_browsers
+                    .iter()
+                    .find(|b| crate::browsers::normalize_exe(&b.exe) == target)
+                    .cloned()
                 {
-                    preselect_browser = Some(bi);
-                    let browser = self.browsers[bi].clone();
-                    let disc = self.discovered.get(&target).cloned().unwrap_or_default();
+                    let disc = self.route_discovered(&browser);
                     let prefs = self.config.profiles_for(&target).cloned();
                     let synthetic = crate::rules::Rule {
                         pattern: String::new(),
@@ -5054,11 +5113,20 @@ impl eframe::App for PickerApp {
 pub fn run_picker(
     prepared: PreparedUrl,
     browsers: Vec<Browser>,
+    all_browsers: Vec<Browser>,
     config: crate::config::Settings,
     selected: usize,
     empty_reason: Option<PickerEmptyReason>,
 ) -> (ExitCode, Option<crate::ipc::Incoming>) {
-    run_picker_with_preselect(prepared, browsers, config, selected, None, empty_reason)
+    run_picker_with_preselect(
+        prepared,
+        browsers,
+        all_browsers,
+        config,
+        selected,
+        None,
+        empty_reason,
+    )
 }
 
 /// То же с предвыбором точного выбора правила («Показать выбор»): профиль/
@@ -5067,6 +5135,7 @@ pub fn run_picker(
 pub fn run_picker_with_preselect(
     prepared: PreparedUrl,
     browsers: Vec<Browser>,
+    all_browsers: Vec<Browser>,
     config: crate::config::Settings,
     selected: usize,
     preselect: Option<crate::profiles::Choice>,
@@ -5193,6 +5262,7 @@ pub fn run_picker_with_preselect(
                 cc,
                 prepared,
                 browsers,
+                all_browsers,
                 config,
                 selected,
                 discovered,
@@ -5425,6 +5495,7 @@ mod tests {
             source_exe: None,
             force_picker: false,
             running: vec![false; browsers.len()],
+            all_browsers: browsers.clone(),
             browsers,
             choices,
             discovered,
@@ -7158,12 +7229,10 @@ mod tests {
     }
 
     #[test]
-    fn incoming_do_nothing_closes_without_launch_and_no_match_failure_preselects() {
+    fn incoming_do_nothing_closes_without_launch() {
         // Единое ядро и в открытом окне: «Не открывать» без Shift по IPC не
         // запускает браузер (раньше этот путь правило игнорировал) и
-        // завершает показ; без совпавшего правила единственный запущенный
-        // пробуется напрямую, а ошибка запуска оставляет окно с его
-        // предвыбором — без угадывания другого браузера.
+        // завершает показ.
         let ctx = egui::Context::default();
         let demos = demo_browsers();
         let target0 = crate::browsers::normalize_exe(&demos[0].exe);
@@ -7186,28 +7255,103 @@ mod tests {
         );
         assert!(closed, "«Не открывать» по IPC завершает показ без запуска");
         assert!(app.error.is_none());
+    }
 
+    #[test]
+    fn incoming_uses_fresh_running_snapshot_not_showing_one() {
+        // Регрессия суда: набор запущенных изменился между показом и IPC.
+        // Устаревший снимок окна считает запущенным Sample (его прямой
+        // запуск выдуманного exe отклонится — предвыбор был бы его);
+        // свежий снимок на запрос видит только процесс самого теста —
+        // имя его exe подставлено первому браузеру в несуществующий
+        // каталог (запуск по-прежнему отклоняется, но предвыбор честный),
+        // а Sample свежим снимком не запущен. Решение обязано взять
+        // свежий набор, как первичный запуск и тестер.
+        let ctx = egui::Context::default();
         let mut app = test_picker_app();
         app.config.rules = Vec::new();
         app.config.no_match = crate::config::NoMatchAction::OnlyRunningBrowser;
-        app.running[0] = true; // единственный запущенный и доступный (exists=true)
-        let want = app
-            .choices
-            .iter()
-            .position(|c| c.browser == 0 && c.kind == crate::profiles::ChoiceKind::Browser)
-            .expect("строка первого демо-браузера");
+        app.running = vec![false; app.browsers.len()];
+        app.running[2] = true; // устаревший снимок показа
+        let self_exe_name = std::env::current_exe()
+            .expect("путь тест-бинаря")
+            .file_name()
+            .expect("имя тест-бинаря")
+            .to_string_lossy()
+            .into_owned();
+        let fresh_exe = format!(r"C:\w2-10-no-such-dir\{self_exe_name}");
+        app.browsers[0].exe = fresh_exe.clone();
+        app.all_browsers[0].exe = fresh_exe;
+        let row_of = |app: &PickerApp, browser: usize| {
+            app.choices
+                .iter()
+                .position(|c| {
+                    c.browser == browser && c.kind == crate::profiles::ChoiceKind::Browser
+                })
+                .expect("строка демо-браузера в списке")
+        };
+        let want_fresh = row_of(&app, 0);
         let closed = app.apply_incoming_message(
             &ctx,
             crate::ipc::Incoming {
-                url: "https://no-match.example/".to_string(),
+                url: "https://fresh-running.example/".to_string(),
                 source_exe: None,
                 force_picker: false,
             },
         );
-        // Выдуманный exe на диске отсутствует: запуск отклоняется, окно
-        // остаётся с предвыбором запущенного браузера.
         assert!(!closed, "ошибка прямого запуска не закрывает окно");
-        assert_eq!(app.selected, want, "предвыбран единственный запущенный");
+        assert_eq!(
+            app.selected, want_fresh,
+            "предвыбран свежий единственный запущенный, не устаревший снимок показа"
+        );
+        assert!(
+            app.running[0],
+            "статусы запущенности освежены тем же снимком"
+        );
+        assert!(!app.running[2], "Sample свежим снимком не запущен");
+    }
+
+    #[test]
+    fn incoming_hidden_explicit_fallback_target_launches_from_full_list() {
+        // Регрессия суда: явно заданная цель скрыта из окна выбора.
+        // Кандидаты IPC раньше ограничивались видимым списком — запасной
+        // браузер отсутствовал в них и решение уходило в picker. Теперь
+        // цель полного набора запускается напрямую и закрывает показ,
+        // как с первичного входа. Стаб — сам тест-бинарь (успешный спавн
+        // с адресом-фильтром завершается без тестов); на старом коде
+        // тест падал бы в picker и окно осталось бы открыто.
+        let ctx = egui::Context::default();
+        let mut app = test_picker_app();
+        app.config.rules = Vec::new();
+        let stub_exe = std::env::current_exe()
+            .expect("путь тест-бинаря")
+            .to_string_lossy()
+            .into_owned();
+        let hidden_norm = crate::browsers::normalize_exe(&stub_exe);
+        app.all_browsers.push(Browser {
+            name: "Hidden Stub".to_string(),
+            exe: stub_exe,
+            arg_template: vec!["%1".to_string()],
+            is_default: false,
+            exists: true,
+        });
+        app.config.no_match = crate::config::NoMatchAction::FallbackBrowser;
+        app.config.no_match_fallback = Some(crate::config::FallbackTarget {
+            browser: hidden_norm,
+            profile: None,
+        });
+        let closed = app.apply_incoming_message(
+            &ctx,
+            crate::ipc::Incoming {
+                url: "https://hidden-fallback.example/".to_string(),
+                source_exe: None,
+                force_picker: false,
+            },
+        );
+        assert!(
+            closed,
+            "скрытая явная запасная цель запускается из полного набора"
+        );
     }
 
     #[test]

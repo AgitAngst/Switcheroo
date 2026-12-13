@@ -3712,19 +3712,15 @@ impl SettingsApp {
         // Проверка решает тем же ядром, что живой вход и IPC: кандидаты —
         // строки настроек (полный список без удалённых), видимость — по
         // скрытости в picker, запущенность — снимок в поле выше.
-        let candidates: Vec<crate::no_match::Candidate> = self
+        let full: Vec<Browser> = self.rows.iter().map(|r| r.browser.clone()).collect();
+        let visible_norms: std::collections::HashSet<String> = self
             .rows
             .iter()
-            .map(|r| {
-                let norm = normalize_exe(&r.browser.exe);
-                crate::no_match::Candidate {
-                    picker_visible: !self.config.is_hidden(&norm),
-                    running: crate::running::is_running(&r.browser.exe, &self.test_running_names),
-                    norm,
-                    exists: r.browser.exists,
-                }
-            })
+            .map(|r| normalize_exe(&r.browser.exe))
+            .filter(|norm| !self.config.is_hidden(norm))
             .collect();
+        let candidates =
+            crate::no_match::candidates_from(&full, &visible_norms, &self.test_running_names);
         let decision = crate::no_match::decide(
             hit,
             false,
@@ -4683,17 +4679,22 @@ impl eframe::App for SettingsApp {
                         2 => self.program_tab(ui, &p),
                         _ => self.browsers_tab(ui, &p),
                     });
-                // Снимки с `--scroll-bottom`: тело вкладки к низу, чтобы группа
-                // «Системные настройки» попала в кадр (живое окно не трогаем).
-                let scroll_bottom = self
+                // Снимки с `--scroll-bottom`/`--scroll-frac`: тело вкладки
+                // прокручено, чтобы нужная группа попала в кадр (живое окно
+                // не трогаем); доля имеет приоритет над «к низу».
+                let shot_scroll = self
                     .shots
                     .as_ref()
                     .and_then(|shots| shots.queue.front())
-                    .is_some_and(|item| item.scroll_bottom);
-                if scroll_bottom {
-                    let mut state = scroll_output.state;
-                    state.offset.y =
+                    .and_then(|item| {
+                        item.scroll_frac
+                            .or(if item.scroll_bottom { Some(1.0) } else { None })
+                    });
+                if let Some(frac) = shot_scroll {
+                    let max_offset =
                         (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
+                    let mut state = scroll_output.state;
+                    state.offset.y = max_offset * frac;
                     state.store(&ctx, scroll_output.id);
                 }
                 let _ = body_h;

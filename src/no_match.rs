@@ -13,19 +13,44 @@
 //! наугад. Правила эта настройка не меняет: «Не открывать» без Shift
 //! гасит запуск до всякой запасной логики.
 
+use crate::browsers::Browser;
 use crate::config::{FallbackTarget, NoMatchAction};
 use crate::rules::{ProfileRef, Rule, RuleAction};
+use std::collections::HashSet;
 
 /// Кандидат решения из списка вызывающего: нормализованный exe, есть ли
 /// файл на диске, виден ли браузер в окне выбора и запущен ли он (снимок
-/// процессов вызывающего: свежий у CLI-входа, на показ — у открытого
-/// окна, у проверки ссылки — освежаемый в окне настроек).
+/// процессов вызывающего: свежий на каждый новый запрос — CLI-вход, IPC
+/// в открытое окно и проверка ссылки в настройках берут его в момент
+/// решения, а не на показ окна).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub norm: String,
     pub exists: bool,
     pub picker_visible: bool,
     pub running: bool,
+}
+
+/// Кандидаты ядра из полного списка вызывающего (явно заданная цель —
+/// правило или запасной браузер — ищется в нём целиком, включая скрытые
+/// из окна выбора): видимость — по набору нормализованных exe picker,
+/// запущенность — по снимку имён процессов вызывающего на этот запрос.
+pub fn candidates_from(
+    full: &[Browser],
+    picker_visible: &HashSet<String>,
+    running_names: &HashSet<String>,
+) -> Vec<Candidate> {
+    full.iter()
+        .map(|b| {
+            let norm = crate::browsers::normalize_exe(&b.exe);
+            Candidate {
+                picker_visible: picker_visible.contains(&norm),
+                running: crate::running::is_running(&b.exe, running_names),
+                norm,
+                exists: b.exists,
+            }
+        })
+        .collect()
 }
 
 /// Чем прямой запуск обоснован: правилом, единственным запущенным или
@@ -285,6 +310,72 @@ mod tests {
 
     fn always(_: &str, _: Option<&ProfileRef>) -> bool {
         true
+    }
+
+    #[test]
+    fn candidates_from_full_list_marks_visibility_and_fresh_running() {
+        // Полный набор: скрытая явная цель присутствует кандидатом
+        // (exists решает прямой запуск), видимость — только picker-список,
+        // запущенность — переданный снимок по имени файла без регистра.
+        let full = vec![
+            Browser {
+                name: "Visible".to_string(),
+                exe: r"C:\X\visible.exe".to_string(),
+                arg_template: vec!["%1".to_string()],
+                is_default: false,
+                exists: true,
+            },
+            Browser {
+                name: "Hidden".to_string(),
+                exe: r"C:\X\hidden.exe".to_string(),
+                arg_template: vec!["%1".to_string()],
+                is_default: false,
+                exists: true,
+            },
+        ];
+        let visible: HashSet<String> = [crate::browsers::normalize_exe(&full[0].exe)]
+            .into_iter()
+            .collect();
+        let running: HashSet<String> = ["HIDDEN.EXE".to_string()].into_iter().collect();
+        let candidates = candidates_from(&full, &visible, &running);
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates[0].picker_visible && !candidates[0].running);
+        assert!(!candidates[1].picker_visible && candidates[1].running);
+        // Явная скрытая цель по полному набору адресуется напрямую ядром.
+        let fb = FallbackTarget {
+            browser: candidates[1].norm.clone(),
+            profile: None,
+        };
+        assert_eq!(
+            decide(
+                None,
+                false,
+                NoMatchAction::FallbackBrowser,
+                Some(&fb),
+                &candidates,
+                always
+            ),
+            RouteDecision::Direct {
+                target: candidates[1].norm.clone(),
+                profile: None,
+                cause: DirectCause::FallbackBrowser,
+            }
+        );
+        // А единственный запущенный скрытого не считает: видимых запущенных нет.
+        assert!(matches!(
+            decide(
+                None,
+                false,
+                NoMatchAction::OnlyRunningBrowser,
+                None,
+                &candidates,
+                always
+            ),
+            RouteDecision::Picker {
+                reason: PickerReason::NoRunningBrowser,
+                ..
+            }
+        ));
     }
 
     #[test]

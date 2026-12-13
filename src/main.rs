@@ -262,6 +262,7 @@ fn preselect_target_choice(
 fn open_picker_step(
     prepared: picker::PreparedUrl,
     picked: Vec<browsers::Browser>,
+    all_browsers: Vec<browsers::Browser>,
     config: config::Settings,
     preselect: Option<no_match::PreselectTarget>,
     empty_reason: Option<config::PickerEmptyReason>,
@@ -277,8 +278,15 @@ fn open_picker_step(
     let choice = preselect
         .as_ref()
         .and_then(|pre| preselect_target_choice(&config, &picked, pre));
-    let (code, retry) =
-        picker::run_picker_with_preselect(prepared, picked, config, selected, choice, empty_reason);
+    let (code, retry) = picker::run_picker_with_preselect(
+        prepared,
+        picked,
+        all_browsers,
+        config,
+        selected,
+        choice,
+        empty_reason,
+    );
     picker_step(code, retry)
 }
 
@@ -342,18 +350,7 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
             .iter()
             .map(|b| browsers::normalize_exe(&b.exe))
             .collect();
-        let candidates: Vec<no_match::Candidate> = full
-            .iter()
-            .map(|b| {
-                let norm = browsers::normalize_exe(&b.exe);
-                no_match::Candidate {
-                    picker_visible: picked_norms.contains(&norm),
-                    running: running::is_running(&b.exe, &running_names),
-                    norm,
-                    exists: b.exists,
-                }
-            })
-            .collect();
+        let candidates = no_match::candidates_from(&full, &picked_norms, &running_names);
         let decision = {
             let full_ref = &full;
             let config_ref = &config;
@@ -400,6 +397,7 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                         return open_picker_step(
                             prepared,
                             picked,
+                            full,
                             config,
                             Some(no_match::PreselectTarget { target, profile }),
                             empty_reason,
@@ -408,11 +406,11 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
                 }
             }
             no_match::RouteDecision::Picker { preselect, .. } => {
-                return open_picker_step(prepared, picked, config, preselect, empty_reason);
+                return open_picker_step(prepared, picked, full, config, preselect, empty_reason);
             }
         }
     }
-    let (code, retry) = picker::run_picker(prepared, picked, config, 0, empty_reason);
+    let (code, retry) = picker::run_picker(prepared, picked, full, config, 0, empty_reason);
     picker_step(code, retry)
 }
 
