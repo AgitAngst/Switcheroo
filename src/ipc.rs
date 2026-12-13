@@ -4,13 +4,14 @@
 //!
 //! Контекст целиком живёт здесь ([`Incoming`]): адрес, необязательный источник
 //! (нормализованный exe переднего окна при входе отправителя; заголовки не
-//! передаются и не хранятся) и `force_picker` для задачи #5 (по умолчанию
-//! `false`). Формат v2 — JSON-объект `{"v":2,"url":…,"sourceExe":…,
-//! "forcePicker":…}` (необязательные поля опускаются при значениях по
-//! умолчанию). Прежний формат — голый URL без обёртки — по-прежнему читается
-//! (`source_exe: None`, `force_picker: false`), так что старый отправитель
-//! работает с новым получателем и наоборот (новый отправитель старому шлёт
-//! JSON, который тот отбросит как не-URL — совместимость приёма важнее).
+//! передаются и не хранятся) и `force_picker` (Shift при открытии ссылки у
+//! отправителя, по умолчанию `false`). Формат v2 — JSON-объект
+//! `{"v":2,"url":…,"sourceExe":…,"forcePicker":…}` (необязательные поля
+//! опускаются при значениях по умолчанию) — канонический для пары #1+#5:
+//! источник и Shift едут в одном сообщении. Прежний формат — голый URL без
+//! обёртки — по-прежнему читается (`source_exe: None`, `force_picker: false`);
+//! заодно читается промежуточный кадр правки #5 (байт флагов + URL), биты
+//! флагов кроме младшего игнорируются.
 //! Сервер живёт потоком на весь процесс; канал наружу — глобальный mpsc,
 //! который приложения дренируют в logic(). Не-Windows: сервер не стартует,
 //! клиент всегда сообщает неудачу.
@@ -151,6 +152,16 @@ pub fn decode_message(bytes: &[u8]) -> Result<Incoming, FrameError> {
     }
     let payload = std::str::from_utf8(&bytes[4..4 + len]).map_err(|_| FrameError::InvalidUtf8)?;
     let trimmed = payload.trim();
+    // Промежуточный формат #5: байт флагов + URL (первый байт не `h` JSON/URL;
+    // остаток обязан быть валидным URL, иначе кадр — прежний голый URL ниже).
+    let raw = payload.as_bytes();
+    if raw.len() >= 2 && raw[0] < 0x80 && !trimmed.starts_with('{') && valid_url(&payload[1..]) {
+        return Ok(Incoming {
+            url: payload[1..].to_string(),
+            source_exe: None,
+            force_picker: raw[0] & 1 != 0,
+        });
+    }
     if trimmed.starts_with('{') {
         let wire: WireMessage =
             serde_json::from_str(trimmed).map_err(|_| FrameError::InvalidUrl)?;
@@ -505,6 +516,28 @@ mod tests {
         let bad_url = framed(br#"{"v":2,"url":"ftp://example.com/"}"#).unwrap();
         assert_eq!(decode_message(&bad_url), Err(FrameError::InvalidUrl));
         assert!(encode_message(&Incoming::new("ftp://example.com/")).is_none());
+    }
+
+    #[test]
+    fn flag_byte_frame_from_shift_build_reads_as_forced_without_source() {
+        // Промежуточный формат #5: [байт флагов][URL], неизвестные биты
+        // игнорируются, бит 0 — force_picker; источника в нём нет.
+        let url = "https://example.com/a";
+        let mut framed = ((url.len() + 1) as u32).to_le_bytes().to_vec();
+        framed.push(0b0000_0011);
+        framed.extend_from_slice(url.as_bytes());
+        assert_eq!(
+            decode_message(&framed).unwrap(),
+            Incoming {
+                url: url.to_string(),
+                source_exe: None,
+                force_picker: true,
+            }
+        );
+        let mut plain = ((url.len() + 1) as u32).to_le_bytes().to_vec();
+        plain.push(0);
+        plain.extend_from_slice(url.as_bytes());
+        assert_eq!(decode_message(&plain).unwrap(), Incoming::new(url));
     }
 
     #[test]

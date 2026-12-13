@@ -254,6 +254,17 @@ pub(crate) fn fit_to_width(ui: &egui::Ui, s: &str, font: FontId, max_w: f32) -> 
     format!("{cut}…")
 }
 
+/// Видимая строка цели правила: полная форма с источником показывается только
+/// целиком в доступной ширине; не влезает — plain (имя браузера без суффикса),
+/// чтобы не оставалось висячего «из …» (полный источник при этом — в подсказке).
+pub(crate) fn shown_target_text(full: &str, plain: &str, full_w: f32, max_w: f32) -> String {
+    if full_w <= max_w {
+        full.to_string()
+    } else {
+        plain.to_string()
+    }
+}
+
 /// Строка браузера в окне настроек: запись списка + признак своей (редактируемой).
 struct Row {
     browser: Browser,
@@ -1920,19 +1931,20 @@ impl SettingsApp {
         // Высота группы полей по фактически видимым строкам — замер контента
         // пустого редактора без межвиджетного спейсинга (обнулён в диалоге):
         // шаблон с подсказкой/ошибкой, источник (зазор 8 + строка подписи с
-        // кнопкой 30 + поле 26 + подсказка 17 + зазоры ≈ 88; снимок редактора
-        // на высоте 420 держит сегмент «Действие» целиком в кадре), браузер,
-        // действие; строки профиля и
-        // контейнера добавляют по 44 (зазор 8 + строка 36).
+        // кнопкой 30 + поле 26 + подсказка 17 + зазоры ≈ 98; снимок редактора
+        // на высоте 420 держит сегмент «Действие» целиком: запас снаружи
+        // диалога ниже 130 — фактические шапка/ошибка/кнопки ≈118, при меньшей
+        // высоте окна прокрутка группы полей сохраняется), браузер, действие;
+        // строки профиля и контейнера добавляют по 44 (зазор 8 + строка 36).
         let rule_content_h = 182.0
-            + 88.0
+            + 98.0
             + if profile_options.len() > 1 { 44.0 } else { 0.0 }
             + if container_options.len() > 1 {
                 44.0
             } else {
                 0.0
             };
-        let rule_scroll_h = dialog_scroll_h(ctx.content_rect().height(), rule_content_h, 130.0);
+        let rule_scroll_h = dialog_scroll_h(ctx.content_rect().height(), rule_content_h, 118.0);
         let mut open = true;
         let mut save = false;
         let mut browse_source_clicked = false;
@@ -3286,7 +3298,10 @@ impl SettingsApp {
                     ),
                 };
                 // Условие по источнику — частью второй строки: имя файла
-                // приложения, полный путь — подсказкой по строке цели.
+                // приложения, полный путь — подсказкой по строке цели. Видимая
+                // форма с суффиксом — только целиком (`shown_target_text` ниже):
+                // висячего «из …» в строке нет, полный источник всегда в подсказке.
+                let browser_plain = browser_name.clone();
                 let (browser_hover, browser_shown) = match crate::rules::rule_source(rule) {
                     Some(source) => {
                         let file = source
@@ -3337,12 +3352,24 @@ impl SettingsApp {
                                 ui.spacing_mut().item_spacing.x = 0.0;
                                 let used = status_second_line(ui, p, rule_status, text_w, false);
                                 let name_color = if dim { p.faint } else { p.weak };
-                                let target_text = fit_to_width(
-                                    ui,
+                                let avail_w = (text_w - used).max(20.0);
+                                let full_w = ui
+                                    .painter()
+                                    .layout_no_wrap(
+                                        browser_shown.clone(),
+                                        FontId::proportional(13.0),
+                                        p.text,
+                                    )
+                                    .size()
+                                    .x;
+                                let shown = shown_target_text(
                                     &browser_shown,
-                                    FontId::proportional(13.0),
-                                    (text_w - used).max(20.0),
+                                    &browser_plain,
+                                    full_w,
+                                    avail_w,
                                 );
+                                let target_text =
+                                    fit_to_width(ui, &shown, FontId::proportional(13.0), avail_w);
                                 ui.label(RichText::new(target_text).size(13.0).color(name_color))
                                     .on_hover_text(browser_hover.clone());
                             });
@@ -3466,12 +3493,15 @@ impl SettingsApp {
                         {
                             // Тест открывает адрес с источником тестера, а не
                             // переднего окна (переднее окно сейчас — настройки).
+                            // Shift в момент клика «Открыть» — тот же жест, что
+                            // Shift при открытии ссылки снаружи: снимок сейчас,
+                            // в настройки входит как force_picker.
                             *self.outcome.lock().unwrap() = Some(crate::ipc::Incoming {
                                 url: url.clone(),
                                 source_exe: crate::source_app::clean_source_exe(
                                     &self.test_source_exe,
                                 ),
-                                force_picker: false,
+                                force_picker: crate::shift_key::shift_held(),
                             });
                             self.close_after_test = true;
                         }
@@ -4376,6 +4406,32 @@ mod tests {
         assert!(profile_rows_visible(&empty, "x", &single));
         let expanded: std::collections::HashSet<String> = ["x".to_string()].into_iter().collect();
         assert!(profile_rows_visible(&expanded, "x", &multi));
+    }
+
+    #[test]
+    fn shown_target_hides_source_suffix_instead_of_dangling_ellipsis() {
+        // Целиком влезает — полная строка с источником.
+        assert_eq!(
+            shown_target_text(
+                "Demo Browser · из приложения mail.exe",
+                "Demo Browser",
+                100.0,
+                120.0
+            ),
+            "Demo Browser · из приложения mail.exe"
+        );
+        // Не влезает — только имя без висячего «из …» (полный путь в подсказке).
+        assert_eq!(
+            shown_target_text(
+                "Demo Browser · из приложения mail.exe",
+                "Demo Browser",
+                200.0,
+                120.0
+            ),
+            "Demo Browser"
+        );
+        // Ровно по ширине — полная.
+        assert_eq!(shown_target_text("full", "plain", 120.0, 120.0), "full");
     }
 
     #[test]

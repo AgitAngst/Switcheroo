@@ -32,6 +32,7 @@ mod registry;
 mod rules;
 mod running;
 mod settings;
+mod shift_key;
 mod single_instance;
 mod source_app;
 mod switcheroo_ui;
@@ -179,11 +180,14 @@ fn route_for_action(action: rules::RuleAction) -> UrlRoute {
     }
 }
 
-/// Маршрут с учётом `force_picker` контекста (поле для #5, здесь минимальная
-/// заготовка): при `true` прямое открытие по правилу превращается в окно
-/// выбора с предвыбором цели; явное «Не открывать» заготовка не перебивает.
+/// Маршрут с одноразовым `force_picker` (Shift при открытии ссылки): любое
+/// действие совпавшего правила на это открытие повышается до окна выбора с
+/// предвыбором цели правила — в том числе «Открыть сразу» и «Не открывать».
+/// Сохранённое правило при этом не меняется; без Shift — прежний маршрут.
+/// Совпадение правила до этого уже разрешено с источником
+/// (`best_rule_for_source`): Shift не воскрешает правило чужого источника.
 fn effective_route(action: rules::RuleAction, force_picker: bool) -> UrlRoute {
-    if force_picker && action == rules::RuleAction::Open {
+    if force_picker {
         UrlRoute::PickerWithPreselect
     } else {
         route_for_action(action)
@@ -316,6 +320,11 @@ fn route_once(message: ipc::Incoming) -> RouteStep {
 }
 
 fn main() -> ExitCode {
+    // Снимок Shift — первой операцией процесса: это момент открытия ссылки
+    // (щелчок в исходном приложении уже случился), дальше гонка только растёт.
+    // CLI-ветки ниже флаг не используют; второй экземпляр уносит его в IPC
+    // вместе с источником входа (одно сообщение, флаги получателя не нужны).
+    let force_picker = shift_key::shift_held();
     let args: Vec<String> = env::args().collect();
 
     if args.iter().skip(1).any(|a| a == "--version" || a == "-V") {
@@ -376,8 +385,11 @@ fn main() -> ExitCode {
     if has_flag(&args, "--settings") {
         // Источник определяется при входе, до фокуса окна настроек: переднее
         // окно сейчас принадлежит вызывающему приложению, не нам.
-        let forward =
-            pick_url(&args).map(|u| ipc::Incoming::with_source(u, source_app::detect_source_exe()));
+        let forward = pick_url(&args).map(|u| {
+            let mut message = ipc::Incoming::with_source(u, source_app::detect_source_exe());
+            message.force_picker = force_picker;
+            message
+        });
         return open_settings(forward);
     }
 
@@ -386,7 +398,8 @@ fn main() -> ExitCode {
             // Оценка источника — до захвата singleton и любого окна: переднее
             // окно в этот момент ещё не наше. Неизвестный источник (`None`)
             // не совпадает с правилами с условием по источнику.
-            let message = ipc::Incoming::with_source(url, source_app::detect_source_exe());
+            let mut message = ipc::Incoming::with_source(url, source_app::detect_source_exe());
+            message.force_picker = force_picker;
             run_url(message)
         }
         None => open_settings(None),
@@ -460,22 +473,61 @@ mod tests {
     }
 
     #[test]
-    fn force_picker_turns_direct_open_into_picker_preselect_only() {
+    fn force_picker_overrides_every_rule_action_once() {
+        // Без Shift — прежняя матрица; с Shift — picker поверх любого действия,
+        // включая «Не открывать» (Suppress) и «Открыть сразу» (Direct).
+        for action in [
+            rules::RuleAction::Open,
+            rules::RuleAction::ShowPicker,
+            rules::RuleAction::DoNothing,
+        ] {
+            assert_eq!(
+                effective_route(action, false),
+                route_for_action(action),
+                "без Shift маршрут прежний: {action:?}"
+            );
+            assert_eq!(
+                effective_route(action, true),
+                UrlRoute::PickerWithPreselect,
+                "с Shift picker поверх: {action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn forced_picker_keeps_source_specific_winner() {
+        // Совместный кейс источника и Shift: резолв сначала по источнику
+        // (источниковое «Не открывать» побеждает общее «Открыть сразу» при
+        // своём источнике), затем force повышает именно его действие до
+        // picker с предвыбором его цели. Чужой источник — правило источника
+        // не воскресает даже с Shift: побеждает общее.
+        let generic = crate::rules::Rule {
+            pattern: "example.com".to_string(),
+            target: "generic".to_string(),
+            enabled: true,
+            profile: None,
+            action: rules::RuleAction::Open,
+            source_exe: None,
+        };
+        let mut specific = generic.clone();
+        specific.target = "specific".to_string();
+        specific.action = rules::RuleAction::DoNothing;
+        specific.source_exe = Some(r"c:\tools\mail.exe".to_string());
+        let rules = [generic, specific];
+        let hit =
+            crate::rules::best_rule_for_source("example.com", &rules, Some(r"c:\tools\mail.exe"))
+                .unwrap();
+        assert_eq!(hit.rule.target, "specific");
         assert_eq!(
-            effective_route(rules::RuleAction::Open, true),
+            effective_route(hit.rule.action, true),
             UrlRoute::PickerWithPreselect
         );
+        let hit =
+            crate::rules::best_rule_for_source("example.com", &rules, Some(r"c:\tools\chat.exe"))
+                .unwrap();
+        assert_eq!(hit.rule.target, "generic");
         assert_eq!(
-            effective_route(rules::RuleAction::Open, false),
-            UrlRoute::Direct
-        );
-        // Явное «Не открывать» заготовка #5 не перебивает.
-        assert_eq!(
-            effective_route(rules::RuleAction::DoNothing, true),
-            UrlRoute::Suppress
-        );
-        assert_eq!(
-            effective_route(rules::RuleAction::ShowPicker, false),
+            effective_route(hit.rule.action, true),
             UrlRoute::PickerWithPreselect
         );
     }
