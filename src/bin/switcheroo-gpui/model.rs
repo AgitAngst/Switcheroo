@@ -274,6 +274,17 @@ impl Prepared {
     pub(crate) fn wrapped_outlook(&self) -> bool {
         self.wrapped.as_ref().is_some_and(|w| w.contains_outlook())
     }
+
+    /// Адрес запуска по политике показа (обёртка или очищенный настоящий).
+    pub(crate) fn launch_url(&self) -> &str {
+        if let Some(staged) = &self.staged_launch {
+            staged
+        } else if self.open_wrapper && self.wrapped.is_some() {
+            &self.wrapper_raw
+        } else {
+            &self.cleaned.url
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -445,7 +456,7 @@ impl PickerState {
             demo: false,
             screenshot: None,
             demo_fixed_h: None,
-            zoom: 1.0,
+            zoom: f32::from(config.font_scale_pct()) / 100.0,
             theme_override: None,
             config,
             lang,
@@ -694,6 +705,13 @@ impl PickerState {
             pinned: false,
             favicon_seed: favicon_flag,
         }
+    }
+
+    pub(crate) fn rebuild_url(&self) -> String {
+        self.wrapper_url
+            .clone()
+            .or_else(|| self.original_url.clone())
+            .unwrap_or_else(|| self.url.clone())
     }
 
     pub(crate) fn effective_url(&self) -> &str {

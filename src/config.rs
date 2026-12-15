@@ -2160,7 +2160,8 @@ mod tests {
         let hc: Settings =
             serde_json::from_str(r#"{"theme":"high-contrast-system"}"#).expect("hc json");
         assert_eq!(hc.theme, ThemeCfg::HighContrastSystem);
-        assert_eq!(hc.theme.to_kit(), anvil_ui::ThemeChoice::System);
+        // База HC в обоих UI-наборах — системная тема; сама конверсия живёт в
+        // kit_compat (egui) и kit_settings (GPUI), ядро от наборов не зависит.
     }
 
     #[test]

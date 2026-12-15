@@ -6,11 +6,14 @@
 //! отклоняются), без single-instance мьютекса и IPC, без записи настроек/MRU/
 //! позиции даже в живом прогоне. Демо/снимки `--demo`/`--screenshot` — только
 //! на выдуманных данных; живой прогон читает настройки и запускает браузер.
-//! Экрана настроек и диалогов в GPUI-версии пока нет (кнопка настроек
-//! закрывает окно с кодом 2 и сообщением в stderr).
+//! Экран настроек (этап 2): три вкладки и диалоги; переход из пикера и
+//! обратно — в одном окне (RootView). Живой прогон настроек пишет конфиг
+//! как egui-версия; demo/screenshot — без записи (`persist = false`).
 //!
 //! ```text
 //! switcheroo-gpui <url> [--source-exe <path>] [--force-picker]
+//! switcheroo-gpui --settings
+//! switcheroo-gpui --demo --settings-scene browsers|rules|program|browser-editor|rule-editor|delete-browser|delete-rule|import-confirm|reset-confirm|clear-journal-confirm|about|save-error|journal-empty [--theme light|dark|hc] [--lang ru|en] [--scale 1.0|1.25|1.5]
 //! switcheroo-gpui --demo [--scene list|collapsed|empty|empty-hidden|search-empty|error|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie|local-file|long-link] [--theme light|dark|hc] [--lang ru|en] [--density compact|large] [--scale 1.0|1.25|1.5] [--remember] [--favicon]
 //! switcheroo-gpui --screenshot <path> [same scene flags]
 //! switcheroo-gpui --version | --list-browsers
@@ -27,12 +30,18 @@ mod config;
 #[path = "../../cursor_placement.rs"]
 mod cursor_placement;
 mod data;
+#[path = "../../doctor.rs"]
+mod doctor;
 #[path = "../../exe_icons.rs"]
 mod exe_icons;
 #[path = "../../favicon.rs"]
 mod favicon;
 #[path = "../../file_link.rs"]
 mod file_link;
+#[path = "../../hotkey_shortcut.rs"]
+mod hotkey_shortcut;
+#[path = "../../journal.rs"]
+mod journal;
 #[path = "../../link_unwrap.rs"]
 mod link_unwrap;
 mod model;
@@ -46,10 +55,17 @@ mod profile_icons;
 mod profiles;
 #[path = "../../registry.rs"]
 mod registry;
+mod root;
 #[path = "../../rules.rs"]
 mod rules;
 #[path = "../../running.rs"]
 mod running;
+mod settings_data;
+mod settings_dialogs;
+mod settings_model;
+mod settings_render;
+mod settings_tabs;
+mod settings_view;
 #[path = "../../shift_key.rs"]
 mod shift_key;
 #[path = "../../source_app.rs"]
@@ -65,7 +81,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-use anvil_gpui::bootstrap::{KitSettings, WindowConfig, run_with};
+use anvil_gpui::bootstrap::{KitSettings, WindowConfig};
 use anvil_gpui::gpui::prelude::*;
 use anvil_gpui::gpui::{Bounds, Rgba, point, px, size};
 use anvil_gpui::palette::{AccentChoice, CustomAccent};
@@ -76,6 +92,9 @@ use browsers::{Browser, normalize_exe};
 use config::{LangCfg, PickerDensity, Settings, ThemeCfg};
 use model::{PickerState, Prepared, Scene, ShotTheme};
 use profiles::Choice;
+use root::RootView;
+use settings_model::SettingsState;
+use settings_view::DialogKind;
 use view::PickerView;
 
 pub(crate) static EXIT_CODE: AtomicI32 = AtomicI32::new(0);
@@ -144,64 +163,188 @@ fn kit_settings(state: &PickerState) -> KitSettings {
     }
 }
 
-fn run_picker(state: PickerState) -> ExitCode {
-    let plan = state.window_plan();
-    let zoom = state.zoom;
-    let width = plan.0;
-    let height = plan.1;
-    let cap = plan.2;
-    let position = plan.3;
-    let demo = state.demo;
-    let title = if demo {
-        "Switcheroo screenshots"
-    } else {
-        "Switcheroo"
+fn kit_settings_for(theme_cfg: ThemeCfg, lang: LangCfg, zoom_factor: f32) -> KitSettings {
+    let (theme, contrast) = match theme_cfg {
+        ThemeCfg::System => (ThemeChoice::System, ContrastChoice::System),
+        ThemeCfg::Light => (ThemeChoice::Light, ContrastChoice::System),
+        ThemeCfg::Dark => (ThemeChoice::Dark, ContrastChoice::System),
+        ThemeCfg::HighContrastSystem => (ThemeChoice::System, ContrastChoice::HighContrast),
     };
-    let zoom_enum = if (zoom - 1.25).abs() < 0.01 {
+    let zoom = if (zoom_factor - 1.25).abs() < 0.01 {
         Zoom::P125
-    } else if (zoom - 1.5).abs() < 0.01 {
+    } else if (zoom_factor - 1.5).abs() < 0.01 {
         Zoom::P150
     } else {
         Zoom::P100
     };
-    let bounds = position.map(|[x, y]| {
-        Bounds::new(
-            point(px(x), px(y)),
-            size(px(width * zoom), px(height * zoom)),
+    let custom_accent = Some(CustomAccent::new(
+        Rgba {
+            r: 0xF5 as f32 / 255.0,
+            g: 0x5C as f32 / 255.0,
+            b: 0xBD as f32 / 255.0,
+            a: 1.0,
+        },
+        Rgba {
+            r: 0xD1 as f32 / 255.0,
+            g: 0x1A as f32 / 255.0,
+            b: 0x8E as f32 / 255.0,
+            a: 1.0,
+        },
+    ));
+    KitSettings {
+        theme,
+        language: match lang {
+            LangCfg::Ru => Lang::Ru,
+            LangCfg::En => Lang::En,
+        },
+        accent: AccentChoice::Blue,
+        contrast,
+        custom_accent,
+        reduced_motion: None,
+        zoom,
+    }
+}
+
+pub(crate) enum RouteOutcome {
+    Done(u8),
+    Picker(Box<PickerState>),
+}
+
+pub(crate) fn make_picker_entity(
+    raw_url: String,
+    source: Option<String>,
+    force: bool,
+    slot: crate::settings_view::RootSlot,
+    window: &mut anvil_gpui::gpui::Window,
+    cx: &mut anvil_gpui::gpui::Context<RootView>,
+) -> anvil_gpui::gpui::Entity<PickerView> {
+    match route_outcome(&raw_url, source, force) {
+        RouteOutcome::Picker(state) => cx.new(|cx| PickerView::new(*state, slot, window, cx)),
+        RouteOutcome::Done(code) => {
+            EXIT_CODE.store(i32::from(code), std::sync::atomic::Ordering::Relaxed);
+            window.remove_window();
+            cx.new(|cx| {
+                PickerView::new(
+                    PickerState::demo(
+                        Scene::List,
+                        ShotTheme::Dark,
+                        LangCfg::Ru,
+                        config::PickerDensity::Compact,
+                        1.0,
+                        false,
+                        false,
+                    ),
+                    slot,
+                    window,
+                    cx,
+                )
+            })
+        }
+    }
+}
+
+fn run_app(
+    picker: Option<PickerState>,
+    settings_state: Option<SettingsState>,
+    from_picker: bool,
+    initial_dialog: DialogKind,
+    screenshot: Option<PathBuf>,
+) -> ExitCode {
+    let (config, kit) = if let Some(p) = &picker {
+        let plan = p.window_plan();
+        let zoom_enum = if (p.zoom - 1.25).abs() < 0.01 {
+            Zoom::P125
+        } else if (p.zoom - 1.5).abs() < 0.01 {
+            Zoom::P150
+        } else {
+            Zoom::P100
+        };
+        let bounds = plan.3.map(|[x, y]| {
+            Bounds::new(
+                point(px(x), px(y)),
+                size(px(plan.0 * p.zoom), px(plan.1 * p.zoom)),
+            )
+        });
+        (
+            WindowConfig {
+                title: if p.demo {
+                    "Switcheroo screenshots".into()
+                } else {
+                    "Switcheroo".into()
+                },
+                width: plan.0,
+                height: plan.1,
+                min_width: plan.0,
+                min_height: 180.0,
+                max_width: Some(plan.0),
+                max_height: Some(plan.2),
+                bounds,
+                always_on_top: true,
+                skip_taskbar: true,
+                icon_path: Some(
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/icon/app.ico"),
+                ),
+                resizable: false,
+                background: None,
+                zoom: zoom_enum,
+            },
+            kit_settings(p),
         )
-    });
-    let config = WindowConfig {
-        title: title.into(),
-        width,
-        height,
-        min_width: width,
-        min_height: 180.0,
-        max_width: Some(width),
-        max_height: Some(cap),
-        bounds,
-        always_on_top: true,
-        skip_taskbar: true,
-        icon_path: Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/icon/app.ico")),
-        resizable: false,
-        background: None,
-        zoom: zoom_enum,
+    } else {
+        let st = settings_state
+            .as_ref()
+            .expect("run_app without picker needs settings");
+        let zoom_enum = match st.config.font_scale_pct() {
+            125 => Zoom::P125,
+            150 => Zoom::P150,
+            _ => Zoom::P100,
+        };
+        (
+            WindowConfig {
+                title: if st.demo {
+                    "Switcheroo screenshots".into()
+                } else {
+                    "Switcheroo".into()
+                },
+                width: 440.0,
+                height: st.config.settings_window_height(),
+                min_width: 440.0,
+                min_height: 300.0,
+                max_width: Some(440.0),
+                max_height: Some(720.0),
+                bounds: None,
+                always_on_top: false,
+                skip_taskbar: false,
+                icon_path: Some(
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/icon/app.ico"),
+                ),
+                resizable: true,
+                background: None,
+                zoom: zoom_enum,
+            },
+            kit_settings_for(st.config.theme, st.lang, st.zoom()),
+        )
     };
-    let settings = kit_settings(&state);
-    let mut state = state;
-    // --screenshot задаёт путь для демо; SWITCHEROO_GPUI_SHOT — тот же снимок
-    // для живого прогона (изолированная проверка живого окна).
-    let screenshot = state
-        .screenshot
-        .take()
-        .or_else(|| std::env::var_os("SWITCHEROO_GPUI_SHOT").map(PathBuf::from));
-    run_with(config, settings, move |_settings, window, cx| {
+    let screenshot =
+        screenshot.or_else(|| std::env::var_os("SWITCHEROO_GPUI_SHOT").map(PathBuf::from));
+    anvil_gpui::bootstrap::run_with(config, kit, move |_settings, window, cx| {
         cx.on_window_closed(|cx, _id| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
         })
         .detach();
-        let entity = cx.new(|cx| PickerView::new(state, window, cx));
+        let root = cx.new(|cx| {
+            RootView::new(
+                picker,
+                settings_state,
+                from_picker,
+                initial_dialog,
+                window,
+                cx,
+            )
+        });
+        root.update(cx, |view, _cx| view.link_slots(root.clone()));
         if let Some(path) = screenshot {
             if let Some(hwnd) = anvil_gpui::taskbar::window_handle(window) {
                 spawn_screenshot_capture(hwnd, path);
@@ -211,12 +354,17 @@ fn run_picker(state: PickerState) -> ExitCode {
                 window.remove_window();
             }
         }
-        entity
+        root
     });
     if SCREENSHOT_FAILED.load(Ordering::Relaxed) {
         return ExitCode::from(1);
     }
     ExitCode::from(EXIT_CODE.load(Ordering::Relaxed).clamp(0, 255) as u8)
+}
+
+fn run_picker(state: PickerState) -> ExitCode {
+    let screenshot = state.screenshot.clone();
+    run_app(Some(state), None, false, DialogKind::None, screenshot)
 }
 
 /// Снимок клиентской области окна в PNG через Win32 (PrintWindow, при
@@ -428,17 +576,17 @@ fn direct_launch(
     .map_err(|e| e.to_string())
 }
 
-fn route_live(raw_url: &str, source_exe: Option<String>, force_picker: bool) -> ExitCode {
+fn route_outcome(raw_url: &str, source_exe: Option<String>, force_picker: bool) -> RouteOutcome {
     let config = Settings::load();
     let cwd = std::env::current_dir().ok();
     match crate::file_link::gate(raw_url, config.local_files, cwd.as_deref()) {
         crate::file_link::FileGate::Disabled => {
             eprintln!("switcheroo-gpui: local file links are disabled in settings");
-            return ExitCode::from(1);
+            return RouteOutcome::Done(1);
         }
         crate::file_link::FileGate::Rejected => {
             eprintln!("switcheroo-gpui: local file not found or not allowed");
-            return ExitCode::from(1);
+            return RouteOutcome::Done(1);
         }
         crate::file_link::FileGate::NotFile | crate::file_link::FileGate::Ready(_) => {}
     }
@@ -467,7 +615,7 @@ fn route_live(raw_url: &str, source_exe: Option<String>, force_picker: bool) -> 
                 &launch_url,
             )
         {
-            return ExitCode::SUCCESS;
+            return RouteOutcome::Done(0);
         }
         let preselect = rule
             .as_ref()
@@ -477,7 +625,7 @@ fn route_live(raw_url: &str, source_exe: Option<String>, force_picker: bool) -> 
             None => (0, None),
         };
         let state = PickerState::live(prepared, picked, config, selected, choice, empty_reason);
-        return run_picker(state);
+        return RouteOutcome::Picker(Box::new(state));
     }
     let lower = url.to_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
@@ -508,11 +656,11 @@ fn route_live(raw_url: &str, source_exe: Option<String>, force_picker: bool) -> 
             },
         );
         match decision {
-            no_match::RouteDecision::Suppress => return ExitCode::SUCCESS,
+            no_match::RouteDecision::Suppress => return RouteOutcome::Done(0),
             no_match::RouteDecision::Direct {
                 target, profile, ..
             } => match direct_launch(&config, &full, &target, profile.as_ref(), &launch_url) {
-                Ok(()) => return ExitCode::SUCCESS,
+                Ok(()) => return RouteOutcome::Done(0),
                 Err(err) => {
                     eprintln!("switcheroo-gpui: direct launch failed: {err}");
                     let failed = (target.clone(), profile.clone());
@@ -530,7 +678,7 @@ fn route_live(raw_url: &str, source_exe: Option<String>, force_picker: bool) -> 
                     };
                     let state =
                         PickerState::live(prepared, picked, config, selected, choice, empty_reason);
-                    return run_picker(state);
+                    return RouteOutcome::Picker(Box::new(state));
                 }
             },
             no_match::RouteDecision::Picker { preselect, .. } => {
@@ -552,12 +700,19 @@ fn route_live(raw_url: &str, source_exe: Option<String>, force_picker: bool) -> 
                 };
                 let state =
                     PickerState::live(prepared, picked, config, selected, choice, empty_reason);
-                return run_picker(state);
+                return RouteOutcome::Picker(Box::new(state));
             }
         }
     }
     let state = PickerState::live(prepared, picked, config, 0, None, empty_reason);
-    run_picker(state)
+    RouteOutcome::Picker(Box::new(state))
+}
+
+fn route_live(raw_url: &str, source_exe: Option<String>, force_picker: bool) -> ExitCode {
+    match route_outcome(raw_url, source_exe, force_picker) {
+        RouteOutcome::Done(code) => ExitCode::from(code),
+        RouteOutcome::Picker(state) => run_picker(*state),
+    }
 }
 
 fn list_browsers() -> ExitCode {
@@ -585,6 +740,8 @@ fn list_browsers() -> ExitCode {
 const USAGE: &str = "switcheroo-gpui — GPUI browser picker (separate exe, no registration, no IPC, no settings writes)\n\
  usage:\n\
   switcheroo-gpui <url> [--source-exe <path>] [--force-picker]\n\
+  switcheroo-gpui --settings\n\
+  switcheroo-gpui --demo --settings-scene browsers|rules|program|browser-editor|rule-editor|delete-browser|delete-rule|import-confirm|reset-confirm|clear-journal-confirm|about|save-error|journal-empty [--theme light|dark|hc] [--lang ru|en] [--scale 1.0|1.25|1.5]\n\
   switcheroo-gpui --demo [--scene list|collapsed|empty|empty-hidden|search-empty|error|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie|local-file|long-link] [--theme light|dark|hc] [--lang ru|en] [--density compact|large] [--scale 1.0|1.25|1.5] [--remember] [--favicon]\n\
   switcheroo-gpui --screenshot <path.png> [same scene flags]\n\
   switcheroo-gpui --version | --list-browsers";
@@ -613,15 +770,61 @@ fn main() -> ExitCode {
     if has("--list-browsers") {
         return list_browsers();
     }
-    if has("--settings") {
-        eprintln!(
-            "switcheroo-gpui: the settings screen is not part of the GPUI port (stage 1) — run the original switcheroo --settings"
-        );
-        return ExitCode::from(1);
+    let demo_requested_early = has("--demo")
+        || has("--screenshot")
+        || value("--scene").is_some()
+        || value("--settings-scene").is_some();
+    if has("--settings") && !demo_requested_early {
+        let st = SettingsState::new_live(Settings::load());
+        return run_app(None, Some(st), false, DialogKind::None, None);
     }
     let scene = Scene::parse(value("--scene").as_deref().unwrap_or("list"));
-    let demo_requested = has("--demo") || has("--screenshot") || value("--scene").is_some();
+    let demo_requested = has("--demo")
+        || has("--screenshot")
+        || value("--scene").is_some()
+        || value("--settings-scene").is_some();
     if demo_requested {
+        if let Some(scene_name) = value("--settings-scene") {
+            let theme = ShotTheme::parse(value("--theme").as_deref());
+            let lang = match value("--lang").as_deref() {
+                Some("en") => LangCfg::En,
+                _ => LangCfg::Ru,
+            };
+            let dialog = DialogKind::parse(
+                value("--settings-dialog")
+                    .as_deref()
+                    .or(Some(scene_name.as_str())),
+            );
+            let tab = match scene_name.as_str() {
+                "rules" | "rule-editor" | "delete-rule" => 1,
+                "program"
+                | "import-confirm"
+                | "reset-confirm"
+                | "clear-journal-confirm"
+                | "about"
+                | "save-error"
+                | "journal-empty" => 2,
+                _ => 0,
+            };
+            let save_err = if scene_name == "save-error" {
+                Some(crate::data::SHOT_SAVE_ERROR.to_string())
+            } else {
+                None
+            };
+            let st = SettingsState::demo(
+                tab,
+                lang,
+                theme.theme_cfg(),
+                save_err,
+                scene_name == "journal-empty",
+            );
+            let shot = value("--screenshot");
+            if has("--screenshot") && shot.is_none() {
+                eprintln!("switcheroo-gpui: --screenshot requires an output PNG path");
+                return ExitCode::from(1);
+            }
+            return run_app(None, Some(st), false, dialog, shot.map(PathBuf::from));
+        }
         let theme = ShotTheme::parse(value("--theme").as_deref());
         let lang = match value("--lang").as_deref() {
             Some("en") => LangCfg::En,

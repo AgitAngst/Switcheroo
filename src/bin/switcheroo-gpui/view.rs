@@ -214,6 +214,7 @@ fn container_dot_rgba(rgb: (u8, u8, u8)) -> Vec<u8> {
 
 pub(crate) struct PickerView {
     pub(crate) state: PickerState,
+    root_slot: crate::settings_view::RootSlot,
     root_focus: FocusHandle,
     focus_pencil: FocusHandle,
     focus_gear: FocusHandle,
@@ -243,7 +244,12 @@ pub(crate) struct PickerView {
 }
 
 impl PickerView {
-    pub(crate) fn new(state: PickerState, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        state: PickerState,
+        root_slot: crate::settings_view::RootSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let palette = current_palette(cx, window);
         let lang = state.lang;
         let root_focus = cx.focus_handle();
@@ -312,6 +318,7 @@ impl PickerView {
 
         let mut view = PickerView {
             state,
+            root_slot,
             root_focus,
             focus_pencil,
             focus_gear,
@@ -672,9 +679,14 @@ impl PickerView {
             cx.notify();
             return;
         }
+        if let Some(slot) = self.root_slot.borrow().clone() {
+            let _ = slot.update(cx, |root, cx| root.open_settings(window, cx));
+            cx.notify();
+            return;
+        }
         crate::EXIT_CODE.store(2, std::sync::atomic::Ordering::Relaxed);
         eprintln!(
-            "switcheroo-gpui: settings screen is not part of the GPUI port yet (stage 1); run the original switcheroo --settings"
+            "switcheroo-gpui: settings screen unavailable in this window; run switcheroo-gpui --settings"
         );
         self.close_window(window);
         cx.notify();
@@ -1127,6 +1139,10 @@ impl PickerView {
                     }
                 }
                 icon = self.icons.get(&norm).cloned().flatten();
+                if icon.is_none() {
+                    // Слот значка зарезервирован всегда: rows_ext рисует плитку с инициалом.
+                    icon_slot = true;
+                }
                 secondary_name = Some(format!("{}: {}", tr_key(lang, "Папка программы"), name));
             }
             ChoiceKind::Profile => {
@@ -1137,7 +1153,9 @@ impl PickerView {
                     None => (pid.clone(), String::new()),
                 };
                 name = n.clone();
-                tooltip = n;
+                // Полная моно-идентичность — в подсказке; видимую режем с
+                // учётом рельса: бюджет моно зависит от второй строки.
+                tooltip = if m.is_empty() { n } else { format!("{n}\n{m}") };
                 mono = Some(m);
                 base_h = density.subrow_h;
                 name_size = density.profile_name_size;
@@ -1301,7 +1319,23 @@ impl PickerView {
             row = row.detail(text.clone(), *tone);
         }
         if let Some(mono) = &model.mono {
-            row = row.detail_mono(mono.clone());
+            // Монохвост второй строки (F2): DETAIL_MONO_MAX_W в наборе 150px,
+            // но при длинных статусах слева хвост уезжает под рельс. Режем
+            // сами с бюджетом по символам: полная строка — в подсказке строки.
+            let details_chars: usize = model.details.iter().map(|(t, _)| t.chars().count()).sum();
+            let budget = if details_chars == 0 {
+                34
+            } else {
+                24usize.saturating_sub(details_chars / 4)
+            }
+            .max(12);
+            let shown = if mono.chars().count() > budget {
+                let cut: String = mono.chars().take(budget.saturating_sub(1)).collect();
+                format!("{cut}…")
+            } else {
+                mono.clone()
+            };
+            row = row.detail_mono(shown);
         }
         if model.has_expand {
             row = row
@@ -1389,11 +1423,6 @@ impl PickerView {
 
 impl Render for PickerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Ok(path) = std::env::var("ANVIL_GPUI_A11Y_DUMP")
-            && let Some(json) = window.debug_a11y_tree_json()
-        {
-            let _ = std::fs::write(&path, json);
-        }
         self.preload_assets();
         let palette = current_palette(cx, window);
         let lang = self.state.lang;
@@ -1912,7 +1941,21 @@ impl Render for PickerView {
                             }
                             let sub_model = self.row_model(*sub_idx, *sub_digit, lang);
                             let sub_row = self.build_list_row(&sub_model, palette, zoom, cx);
-                            panel = panel.child(row_wrap(sub_row));
+                            // Сдвиг подстрок как в egui: профиль +8, контейнер
+                            // ещё на слот значка + 8. rows_ext отступа не имеет —
+                            // паддинг обёртки (рельс справа не сдвигается).
+                            let indent = match self.state.choices[*sub_idx].kind {
+                                ChoiceKind::Profile => 8.0,
+                                ChoiceKind::Container => 8.0 + self.state.density().icon_slot + 8.0,
+                                ChoiceKind::Browser => 0.0,
+                            };
+                            panel = panel.child(
+                                div()
+                                    .w_full()
+                                    .flex_none()
+                                    .pl(zp(zoom, indent))
+                                    .child(sub_row),
+                            );
                         }
                         list_children.push(panel.into_any_element());
                         first = false;
