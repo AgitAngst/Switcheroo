@@ -456,6 +456,7 @@ const STRINGS: &[(&str, &str)] = &[
         "Нажмите сочетание клавиш… Esc — отмена",
         "Press a key combination… Esc cancels",
     ),
+    ("Esc — отмена", "Esc cancels"),
     (
         "Нужно сочетание с Ctrl, Alt или Shift и буквой, цифрой или F1–F12",
         "A combination with Ctrl, Alt or Shift and a letter, digit or F1–F12 is required",

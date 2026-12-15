@@ -5,12 +5,11 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use anvil_gpui::controls::{EvenTabOption, EvenTabs};
 use anvil_gpui::fields::HotkeyField;
 use anvil_gpui::gpui::prelude::*;
 use anvil_gpui::gpui::{
-    ClickEvent, Context, Div, ElementId, Hsla, MouseButton, MouseDownEvent, Stateful, Window, div,
-    img, px,
+    AccessibleAction, ClickEvent, Context, Div, ElementId, Hsla, KeyDownEvent, MouseButton,
+    MouseDownEvent, Role, Stateful, Window, div, img, px,
 };
 use anvil_gpui::icons::Icon;
 use anvil_gpui::palette::Palette;
@@ -1483,34 +1482,130 @@ impl SettingsView {
         col
     }
 
-    /// Второй ряд вкладок третьей вкладки: секции «Оформление», «Поведение»,
-    /// «Данные», «Обновления». Ряд закреплён над прокруткой (ставит рендер
-    /// экрана, как верхние вкладки); переключение сбрасывает прокрутку к началу.
+    /// Выбор раздела третьей вкладки из левого списка: меняет только поле
+    /// выбора и сбрасывает прокрутку правой панели к началу. Действие
+    /// идемпотентно (установка того же раздела), поэтому клик, Enter/Space
+    /// и a11y-Click могут идти разными каналами без двойного эффекта.
+    fn select_program_section(&mut self, idx: usize, cx: &mut Context<Self>) {
+        self.state.program_section = idx;
+        self.scroll.scroll_to_top_of_item(0);
+        cx.notify();
+    }
+
+    /// Левый короткий вертикальный список разделов третьей вкладки:
+    /// «Оформление», «Поведение», «Данные», «Обновления». Список не
+    /// прокручивается — прокрутка только у правой панели контента.
     pub(crate) fn render_program_sections(
         &mut self,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> EvenTabs {
-        let lang = self.state.lang;
+    ) -> Div {
         let zoom = self.zoom;
-        EvenTabs::new(
-            palette,
-            "switcheroo-settings-section",
-            text(lang, "Разделы настроек"),
-            vec![
-                EvenTabOption::new(text(lang, "Оформление")),
-                EvenTabOption::new(text(lang, "Поведение")),
-                EvenTabOption::new(text(lang, "Данные")),
-                EvenTabOption::new(text(lang, "Обновления")),
-            ],
-            self.state.program_section,
-        )
-        .available_width(412.0 * zoom)
-        .focus_handles(self.section_handles.clone())
-        .on_select(cx, |this, idx, _w, cx| {
-            this.state.program_section = idx;
-            this.scroll.scroll_to_top_of_item(0);
-            cx.notify();
+        div()
+            .w(zp(zoom, 112.0))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(zp(zoom, 2.0))
+            .child(self.program_section_item(palette, 0, cx))
+            .child(self.program_section_item(palette, 1, cx))
+            .child(self.program_section_item(palette, 2, cx))
+            .child(self.program_section_item(palette, 3, cx))
+    }
+
+    fn program_section_item(
+        &mut self,
+        palette: Palette,
+        idx: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let zoom = self.zoom;
+        let lang = self.state.lang;
+        let label = match idx {
+            1 => text(lang, "Поведение"),
+            2 => text(lang, "Данные"),
+            3 => text(lang, "Обновления"),
+            _ => text(lang, "Оформление"),
+        };
+        let selected = self.state.program_section == idx;
+        let (text_color, dot_color, role) = if selected {
+            (palette.text, palette.accent, TextRole::semibold(12.5))
+        } else {
+            (palette.weak, palette.faint, TextRole::new(12.5))
+        };
+        let hover_bg = if selected {
+            palette.raised
+        } else {
+            palette.hover
+        };
+        let mut el = div()
+            .id(ElementId::from(format!("settings-section-{idx}")))
+            .role(Role::Button)
+            .aria_label(label.to_string())
+            .aria_selected(selected)
+            .w_full()
+            .h(zp(zoom, 32.0))
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(zp(zoom, 5.0))
+            .px(zp(zoom, 6.0))
+            .rounded(zp(zoom, 7.0))
+            .cursor_pointer()
+            .focusable()
+            .track_focus(&self.section_handles[idx])
+            .child(
+                div()
+                    .w(zp(zoom, 3.0))
+                    .h(zp(zoom, 16.0))
+                    .flex_none()
+                    .rounded(zp(zoom, 1.0))
+                    .bg(color_of(if selected {
+                        palette.accent
+                    } else {
+                        anvil_gpui::gpui::Rgba {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .w(zp(zoom, 6.0))
+                    .h(zp(zoom, 6.0))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(color_of(dot_color)),
+            )
+            .child(
+                self.txt(palette, role, 12.5, text_color, label.to_string())
+                    .flex_1()
+                    .min_w(zp(zoom, 0.0))
+                    .truncate(),
+            );
+        if selected {
+            el = el.bg(color_of(palette.raised));
+        }
+        el = el.hover(move |s| s.bg(color_of(hover_bg)));
+        let el = anvil_gpui::focus_ring(el, &palette);
+        let el = el.on_click(cx.listener(move |this, _e: &ClickEvent, _w, cx| {
+            this.select_program_section(idx, cx);
+        }));
+        let el = el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, _w, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                this.select_program_section(idx, cx);
+                cx.stop_propagation();
+            }
+        }));
+        let weak = cx.entity().downgrade();
+        el.on_a11y_action(AccessibleAction::Click, move |_data, window, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.select_program_section(idx, cx);
+                let _ = window;
+            });
         })
     }
 
@@ -1580,7 +1675,7 @@ impl SettingsView {
                 SelectOption::new(ThemeCfg::HighContrastSystem, text(lang, "Высокий контраст")),
             ],
             self.state.config.theme,
-            206.0,
+            258.0,
             cx,
             |this, v, window, cx| {
                 this.state.config.theme = v;
@@ -1588,7 +1683,7 @@ impl SettingsView {
                 this.apply_appearance(window, cx);
             },
         );
-        card = card.child(self.setting_row(
+        card = card.child(self.setting_row_vertical(
             palette,
             tr_local(lang, "Тема", "Theme").to_string(),
             theme_sel,
@@ -1603,7 +1698,7 @@ impl SettingsView {
                 SelectOption::new(LangCfg::En, "English"),
             ],
             self.state.lang,
-            206.0,
+            258.0,
             cx,
             |this, v, window, cx| {
                 this.state.config.language = v;
@@ -1612,7 +1707,7 @@ impl SettingsView {
                 this.apply_appearance(window, cx);
             },
         );
-        card = card.child(self.setting_row(
+        card = card.child(self.setting_row_vertical(
             palette,
             tr_local(lang, "Язык", "Language").to_string(),
             lang_sel,
@@ -1628,7 +1723,7 @@ impl SettingsView {
                 SelectOption::new(150u8, "150%"),
             ],
             self.state.config.font_scale_pct(),
-            206.0,
+            258.0,
             cx,
             |this, v, window, cx| {
                 this.state.config.font_scale = v;
@@ -1636,7 +1731,7 @@ impl SettingsView {
                 this.apply_appearance(window, cx);
             },
         );
-        card = card.child(self.setting_row(
+        card = card.child(self.setting_row_vertical(
             palette,
             text(lang, "Размер текста").to_string(),
             scale_sel,
@@ -1651,7 +1746,7 @@ impl SettingsView {
                 SelectOption::new(PickerDensity::Large, text(lang, "Крупно")),
             ],
             self.state.config.picker_density,
-            206.0,
+            258.0,
             cx,
             |this, v, _w, cx| {
                 this.state.config.picker_density = v;
@@ -1659,7 +1754,7 @@ impl SettingsView {
                 cx.notify();
             },
         );
-        card = card.child(self.setting_row(
+        card = card.child(self.setting_row_vertical(
             palette,
             text(lang, "Плотность строк").to_string(),
             density_sel,
@@ -1675,7 +1770,7 @@ impl SettingsView {
                 SelectOption::new(PickerPosition::Last, text(lang, "Последнее положение")),
             ],
             self.state.config.picker_position,
-            206.0,
+            258.0,
             cx,
             |this, v, _w, cx| {
                 this.state.config.picker_position = v;
@@ -1683,7 +1778,7 @@ impl SettingsView {
                 cx.notify();
             },
         );
-        card = card.child(self.setting_row(
+        card = card.child(self.setting_row_vertical(
             palette,
             text(lang, "Положение окна").to_string(),
             pos_sel,
@@ -2115,27 +2210,44 @@ impl SettingsView {
         let zoom = self.zoom;
         let lang = self.state.lang;
         let focus = self.focus_for(&format!("switch-{label_key}"), cx);
+        // В узкой колонке подпись переключателя рисуем своей: подпись кита
+        // длинную подпись режет многоточием, а здесь она обязана влезать
+        // целиком (перенос на две строки). Видимая подпись у `Switch` пуста,
+        // доступное имя — та же подпись из конструктора; дорожка кита
+        // (34×20 + рамка фокуса 2×2 и внутренний зазор 8 = 46) — в слоте
+        // ровно её ширины справа.
         let sw = Switch::at(
             palette,
             ElementId::from(format!("switch-{label_key}")),
             text(lang, label_key).to_string(),
             value,
         )
-        .label(text(lang, label_key).to_string())
+        .label("")
         .focus(focus)
         .disabled(!enabled)
         .on_click(cx, on_click);
         let help = self.help_toggle(palette, label_key, notes, cx);
+        let label_color = if enabled { palette.text } else { palette.weak };
         div().w_full().flex().flex_col().child(
             div()
                 .w_full()
-                .h(zp(zoom, 30.0))
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(zp(zoom, 8.0))
-                .child(div().flex_1().min_w(zp(zoom, 0.0)).child(sw))
-                .child(help),
+                .child(
+                    self.txt(
+                        palette,
+                        TextRole::new(14.0),
+                        14.0,
+                        label_color,
+                        text(lang, label_key).to_string(),
+                    )
+                    .flex_1()
+                    .min_w(zp(zoom, 0.0)),
+                )
+                .child(help)
+                .child(div().w(zp(zoom, 46.0)).flex_none().child(sw)),
         )
     }
 
@@ -2159,7 +2271,7 @@ impl SettingsView {
                 ),
             ],
             self.state.config.no_match,
-            206.0,
+            258.0,
             cx,
             |this, v, _w, cx| {
                 this.state.config.no_match = v;
@@ -2171,23 +2283,29 @@ impl SettingsView {
         card = card.child(
             div()
                 .w_full()
-                .h(zp(zoom, 36.0))
                 .flex()
-                .flex_row()
-                .items_center()
-                .gap(zp(zoom, 8.0))
+                .flex_col()
                 .child(
-                    self.txt(
-                        palette,
-                        TextRole::semibold(14.0),
-                        14.0,
-                        palette.text,
-                        text(lang, "Если нет правила"),
-                    )
-                    .flex_1()
-                    .min_w(zp(zoom, 0.0)),
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(zp(zoom, 8.0))
+                        .child(
+                            self.txt(
+                                palette,
+                                TextRole::semibold(14.0),
+                                14.0,
+                                palette.text,
+                                text(lang, "Если нет правила"),
+                            )
+                            .flex_1()
+                            .min_w(zp(zoom, 0.0)),
+                        )
+                        .child(help),
                 )
-                .child(help)
+                .child(div().h(zp(zoom, 6.0)).flex_none())
                 .child(sel),
         );
         if self.state.config.no_match == NoMatchAction::FallbackBrowser {
@@ -2198,7 +2316,7 @@ impl SettingsView {
     }
 
     fn fallback_selects(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let _zoom = self.zoom;
+        let zoom = self.zoom;
         let lang = self.state.lang;
         let mut col = div().w_full().flex().flex_col();
         let fb_choice: usize = self
@@ -2226,7 +2344,7 @@ impl SettingsView {
             text(lang, "Запасной браузер").to_string(),
             opts,
             fb_choice,
-            206.0,
+            258.0,
             cx,
             |this, v, _w, cx| {
                 let norm = if v > 0 {
@@ -2261,7 +2379,11 @@ impl SettingsView {
                 cx.notify();
             },
         );
-        col = col.child(self.setting_row(palette, text(lang, "Запасной браузер").to_string(), sel));
+        col = col.child(self.setting_row_vertical(
+            palette,
+            text(lang, "Запасной браузер").to_string(),
+            sel,
+        ));
         let fb_norm = if fb_choice > 0 {
             self.state
                 .rows
@@ -2306,7 +2428,7 @@ impl SettingsView {
                 text(lang, "Профиль").to_string(),
                 popts,
                 prof_choice,
-                206.0,
+                258.0,
                 cx,
                 |this, v, _w, cx| {
                     this.set_fallback_profile_choice(v, 0);
@@ -2314,7 +2436,12 @@ impl SettingsView {
                     cx.notify();
                 },
             );
-            col = col.child(self.setting_row(palette, text(lang, "Профиль").to_string(), sel));
+            col = col.child(div().h(zp(zoom, 8.0)).flex_none());
+            col = col.child(self.setting_row_vertical(
+                palette,
+                text(lang, "Профиль").to_string(),
+                sel,
+            ));
         }
         let container_pid: Option<String> = if prof_choice > 0 {
             disc.as_ref()
@@ -2339,7 +2466,7 @@ impl SettingsView {
                 text(lang, "Контейнер").to_string(),
                 copts,
                 cont_choice,
-                206.0,
+                258.0,
                 cx,
                 move |this, v, _w, cx| {
                     this.set_fallback_container_choice(v);
@@ -2347,7 +2474,12 @@ impl SettingsView {
                     cx.notify();
                 },
             );
-            col = col.child(self.setting_row(palette, text(lang, "Контейнер").to_string(), sel));
+            col = col.child(div().h(zp(zoom, 8.0)).flex_none());
+            col = col.child(self.setting_row_vertical(
+                palette,
+                text(lang, "Контейнер").to_string(),
+                sel,
+            ));
         }
         col
     }
@@ -2446,7 +2578,7 @@ impl SettingsView {
         .change(text(
             lang,
             if self.state.clipboard_capture {
-                "Нажмите сочетание клавиш… Esc — отмена"
+                "Esc — отмена"
             } else {
                 "Записать"
             },
@@ -2480,6 +2612,18 @@ impl SettingsView {
             this.state.clipboard_result = None;
             cx.notify();
         });
+        // В узкой колонке длинная подсказка записи не влезает в кнопку поля
+        // рядом с пилюлями сочетания: она стоит своей строкой выше поля
+        // (переносится по ширине), а в кнопке на время записи — «Esc — отмена».
+        if self.state.clipboard_capture {
+            card = card.child(div().mt(zp(zoom, 6.0)).child(self.txt(
+                palette,
+                TextRole::new(13.0),
+                13.0,
+                palette.weak,
+                text(lang, "Нажмите сочетание клавиш… Esc — отмена"),
+            )));
+        }
         card = card.child(field);
         let shortcut_exists = matches!(
             self.state.clipboard_status,
@@ -2526,9 +2670,9 @@ impl SettingsView {
         card = card.child(
             div()
                 .mt(zp(zoom, 8.0))
+                .w_full()
                 .flex()
-                .flex_row()
-                .items_center()
+                .flex_col()
                 .gap(zp(zoom, 8.0))
                 .child(create_btn)
                 .child(remove_btn),
@@ -2617,7 +2761,7 @@ impl SettingsView {
             text(lang, "Резервная копия").to_string(),
             opts,
             self.state.backup_choice,
-            252.0,
+            258.0,
             cx,
             |this, v, _w, cx| {
                 this.state.backup_choice = v;
@@ -2640,16 +2784,11 @@ impl SettingsView {
                 cx.notify();
             },
         );
-        card = card.child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(zp(zoom, 8.0))
-                .child(sel)
-                .child(import_btn),
-        );
+        // В узкой колонке селект копии — во всю ширину, «Импорт» — своей
+        // строкой под ним: в один ряд с селектом кнопка не помещается.
+        card = card.child(sel);
+        card = card.child(div().h(zp(zoom, 6.0)).flex_none());
+        card = card.child(import_btn);
         card = card.child(div().h(zp(zoom, 6.0)).flex_none());
         match &self.state.data_result.clone() {
             Some(Err(err)) => {
@@ -2962,14 +3101,16 @@ impl SettingsView {
                     result_label(&entry.result),
                 );
                 list = list.child(
-                    self.txt(
-                        palette,
-                        TextRole::semibold(13.0),
-                        13.0,
-                        palette.text,
-                        line1.clone(),
-                    )
-                    .truncate(),
+                    div().w_full().min_w(zp(zoom, 0.0)).child(
+                        self.txt(
+                            palette,
+                            TextRole::semibold(13.0),
+                            13.0,
+                            palette.text,
+                            line1.clone(),
+                        )
+                        .truncate(),
+                    ),
                 );
                 let mut detail = if entry.url_before == entry.url_after {
                     entry.url_after.clone()
