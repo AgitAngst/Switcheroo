@@ -38,6 +38,7 @@ const STRINGS: &[(&str, &str)] = &[
     ("Браузеры", "Browsers"),
     ("Правила", "Rules"),
     ("Настройки", "Settings"),
+    ("Разделы настроек", "Settings sections"),
     ("Порядок в окне выбора", "Picker order"),
     ("Правила для сайтов", "Site rules"),
     ("Системные настройки", "System settings"),
