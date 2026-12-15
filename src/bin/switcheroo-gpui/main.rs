@@ -2,10 +2,10 @@
 //! (этап 1 переноса с egui/anvil-ui). Старый egui-бинарник `switcheroo`
 //! остаётся рабочим и собирается рядом.
 //!
-//! Изоляция этапа 1: без регистрации обработчика (`--register`/`--unregister`
-//! отклоняются), без single-instance мьютекса и IPC, без записи настроек/MRU/
-//! позиции даже в живом прогоне. Демо/снимки `--demo`/`--screenshot` — только
-//! на выдуманных данных; живой прогон читает настройки и запускает браузер.
+//! Этап 3: GPUI — основной путь (single-instance/IPC, регистрация, журнал,
+//! MRU/правила/позиция пишутся в живом режиме). Демо/снимки `--demo`/
+//! `--screenshot`/`--settings-scene` — только на выдуманных данных и без
+//! записи (`persist = false`); живой прогон читает/пишет конфиг как egui.
 //! Экран настроек (этап 2): три вкладки и диалоги; переход из пикера и
 //! обратно — в одном окне (RootView). Живой прогон настроек пишет конфиг
 //! как egui-версия; demo/screenshot — без записи (`persist = false`).
@@ -13,8 +13,8 @@
 //! ```text
 //! switcheroo-gpui <url> [--source-exe <path>] [--force-picker]
 //! switcheroo-gpui --settings
-//! switcheroo-gpui --demo --settings-scene browsers|rules|program|browser-editor|rule-editor|delete-browser|delete-rule|import-confirm|reset-confirm|clear-journal-confirm|about|save-error|journal-empty [--theme light|dark|hc] [--lang ru|en] [--scale 1.0|1.25|1.5]
-//! switcheroo-gpui --demo [--scene list|collapsed|empty|empty-hidden|search-empty|error|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie|local-file|long-link] [--theme light|dark|hc] [--lang ru|en] [--density compact|large] [--scale 1.0|1.25|1.5] [--remember] [--favicon]
+//! switcheroo --demo --settings-scene browsers|rules|program|browser-editor|rule-editor|delete-browser|delete-rule|import-confirm|reset-confirm|clear-journal-confirm|about|save-error|journal-empty [--theme light|dark|hc] [--lang ru|en] [--scale 1.0|1.25|1.5]
+//! switcheroo --demo [--scene list|collapsed|empty|empty-hidden|search-empty|error|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie|local-file|long-link] [--theme light|dark|hc] [--lang ru|en] [--density compact|large] [--scale 1.0|1.25|1.5] [--remember] [--favicon]
 //! switcheroo-gpui --screenshot <path> [same scene flags]
 //! switcheroo-gpui --version | --list-browsers
 //! ```
@@ -25,6 +25,8 @@
 
 #[path = "../../browsers.rs"]
 mod browsers;
+#[path = "../../clipboard.rs"]
+mod clipboard;
 #[path = "../../config.rs"]
 mod config;
 #[path = "../../cursor_placement.rs"]
@@ -40,6 +42,8 @@ mod favicon;
 mod file_link;
 #[path = "../../hotkey_shortcut.rs"]
 mod hotkey_shortcut;
+#[path = "../../ipc.rs"]
+mod ipc;
 #[path = "../../journal.rs"]
 mod journal;
 #[path = "../../link_unwrap.rs"]
@@ -68,8 +72,12 @@ mod settings_tabs;
 mod settings_view;
 #[path = "../../shift_key.rs"]
 mod shift_key;
+#[path = "../../single_instance.rs"]
+mod single_instance;
 #[path = "../../source_app.rs"]
 mod source_app;
+#[path = "../../updates_core.rs"]
+mod updates_gpui;
 #[path = "../../url_clean.rs"]
 mod url_clean;
 #[path = "../../url_rewrite.rs"]
@@ -96,6 +104,65 @@ use root::RootView;
 use settings_model::SettingsState;
 use settings_view::DialogKind;
 use view::PickerView;
+
+/// Захватить single-instance (идемпотентно в процессе): второй экземпляр
+/// пересылает сообщение работающему по IPC и завершается с кодом 0 при
+/// успешной записи, иначе поднимает существующее окно и завершается с 1.
+fn acquire_or_exit_for(message: Option<&ipc::Incoming>) -> Result<(), ExitCode> {
+    match single_instance::acquire_global() {
+        Ok(()) => {
+            ipc::start_server_once();
+            Ok(())
+        }
+        Err(single_instance::AlreadyRunning) => {
+            if let Some(m) = message
+                && ipc::send_message(m)
+            {
+                return Err(ExitCode::SUCCESS);
+            }
+            single_instance::foreground_existing_window();
+            eprintln!("switcheroo-gpui: already running");
+            Err(ExitCode::from(1))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn journal_record(
+    config: &Settings,
+    origin: journal::Source,
+    raw_url: &str,
+    prepared: &Prepared,
+    decision: &str,
+    rule_pattern: Option<&str>,
+    target_exe: Option<&str>,
+    result: &str,
+) {
+    if !config.journal_enabled {
+        return;
+    }
+    journal::record(&journal::JournalEntry::now(
+        origin,
+        raw_url,
+        &prepared.cleaned.url,
+        decision,
+        rule_pattern,
+        target_exe,
+        result,
+    ));
+}
+
+/// Путь снимка: значение `--screenshot` — файл `.png` или каталог (тогда
+/// файл сцены внутри него, как у egui-снимков).
+fn screenshot_path(value: &str, scene_name: &str) -> PathBuf {
+    let path = PathBuf::from(value);
+    let is_dir = path.is_dir() || !value.to_lowercase().ends_with(".png");
+    if is_dir {
+        path.join(format!("{scene_name}.png"))
+    } else {
+        path
+    }
+}
 
 pub(crate) static EXIT_CODE: AtomicI32 = AtomicI32::new(0);
 static SCREENSHOT_FAILED: AtomicBool = AtomicBool::new(false);
@@ -218,7 +285,7 @@ pub(crate) fn make_picker_entity(
     window: &mut anvil_gpui::gpui::Window,
     cx: &mut anvil_gpui::gpui::Context<RootView>,
 ) -> anvil_gpui::gpui::Entity<PickerView> {
-    match route_outcome(&raw_url, source, force) {
+    match route_outcome(&raw_url, source, force, journal::Source::Cli) {
         RouteOutcome::Picker(state) => cx.new(|cx| PickerView::new(*state, slot, window, cx)),
         RouteOutcome::Done(code) => {
             EXIT_CODE.store(i32::from(code), std::sync::atomic::Ordering::Relaxed);
@@ -294,10 +361,12 @@ fn run_app(
         let st = settings_state
             .as_ref()
             .expect("run_app without picker needs settings");
-        let zoom_enum = match st.config.font_scale_pct() {
-            125 => Zoom::P125,
-            150 => Zoom::P150,
-            _ => Zoom::P100,
+        let zoom_enum = if (st.zoom() - 1.25).abs() < 0.01 {
+            Zoom::P125
+        } else if (st.zoom() - 1.5).abs() < 0.01 {
+            Zoom::P150
+        } else {
+            Zoom::P100
         };
         (
             WindowConfig {
@@ -344,7 +413,7 @@ fn run_app(
                 cx,
             )
         });
-        root.update(cx, |view, _cx| view.link_slots(root.clone()));
+        root.update(cx, |view, cx| view.link_slots(root.clone(), cx));
         if let Some(path) = screenshot {
             if let Some(hwnd) = anvil_gpui::taskbar::window_handle(window) {
                 spawn_screenshot_capture(hwnd, path);
@@ -576,7 +645,53 @@ fn direct_launch(
     .map_err(|e| e.to_string())
 }
 
-fn route_outcome(raw_url: &str, source_exe: Option<String>, force_picker: bool) -> RouteOutcome {
+fn direct_launch_app(
+    config: &Settings,
+    full: &[Browser],
+    target: &str,
+    profile: Option<&rules::ProfileRef>,
+    launch_url: &str,
+) -> Result<(), String> {
+    let browser = full
+        .iter()
+        .find(|b| normalize_exe(&b.exe) == target)
+        .ok_or_else(|| format!("browser not found: {target}"))?;
+    if !browser.exists {
+        return Err(format!("browser executable missing: {}", browser.exe));
+    }
+    let disc = discovered_for(config, browser);
+    let prefs = config.profiles_for(target).cloned();
+    let rule = synthetic_rule(target, profile.cloned());
+    let (_status, resolved) = profiles::resolve_rule(&rule, &disc, prefs.as_ref());
+    let is_custom = config
+        .custom
+        .iter()
+        .any(|c| config::custom_norm(&c.command) == target);
+    match profiles::app_gate_resolved(&resolved, &disc, &browser.exe, is_custom, true) {
+        profiles::AppGate::Allowed => {}
+        profiles::AppGate::BlockedByContainer => {
+            return Err("app window in a container is unavailable".into());
+        }
+        profiles::AppGate::BlockedUnknownBrowser => {
+            return Err("app window is unavailable for this browser".into());
+        }
+    }
+    browsers::launch_app_choice(
+        browser,
+        launch_url,
+        &resolved.args,
+        &browsers::current_env(),
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+fn route_outcome(
+    raw_url: &str,
+    source_exe: Option<String>,
+    force_picker: bool,
+    origin: journal::Source,
+) -> RouteOutcome {
     let config = Settings::load();
     let cwd = std::env::current_dir().ok();
     match crate::file_link::gate(raw_url, config.local_files, cwd.as_deref()) {
@@ -590,7 +705,7 @@ fn route_outcome(raw_url: &str, source_exe: Option<String>, force_picker: bool) 
         }
         crate::file_link::FileGate::NotFile | crate::file_link::FileGate::Ready(_) => {}
     }
-    let prepared = Prepared::prepare(raw_url, &config, source_exe, force_picker);
+    let mut prepared = Prepared::prepare(raw_url, &config, source_exe, force_picker);
     let url = prepared.cleaned.url.clone();
     let found = registry::discover();
     let empty_reason = config::picker_empty_reason(&found, &config);
@@ -605,18 +720,56 @@ fn route_outcome(raw_url: &str, source_exe: Option<String>, force_picker: bool) 
     };
     if let Some(file) = prepared.file.clone() {
         let rule = crate::file_link::file_rule_match(&config.file_rules, &file.path).cloned();
+        let journal_file = |decision: &str, target: Option<&str>, result: &str| {
+            if config.journal_enabled {
+                journal::record(&journal::JournalEntry::now(
+                    origin,
+                    "",
+                    &prepared.cleaned.url,
+                    decision,
+                    None,
+                    target,
+                    result,
+                ));
+            }
+        };
         if !prepared.force_picker
             && let Some(rule) = &rule
-            && let Ok(()) = direct_launch(
+        {
+            match direct_launch(
                 &config,
                 &full,
                 &rule.target,
                 rule.profile.as_ref(),
                 &launch_url,
-            )
-        {
-            return RouteOutcome::Done(0);
+            ) {
+                Ok(()) => {
+                    journal_file(
+                        journal::DECISION_RULE,
+                        Some(&rule.target),
+                        journal::RESULT_LAUNCHED,
+                    );
+                    return RouteOutcome::Done(0);
+                }
+                Err(err) => {
+                    eprintln!("switcheroo-gpui: folder rule launch failed: {err}");
+                    journal_file(
+                        journal::DECISION_RULE,
+                        Some(&rule.target),
+                        journal::RESULT_FAILED,
+                    );
+                }
+            }
         }
+        journal_file(
+            if rule.is_some() {
+                journal::DECISION_RULE
+            } else {
+                journal::DECISION_PICKER
+            },
+            rule.as_ref().map(|r| r.target.as_str()),
+            journal::RESULT_PICKER,
+        );
         let preselect = rule
             .as_ref()
             .and_then(|r| preselect_choice(&picked, &config, &r.target, r.profile.as_ref()));
@@ -624,13 +777,142 @@ fn route_outcome(raw_url: &str, source_exe: Option<String>, force_picker: bool) 
             Some((i, c)) => (i, Some(c)),
             None => (0, None),
         };
-        let state = PickerState::live(prepared, picked, config, selected, choice, empty_reason);
+        let app_preselect: Option<model::AppPreselectData> = None;
+        let state = PickerState::live(
+            prepared,
+            picked,
+            config,
+            selected,
+            choice,
+            empty_reason,
+            app_preselect,
+        );
         return RouteOutcome::Picker(Box::new(state));
     }
     let lower = url.to_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
         let resolution =
             rules::resolution_for_url_source(&url, &config.rules, prepared.source_exe.as_deref());
+        // Этап после правила (замена/протокол): тот же расчёт, что запуск egui.
+        let staged_hit = if url_rewrite::stage_applies(config.ask_on_rule_tie, resolution.is_tie())
+        {
+            resolution
+                .winner_rule()
+                .map(|rule| (rule, rules::stage_for_rule(&url, rule)))
+        } else {
+            None
+        };
+        if let Some((rule, outcome)) = &staged_hit
+            && rule.action == rules::RuleAction::Open
+            && !prepared.force_picker
+        {
+            match outcome {
+                url_rewrite::StageOutcome::Protocol { .. } => {
+                    let proto_url = outcome.direct_url().unwrap_or_default().to_string();
+                    let prefix = rule.protocol.as_deref().unwrap_or_default();
+                    match url_rewrite::open_protocol_url(&proto_url, prefix) {
+                        Ok(()) => {
+                            journal_record(
+                                &config,
+                                origin,
+                                raw_url,
+                                &prepared,
+                                journal::DECISION_RULE,
+                                Some(&rule.pattern),
+                                Some(&rule.target),
+                                journal::RESULT_LAUNCHED,
+                            );
+                            return RouteOutcome::Done(0);
+                        }
+                        Err(err) => {
+                            eprintln!("switcheroo-gpui: protocol launch failed: {err}");
+                            journal_record(
+                                &config,
+                                origin,
+                                raw_url,
+                                &prepared,
+                                journal::DECISION_RULE,
+                                Some(&rule.pattern),
+                                Some(&rule.target),
+                                journal::RESULT_FAILED,
+                            );
+                            journal_record(
+                                &config,
+                                origin,
+                                raw_url,
+                                &prepared,
+                                journal::DECISION_RULE,
+                                Some(&rule.pattern),
+                                Some(&rule.target),
+                                journal::RESULT_PICKER,
+                            );
+                            let preselect = preselect_choice(
+                                &picked,
+                                &config,
+                                &rule.target,
+                                rule.profile.as_ref(),
+                            );
+                            let (selected, choice) = match preselect {
+                                Some((i, c)) => (i, Some(c)),
+                                None => (0, None),
+                            };
+                            let app_preselect = None;
+                            let state = PickerState::live(
+                                prepared,
+                                picked,
+                                config,
+                                selected,
+                                choice,
+                                empty_reason,
+                                app_preselect,
+                            );
+                            return RouteOutcome::Picker(Box::new(state));
+                        }
+                    }
+                }
+                url_rewrite::StageOutcome::Invalid { reason } => {
+                    eprintln!("switcheroo-gpui: rule stage failed: {reason:?}");
+                    journal_record(
+                        &config,
+                        origin,
+                        raw_url,
+                        &prepared,
+                        journal::DECISION_RULE,
+                        Some(&rule.pattern),
+                        Some(&rule.target),
+                        journal::RESULT_FAILED,
+                    );
+                    journal_record(
+                        &config,
+                        origin,
+                        raw_url,
+                        &prepared,
+                        journal::DECISION_RULE,
+                        Some(&rule.pattern),
+                        Some(&rule.target),
+                        journal::RESULT_PICKER,
+                    );
+                    let preselect =
+                        preselect_choice(&picked, &config, &rule.target, rule.profile.as_ref());
+                    let (selected, choice) = match preselect {
+                        Some((i, c)) => (i, Some(c)),
+                        None => (0, None),
+                    };
+                    let app_preselect = None;
+                    let state = PickerState::live(
+                        prepared,
+                        picked,
+                        config,
+                        selected,
+                        choice,
+                        empty_reason,
+                        app_preselect,
+                    );
+                    return RouteOutcome::Picker(Box::new(state));
+                }
+                url_rewrite::StageOutcome::Http { .. } | url_rewrite::StageOutcome::NoStage => {}
+            }
+        }
         let running_names = running::snapshot_running_names();
         let picked_norms: HashSet<String> = picked.iter().map(|b| normalize_exe(&b.exe)).collect();
         let candidates = no_match::candidates_from(&full, &picked_norms, &running_names);
@@ -656,32 +938,166 @@ fn route_outcome(raw_url: &str, source_exe: Option<String>, force_picker: bool) 
             },
         );
         match decision {
-            no_match::RouteDecision::Suppress => return RouteOutcome::Done(0),
+            no_match::RouteDecision::Suppress => {
+                let winner = resolution.winner_rule();
+                journal_record(
+                    &config,
+                    origin,
+                    raw_url,
+                    &prepared,
+                    journal::DECISION_RULE,
+                    winner.map(|r| r.pattern.as_str()),
+                    winner.map(|r| r.target.as_str()),
+                    journal::RESULT_SUPPRESSED,
+                );
+                return RouteOutcome::Done(0);
+            }
             no_match::RouteDecision::Direct {
-                target, profile, ..
-            } => match direct_launch(&config, &full, &target, profile.as_ref(), &launch_url) {
-                Ok(()) => return RouteOutcome::Done(0),
-                Err(err) => {
-                    eprintln!("switcheroo-gpui: direct launch failed: {err}");
-                    let failed = (target.clone(), profile.clone());
-                    let preselect =
-                        preselect_choice(&picked, &config, &failed.0, failed.1.as_ref());
-                    let (selected, choice) = match preselect {
-                        Some((i, c)) => (i, Some(c)),
-                        None => (
+                target,
+                profile,
+                cause,
+                app_window,
+            } => {
+                let launch_url_direct = match (&staged_hit, cause) {
+                    (
+                        Some((
+                            _,
+                            url_rewrite::StageOutcome::Http {
+                                url: staged_url, ..
+                            },
+                        )),
+                        no_match::DirectCause::Rule,
+                    ) => staged_url.clone(),
+                    _ => launch_url.clone(),
+                };
+                let direct_result = if app_window {
+                    direct_launch_app(
+                        &config,
+                        &full,
+                        &target,
+                        profile.as_ref(),
+                        &launch_url_direct,
+                    )
+                } else {
+                    direct_launch(
+                        &config,
+                        &full,
+                        &target,
+                        profile.as_ref(),
+                        &launch_url_direct,
+                    )
+                };
+                match direct_result {
+                    Ok(()) => {
+                        if !app_window {
+                            journal_record(
+                                &config,
+                                origin,
+                                raw_url,
+                                &prepared,
+                                journal::direct_decision_label(cause),
+                                (cause == no_match::DirectCause::Rule)
+                                    .then(|| resolution.winner_rule())
+                                    .flatten()
+                                    .map(|r| r.pattern.as_str()),
+                                Some(target.as_str()),
+                                journal::RESULT_LAUNCHED,
+                            );
+                        }
+                        return RouteOutcome::Done(0);
+                    }
+                    Err(err) => {
+                        eprintln!("switcheroo-gpui: direct launch failed: {err}");
+                        if !app_window {
+                            journal_record(
+                                &config,
+                                origin,
+                                raw_url,
+                                &prepared,
+                                journal::direct_decision_label(cause),
+                                (cause == no_match::DirectCause::Rule)
+                                    .then(|| resolution.winner_rule())
+                                    .flatten()
+                                    .map(|r| r.pattern.as_str()),
+                                Some(target.as_str()),
+                                journal::RESULT_FAILED,
+                            );
+                        }
+                        let failed = (target.clone(), profile.clone());
+                        let preselect =
+                            preselect_choice(&picked, &config, &failed.0, failed.1.as_ref());
+                        let (selected, choice) = match preselect {
+                            Some((i, c)) => (i, Some(c)),
+                            None => (
+                                picked
+                                    .iter()
+                                    .position(|b| normalize_exe(&b.exe) == failed.0)
+                                    .unwrap_or(0),
+                                None,
+                            ),
+                        };
+                        if cause == no_match::DirectCause::Rule
+                            && let Some((_, outcome)) = &staged_hit
+                        {
+                            prepared.staged_launch = outcome.picker_http_url();
+                        }
+                        let app_preselect = if app_window {
                             picked
                                 .iter()
                                 .position(|b| normalize_exe(&b.exe) == failed.0)
-                                .unwrap_or(0),
-                            None,
-                        ),
-                    };
-                    let state =
-                        PickerState::live(prepared, picked, config, selected, choice, empty_reason);
-                    return RouteOutcome::Picker(Box::new(state));
+                                .map(|i| model::AppPreselectData {
+                                    browser: i,
+                                    profile: failed.1.clone(),
+                                })
+                        } else {
+                            None
+                        };
+                        let state = PickerState::live(
+                            prepared,
+                            picked,
+                            config,
+                            selected,
+                            choice,
+                            empty_reason,
+                            app_preselect,
+                        );
+                        return RouteOutcome::Picker(Box::new(state));
+                    }
                 }
-            },
-            no_match::RouteDecision::Picker { preselect, .. } => {
+            }
+            no_match::RouteDecision::Picker {
+                preselect,
+                app_window,
+                reason,
+            } => {
+                let label = journal::picker_decision_label(
+                    reason,
+                    resolution.winner_rule().is_some(),
+                    config.no_match,
+                );
+                let rule_pattern = if label == journal::DECISION_RULE_TIE {
+                    resolution
+                        .tied_rules()
+                        .first()
+                        .map(|hit| hit.rule.pattern.as_str())
+                } else if label == journal::DECISION_RULE {
+                    resolution.winner_rule().map(|r| r.pattern.as_str())
+                } else {
+                    None
+                };
+                journal_record(
+                    &config,
+                    origin,
+                    raw_url,
+                    &prepared,
+                    label,
+                    rule_pattern,
+                    preselect.as_ref().map(|pre| pre.target.as_str()),
+                    journal::RESULT_PICKER,
+                );
+                if let Some((_, outcome)) = &staged_hit {
+                    prepared.staged_launch = outcome.picker_http_url();
+                }
                 let (selected, choice) = match preselect.as_ref().and_then(|pre| {
                     preselect_choice(&picked, &config, &pre.target, pre.profile.as_ref())
                 }) {
@@ -698,18 +1114,43 @@ fn route_outcome(raw_url: &str, source_exe: Option<String>, force_picker: bool) 
                         (sel, None)
                     }
                 };
-                let state =
-                    PickerState::live(prepared, picked, config, selected, choice, empty_reason);
+                let app_preselect = if app_window {
+                    preselect.as_ref().and_then(|pre| {
+                        picked
+                            .iter()
+                            .position(|b| normalize_exe(&b.exe) == pre.target)
+                            .map(|i| model::AppPreselectData {
+                                browser: i,
+                                profile: pre.profile.clone(),
+                            })
+                    })
+                } else {
+                    None
+                };
+                let state = PickerState::live(
+                    prepared,
+                    picked,
+                    config,
+                    selected,
+                    choice,
+                    empty_reason,
+                    app_preselect,
+                );
                 return RouteOutcome::Picker(Box::new(state));
             }
         }
     }
-    let state = PickerState::live(prepared, picked, config, 0, None, empty_reason);
+    let state = PickerState::live(prepared, picked, config, 0, None, empty_reason, None);
     RouteOutcome::Picker(Box::new(state))
 }
 
-fn route_live(raw_url: &str, source_exe: Option<String>, force_picker: bool) -> ExitCode {
-    match route_outcome(raw_url, source_exe, force_picker) {
+fn route_live(
+    raw_url: &str,
+    source_exe: Option<String>,
+    force_picker: bool,
+    origin: journal::Source,
+) -> ExitCode {
+    match route_outcome(raw_url, source_exe, force_picker, origin) {
         RouteOutcome::Done(code) => ExitCode::from(code),
         RouteOutcome::Picker(state) => run_picker(*state),
     }
@@ -737,14 +1178,14 @@ fn list_browsers() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-const USAGE: &str = "switcheroo-gpui — GPUI browser picker (separate exe, no registration, no IPC, no settings writes)\n\
+const USAGE: &str = "switcheroo — GPUI browser picker\n\
  usage:\n\
-  switcheroo-gpui <url> [--source-exe <path>] [--force-picker]\n\
-  switcheroo-gpui --settings\n\
-  switcheroo-gpui --demo --settings-scene browsers|rules|program|browser-editor|rule-editor|delete-browser|delete-rule|import-confirm|reset-confirm|clear-journal-confirm|about|save-error|journal-empty [--theme light|dark|hc] [--lang ru|en] [--scale 1.0|1.25|1.5]\n\
-  switcheroo-gpui --demo [--scene list|collapsed|empty|empty-hidden|search-empty|error|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie|local-file|long-link] [--theme light|dark|hc] [--lang ru|en] [--density compact|large] [--scale 1.0|1.25|1.5] [--remember] [--favicon]\n\
-  switcheroo-gpui --screenshot <path.png> [same scene flags]\n\
-  switcheroo-gpui --version | --list-browsers";
+  switcheroo <url> [--source-exe <path>] [--force-picker]\n\
+  switcheroo --settings\n\
+  switcheroo --demo --settings-scene browsers|rules|program|browser-editor|rule-editor|delete-browser|delete-rule|import-confirm|reset-confirm|clear-journal-confirm|about|save-error|journal-empty [--theme light|dark|hc] [--lang ru|en] [--scale 1.0|1.25|1.5]\n\
+  switcheroo --demo [--scene list|collapsed|empty|empty-hidden|search-empty|error|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie|local-file|long-link] [--theme light|dark|hc] [--lang ru|en] [--density compact|large] [--scale 1.0|1.25|1.5] [--remember] [--favicon]\n\
+  switcheroo --screenshot <path.png|dir> [same scene flags]\n\
+  switcheroo --version | --list-browsers | --doctor | --register | --unregister | --clipboard";
 
 fn main() -> ExitCode {
     let force_shift = shift_key::shift_held();
@@ -758,14 +1199,43 @@ fn main() -> ExitCode {
             .cloned()
     };
     if has("--version") || has("-V") {
-        println!("switcheroo-gpui {}", env!("CARGO_PKG_VERSION"));
+        println!("switcheroo {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    if has("--register") || has("--unregister") {
-        eprintln!(
-            "switcheroo-gpui: registration is disabled in the GPUI port (isolation: the original switcheroo.exe owns the http/https handler)"
-        );
-        return ExitCode::from(1);
+    if has("--doctor") {
+        return doctor::run();
+    }
+    if has("--register") {
+        return match std::env::current_exe() {
+            Ok(exe) => match registry::register(&exe) {
+                Ok(()) => {
+                    println!(
+                        "Registered Switcheroo as the http/https handler for this user (HKCU)."
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("switcheroo: registration failed: {err}");
+                    ExitCode::from(1)
+                }
+            },
+            Err(err) => {
+                eprintln!("switcheroo: registration failed: {err}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    if has("--unregister") {
+        return match registry::unregister() {
+            Ok(()) => {
+                println!("Removed the Switcheroo http/https handler registration (HKCU).");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("switcheroo: unregister failed: {err}");
+                ExitCode::from(1)
+            }
+        };
     }
     if has("--list-browsers") {
         return list_browsers();
@@ -775,8 +1245,20 @@ fn main() -> ExitCode {
         || value("--scene").is_some()
         || value("--settings-scene").is_some();
     if has("--settings") && !demo_requested_early {
+        // Источник для пересылки — до захвата singleton и любого окна.
+        let forward = pick_url_arg(&args).map(|u| {
+            let mut message = ipc::Incoming::with_source(u, source_app::detect_source_exe());
+            message.force_picker = force_shift;
+            message
+        });
+        if let Err(code) = acquire_or_exit_for(forward.as_ref()) {
+            return code;
+        }
         let st = SettingsState::new_live(Settings::load());
         return run_app(None, Some(st), false, DialogKind::None, None);
+    }
+    if has("--clipboard") && !demo_requested_early {
+        return run_clipboard();
     }
     let scene = Scene::parse(value("--scene").as_deref().unwrap_or("list"));
     let demo_requested = has("--demo")
@@ -811,19 +1293,30 @@ fn main() -> ExitCode {
             } else {
                 None
             };
-            let st = SettingsState::demo(
+            let mut st = SettingsState::demo(
                 tab,
                 lang,
                 theme.theme_cfg(),
                 save_err,
                 scene_name == "journal-empty",
             );
+            st.zoom_override = Some(match value("--scale").as_deref() {
+                Some("1.25") => 1.25,
+                Some("1.5") => 1.5,
+                _ => 1.0,
+            });
             let shot = value("--screenshot");
             if has("--screenshot") && shot.is_none() {
-                eprintln!("switcheroo-gpui: --screenshot requires an output PNG path");
+                eprintln!("switcheroo-gpui: --screenshot requires an output PNG path or directory");
                 return ExitCode::from(1);
             }
-            return run_app(None, Some(st), false, dialog, shot.map(PathBuf::from));
+            return run_app(
+                None,
+                Some(st),
+                false,
+                dialog,
+                shot.map(|s| screenshot_path(&s, scene_name.as_str())),
+            );
         }
         let theme = ShotTheme::parse(value("--theme").as_deref());
         let lang = match value("--lang").as_deref() {
@@ -849,7 +1342,7 @@ fn main() -> ExitCode {
             has("--favicon"),
         );
         if let Some(path) = value("--screenshot") {
-            state.screenshot = Some(PathBuf::from(path));
+            state.screenshot = Some(screenshot_path(&path, scene.name()));
         } else if has("--screenshot") {
             eprintln!("switcheroo-gpui: --screenshot requires an output PNG path");
             return ExitCode::from(1);
@@ -883,13 +1376,86 @@ fn main() -> ExitCode {
         }
         i += 1;
     }
-    let Some(url) = url else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(1);
+    match url {
+        Some(url) => {
+            let mut message = ipc::Incoming::with_source(
+                url.clone(),
+                value("--source-exe")
+                    .or_else(|| value("--source"))
+                    .or_else(source_app::detect_source_exe),
+            );
+            message.force_picker = force_shift || has("--force-picker");
+            if let Err(code) = acquire_or_exit_for(Some(&message)) {
+                return code;
+            }
+            route_live(
+                &message.url.clone(),
+                message.source_exe.clone(),
+                message.force_picker,
+                journal::Source::Cli,
+            )
+        }
+        None => {
+            if let Err(code) = acquire_or_exit_for(None) {
+                return code;
+            }
+            let st = SettingsState::new_live(Settings::load());
+            run_app(None, Some(st), false, DialogKind::None, None)
+        }
+    }
+}
+
+fn pick_url_arg(args: &[String]) -> Option<String> {
+    const VALUE_FLAGS: [&str; 8] = [
+        "--source-exe",
+        "--source",
+        "--scene",
+        "--theme",
+        "--lang",
+        "--density",
+        "--scale",
+        "--screenshot",
+    ];
+    let mut i = 1usize;
+    while i < args.len() {
+        let a = &args[i];
+        if VALUE_FLAGS.contains(&a.as_str()) {
+            i += 2;
+            continue;
+        }
+        if a.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return Some(a.clone());
+    }
+    None
+}
+
+fn run_clipboard() -> ExitCode {
+    let text = match clipboard::read_clipboard_text() {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("switcheroo: clipboard: {err}");
+            return ExitCode::from(1);
+        }
     };
-    let source = value("--source-exe")
-        .or_else(|| value("--source"))
-        .or_else(source_app::detect_source_exe);
-    let force_picker = force_shift || has("--force-picker");
-    route_live(&url, source, force_picker)
+    match clipboard::parse_clipboard_url(&text) {
+        Ok(url) => {
+            let message = clipboard::message_for(url);
+            if let Err(code) = acquire_or_exit_for(Some(&message)) {
+                return code;
+            }
+            route_live(
+                &message.url.clone(),
+                message.source_exe.clone(),
+                message.force_picker,
+                journal::Source::Clipboard,
+            )
+        }
+        Err(err) => {
+            eprintln!("switcheroo: clipboard: {err}");
+            ExitCode::from(1)
+        }
+    }
 }

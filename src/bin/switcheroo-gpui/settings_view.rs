@@ -129,6 +129,7 @@ pub(crate) struct SettingsView {
     pub(crate) avatars: HashMap<String, Option<RasterIcon>>,
     pub(crate) toasts: Toasts,
     pub(crate) zoom: f32,
+    pub(crate) updater: Option<anvil_update::Updater>,
     pub(crate) from_picker: bool,
     pub(crate) applied_lang: LangCfg,
 }
@@ -276,10 +277,45 @@ impl SettingsView {
             avatars: HashMap::new(),
             toasts: Toasts::new(),
             zoom,
+            updater: None,
             from_picker,
             applied_lang: lang,
         };
         view.state.last_height = view.state.config.settings_window_height();
+        if !view.state.demo {
+            let updater =
+                anvil_update::Updater::with_repaint(crate::updates_gpui::updater_config(), || {});
+            if view.state.config.check_updates {
+                updater.check(
+                    view.state.config.prerelease,
+                    view.state.config.skip_version.as_deref(),
+                    false,
+                );
+            }
+            view.updater = Some(updater.clone());
+            cx.spawn(async move |this, cx| {
+                let mut last = updater.state();
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(1))
+                        .await;
+                    let state = updater.state();
+                    if state != last {
+                        last = state;
+                        if this
+                            .update(cx, |view, cx| {
+                                view.updater = Some(updater.clone());
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            })
+            .detach();
+        }
         if let Some(handle) = view.tab_handles.get(view.state.tab) {
             handle.focus(window, cx);
         }

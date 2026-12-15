@@ -1101,10 +1101,22 @@ impl SettingsView {
             lang,
             "Выбор браузера для Windows: какой браузер откроет ссылку",
         );
-        let status = match lang {
-            LangCfg::Ru => "Проверка обновлений выполняется в egui-версии Switcheroo.",
-            LangCfg::En => "Update checks run in the egui version of Switcheroo.",
-        };
+        let status = self
+            .updater
+            .as_ref()
+            .and_then(|u| match u.state() {
+                anvil_update::State::Available(update) => Some(format!(
+                    "{} v{}",
+                    text(lang, "Доступно обновление"),
+                    update.version
+                )),
+                state => crate::updates_gpui::check_status_line(&state, lang == LangCfg::Ru),
+            })
+            .unwrap_or_else(|| match lang {
+                LangCfg::Ru => "У вас актуальная версия.".to_string(),
+                LangCfg::En => "You are up to date.".to_string(),
+            });
+        let status = status.as_str();
         let icon_el = match program_icon() {
             Some(icon) => match icon {
                 anvil_gpui::rows_ext::RasterIcon::Render(im) => img(im)

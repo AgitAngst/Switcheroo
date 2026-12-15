@@ -287,6 +287,28 @@ impl Prepared {
     }
 }
 
+/// Цель правила с включённым окном приложения, предвыбранная в этом показе.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AppPreselectData {
+    pub browser: usize,
+    pub profile: Option<crate::rules::ProfileRef>,
+}
+
+impl AppPreselectData {
+    pub(crate) fn matches(&self, choice: &Choice) -> bool {
+        if choice.browser != self.browser {
+            return false;
+        }
+        match &self.profile {
+            None => choice.kind == ChoiceKind::Browser,
+            Some(pr) => {
+                choice.profile.as_deref() == Some(pr.profile.as_str())
+                    && choice.container == pr.container
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct PickerState {
     pub demo: bool,
@@ -333,6 +355,8 @@ pub(crate) struct PickerState {
     pub tie_show_all: bool,
     pub pinned: bool,
     pub favicon_seed: bool,
+    pub app_preselect: Option<AppPreselectData>,
+    pub app_privacy_declined: Option<Choice>,
 }
 
 impl PickerState {
@@ -344,6 +368,7 @@ impl PickerState {
         selected_browser: usize,
         preselect: Option<Choice>,
         empty_reason: Option<PickerEmptyReason>,
+        app_preselect: Option<AppPreselectData>,
     ) -> PickerState {
         let lang = config.language;
         let Prepared {
@@ -497,6 +522,8 @@ impl PickerState {
             tie_show_all: false,
             pinned: false,
             favicon_seed: false,
+            app_preselect,
+            app_privacy_declined: None,
         }
     }
 
@@ -704,6 +731,8 @@ impl PickerState {
             tie_show_all: false,
             pinned: false,
             favicon_seed: favicon_flag,
+            app_preselect: None,
+            app_privacy_declined: None,
         }
     }
 
@@ -712,6 +741,30 @@ impl PickerState {
             .clone()
             .or_else(|| self.original_url.clone())
             .unwrap_or_else(|| self.url.clone())
+    }
+
+    pub(crate) fn app_intent_for(&self, choice: &Choice) -> bool {
+        if self
+            .app_preselect
+            .as_ref()
+            .is_some_and(|target| target.matches(choice))
+        {
+            return true;
+        }
+        self.tie_targets.iter().any(|target| {
+            target.app_window
+                && AppPreselectData {
+                    browser: target.browser,
+                    profile: target
+                        .profile
+                        .as_ref()
+                        .map(|profile| crate::rules::ProfileRef {
+                            profile: profile.clone(),
+                            container: target.container.clone(),
+                        }),
+                }
+                .matches(choice)
+        })
     }
 
     pub(crate) fn effective_url(&self) -> &str {

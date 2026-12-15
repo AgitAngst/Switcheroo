@@ -33,7 +33,7 @@ use crate::model::{
     HEADER_INNER_SEARCH_H, HINT_ZONE_H, LIST_GAP_GROUP, LIST_GAP_INNER, PANEL_PAD, PREVIEW_ZONE_H,
     PickerState, Segment, URL_EDIT_ERROR_H, WARNING_ZONE_H,
 };
-use crate::profiles::{self, ChoiceKind};
+use crate::profiles::{self, Choice, ChoiceKind};
 use data::tr_key;
 
 fn col(color: anvil_gpui::gpui::Rgba) -> Hsla {
@@ -547,7 +547,30 @@ impl PickerView {
     }
 
     fn close_window(&mut self, window: &mut Window) {
+        self.record_last_position(window);
         window.remove_window();
+    }
+
+    fn record_last_position(&self, window: &mut Window) {
+        if self.state.demo
+            || self.state.config.picker_position != crate::config::PickerPosition::Last
+        {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::RECT;
+            use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+            if let Some(hwnd) = anvil_gpui::taskbar::window_handle(window) {
+                let mut rect = RECT::default();
+                if unsafe { GetWindowRect(hwnd as _, &mut rect) } != 0
+                    && let Err(err) =
+                        crate::config::Settings::record_picker_last_position([rect.left, rect.top])
+                {
+                    eprintln!("switcheroo-gpui: could not save picker position: {err}");
+                }
+            }
+        }
     }
 
     fn close_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -609,9 +632,22 @@ impl PickerView {
                 cx.notify();
             }
             ClickAction::SaveRetry => {
-                // В этапе 1 настройки не пишутся: повтор просто закрывает окно.
-                self.state.save_error = None;
-                self.close_window(window);
+                if self.state.demo {
+                    self.state.save_error = None;
+                    self.close_window(window);
+                } else {
+                    match self.state.config.save() {
+                        Ok(()) => {
+                            self.state.save_error = None;
+                            self.close_window(window);
+                        }
+                        Err(err) => {
+                            eprintln!("switcheroo-gpui: could not save remembered rule: {err}");
+                            self.state.save_error = Some(err);
+                            cx.notify();
+                        }
+                    }
+                }
             }
             ClickAction::SaveClose => self.close_window(window),
             ClickAction::RowConfirm(idx) => self.confirm(idx, false, true, window, cx),
@@ -782,9 +818,76 @@ impl PickerView {
             self.close_window(window);
             return;
         }
+        // Окно приложения: намерение предвыбора правила/ничьи. Приватность
+        // при намерении окна приложения один раз отказывает с объяснением;
+        // повтор (кнопка «Повторить» блока) открывает приватно обычным окном.
+        let app_intent = self.state.app_intent_for(&choice);
+        if privacy && app_intent && self.state.app_privacy_declined.as_ref() != Some(&choice) {
+            self.state.app_privacy_declined = Some(choice.clone());
+            self.state.error = Some((
+                browser.name.clone(),
+                tr_key(
+                    self.state.lang,
+                    "Приватно в отдельном окне приложения не открывается: совместный запуск окна приложения с приватным флагом не подтверждён; ссылка не открыта. Чтобы открыть приватно без окна приложения, повторите это действие (Alt+цифра или маску) — браузер откроется приватно обычным окном.",
+                )
+                .to_string(),
+            ));
+            self.state.error_retry_privacy = true;
+            cx.notify();
+            return;
+        }
+        let launch_url = self.state.launch_url().to_string();
+        if app_intent && !privacy {
+            match profiles::app_gate(&choice, &disc, &browser.exe, is_custom, true) {
+                profiles::AppGate::BlockedByContainer => {
+                    self.state.error = Some((
+                        browser.name.clone(),
+                        tr_key(
+                            self.state.lang,
+                            "Окно приложения в контейнере недоступно: окно приложения не поддерживает контейнеры; ссылка не открыта.",
+                        )
+                        .to_string(),
+                    ));
+                    self.state.error_retry_privacy = false;
+                    cx.notify();
+                    return;
+                }
+                profiles::AppGate::BlockedUnknownBrowser => {
+                    self.state.error = Some((
+                        browser.name.clone(),
+                        tr_key(
+                            self.state.lang,
+                            "Окно приложения недоступно: этот браузер не поддерживает запуск отдельным окном приложения; ссылка не открыта. Откройте ссылку обычным выбором строки.",
+                        )
+                        .to_string(),
+                    ));
+                    self.state.error_retry_privacy = false;
+                    cx.notify();
+                    return;
+                }
+                profiles::AppGate::Allowed => {}
+            }
+            let resolved =
+                profiles::resolve_choice_privacy(&choice, &disc, &browser.exe, is_custom, false);
+            match browsers::launch_app_choice(
+                &browser,
+                &launch_url,
+                &resolved.args,
+                &browsers::current_env(),
+            ) {
+                Ok(_child) => {
+                    self.launch_succeeded(&norm, &choice, false, window, cx);
+                }
+                Err(err) => {
+                    self.state.error = Some((browser.name.clone(), err.to_string()));
+                    self.state.error_retry_privacy = false;
+                    cx.notify();
+                }
+            }
+            return;
+        }
         let resolved =
             profiles::resolve_choice_privacy(&choice, &disc, &browser.exe, is_custom, privacy);
-        let launch_url = self.state.launch_url().to_string();
         let transformed = resolved
             .container_name
             .as_ref()
@@ -797,20 +900,90 @@ impl PickerView {
             &browsers::current_env(),
         ) {
             Ok(_child) => {
-                self.state.launched = true;
-                // Изоляция этапа 1: MRU, правило и настройки в живом прогоне не пишутся.
-                if self.state.remember && self.state.remember_visible_flag {
-                    eprintln!(
-                        "switcheroo-gpui: remembered rule not saved (settings writes are disabled in the GPUI port stage 1)"
-                    );
-                }
-                self.close_window(window);
+                self.launch_succeeded(&norm, &choice, !privacy, window, cx);
             }
             Err(err) => {
                 self.state.error = Some((browser.name.clone(), err.to_string()));
                 self.state.error_retry_privacy = false;
+                if self.state.config.journal_enabled && !privacy {
+                    self.journal_user_record(&norm, crate::journal::RESULT_FAILED);
+                }
                 cx.notify();
             }
+        }
+    }
+
+    fn journal_user_record(&self, target_exe: &str, result: &str) {
+        if !self.state.config.journal_enabled {
+            return;
+        }
+        let before = self
+            .state
+            .wrapper_url
+            .clone()
+            .or_else(|| self.state.original_url.clone())
+            .unwrap_or_else(|| self.state.url.clone());
+        crate::journal::record(&crate::journal::JournalEntry::now(
+            crate::journal::Source::Cli,
+            &before,
+            &self.state.url,
+            crate::journal::DECISION_USER,
+            None,
+            Some(target_exe),
+            result,
+        ));
+    }
+
+    /// Успешный запуск в живом режиме: журнал выбора (не приватно/не окно
+    /// приложения), MRU, запомненное правило. Отказ записи правила
+    /// оставляет окно с блоком ошибки (браузер уже открыт).
+    fn launch_succeeded(
+        &mut self,
+        norm: &str,
+        choice: &Choice,
+        journal_it: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.launched = true;
+        if journal_it {
+            self.journal_user_record(norm, crate::journal::RESULT_LAUNCHED);
+        }
+        self.state.mru.mark(&self.state.url.clone(), norm, choice);
+        if let Err(err) = self.state.mru.save() {
+            eprintln!("switcheroo-gpui: could not save recent choice: {err}");
+        }
+        if self.state.remember && self.state.remember_visible_flag {
+            let disc = self.state.discovered.get(norm).cloned().unwrap_or_default();
+            let prefs = self.state.config.profiles_for(norm).cloned();
+            let stored = profiles::stored_profile_ref(choice, &disc, prefs.as_ref());
+            let browser_exe = self
+                .state
+                .browsers
+                .get(choice.browser)
+                .map(|b| b.exe.clone())
+                .unwrap_or_default();
+            if let Some(file) = &self.state.file_link {
+                crate::config::upsert_file_rule(
+                    &mut self.state.config,
+                    &file.folder.clone(),
+                    &browser_exe,
+                    stored,
+                );
+            } else {
+                let host = crate::rules::host_of(&self.state.url);
+                crate::config::upsert_rule(&mut self.state.config, &host, &browser_exe, stored);
+            }
+            match self.state.config.save() {
+                Ok(()) => self.close_window(window),
+                Err(err) => {
+                    eprintln!("switcheroo-gpui: could not save remembered rule: {err}");
+                    self.state.save_error = Some(err);
+                    cx.notify();
+                }
+            }
+        } else {
+            self.close_window(window);
         }
     }
 
@@ -1323,13 +1496,18 @@ impl PickerView {
             // но при длинных статусах слева хвост уезжает под рельс. Режем
             // сами с бюджетом по символам: полная строка — в подсказке строки.
             let details_chars: usize = model.details.iter().map(|(t, _)| t.chars().count()).sum();
+            // Бюджет с запасом до рельса: со статусами вторая строка короче,
+            // при длинных статусах моно не показываем вовсе (полная — в подсказке).
             let budget = if details_chars == 0 {
-                34
+                30
+            } else if details_chars > 24 {
+                0
             } else {
-                24usize.saturating_sub(details_chars / 4)
-            }
-            .max(12);
-            let shown = if mono.chars().count() > budget {
+                16usize.saturating_sub(details_chars / 6)
+            };
+            let shown = if budget == 0 {
+                String::new()
+            } else if mono.chars().count() > budget {
                 let cut: String = mono.chars().take(budget.saturating_sub(1)).collect();
                 format!("{cut}…")
             } else {

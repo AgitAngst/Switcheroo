@@ -34,6 +34,7 @@ pub(crate) struct RootView {
     rebuild: Option<(String, Option<String>, bool)>,
     demo: bool,
     demo_settings: bool,
+    window_handle: Option<anvil_gpui::gpui::WindowHandle<RootView>>,
     initial_dialog: DialogKind,
 }
 
@@ -77,7 +78,9 @@ impl RootView {
         } else {
             Mode::Settings
         };
+        let window_handle = window.window_handle().downcast::<RootView>();
         RootView {
+            window_handle,
             mode,
             picker,
             settings,
@@ -91,9 +94,69 @@ impl RootView {
         }
     }
 
-    pub(crate) fn link_slots(&self, root: Entity<RootView>) {
+    fn start_ipc_poll(&self, cx: &mut Context<Self>) {
+        if self.demo {
+            return;
+        }
+        let handle = match &self.window_handle {
+            Some(h) => *h,
+            None => return,
+        };
+        cx.spawn(async move |_this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
+                let messages = crate::ipc::drain_incoming();
+                let Some(message) = messages.last().cloned() else {
+                    continue;
+                };
+                let updated = handle.update(cx, |root, window, cx| {
+                    root.handle_ipc_message(message, window, cx);
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn handle_ipc_message(
+        &mut self,
+        message: crate::ipc::Incoming,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match route_outcome(
+            &message.url.clone(),
+            message.source_exe.clone(),
+            message.force_picker,
+            crate::journal::Source::Ipc,
+        ) {
+            RouteOutcome::Done(code) => {
+                crate::EXIT_CODE.store(i32::from(code), std::sync::atomic::Ordering::Relaxed);
+                window.remove_window();
+            }
+            RouteOutcome::Picker(state) => {
+                self.rebuild = Some((
+                    message.url.clone(),
+                    message.source_exe.clone(),
+                    message.force_picker,
+                ));
+                self.picker = Some(
+                    cx.new(|cx| PickerView::new(*state, self.picker_slot.clone(), window, cx)),
+                );
+                self.mode = Mode::Picker;
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn link_slots(&self, root: Entity<RootView>, cx: &mut Context<Self>) {
         *self.picker_slot.borrow_mut() = Some(root.downgrade());
         *self.settings_slot.borrow_mut() = Some(root.downgrade());
+        self.start_ipc_poll(cx);
     }
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -185,7 +248,12 @@ impl RootView {
         if let Some(s) = &self.settings {
             s.update(cx, |view, _cx| view.state.test_open = None);
         }
-        match route_outcome(&url, source.clone(), force) {
+        match route_outcome(
+            &url,
+            source.clone(),
+            force,
+            crate::journal::Source::Settings,
+        ) {
             RouteOutcome::Done(code) => {
                 crate::EXIT_CODE.store(i32::from(code), std::sync::atomic::Ordering::Relaxed);
                 window.remove_window();

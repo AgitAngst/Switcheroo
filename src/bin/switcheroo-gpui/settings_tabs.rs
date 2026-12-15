@@ -1246,9 +1246,13 @@ impl SettingsView {
             ElementId::from("settings-test-open"),
             text(lang, "Открыть").to_string(),
             false,
-            !open_ok,
+            !open_ok || self.state.demo,
             cx,
             |this, _window, cx| {
+                if this.state.demo {
+                    cx.notify();
+                    return;
+                }
                 if let Ok(url) = normalize_test_url(&this.state.test_url.clone()) {
                     this.state.test_open = Some((
                         url,
@@ -1628,6 +1632,15 @@ impl SettingsView {
             |this, _w, cx| {
                 this.state.config.check_updates = !this.state.config.check_updates;
                 this.state.save();
+                if this.state.config.check_updates
+                    && let Some(updater) = &this.updater
+                {
+                    updater.check(
+                        this.state.config.prerelease,
+                        this.state.config.skip_version.as_deref(),
+                        false,
+                    );
+                }
                 cx.notify();
             },
         ));
@@ -1647,6 +1660,10 @@ impl SettingsView {
             },
         ));
         col = col.child(card);
+        if let Some(banner) = self.update_banner(palette, cx) {
+            col = col.child(div().h(zp(zoom, 10.0)).flex_none());
+            col = col.child(banner);
+        }
         col = col.child(div().h(zp(zoom, 14.0)).flex_none());
         // Данные.
         col = col.child(self.group_label(palette, text(lang, "Данные")));
@@ -1698,6 +1715,98 @@ impl SettingsView {
             }));
         col = col.child(about_row);
         col.into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_banner(&mut self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let zoom = self.zoom;
+        let lang = self.state.lang;
+        let updater = self.updater.as_ref()?;
+        let (line, version) = match updater.state() {
+            anvil_update::State::Available(update) if !updater.dismissed() => {
+                let version = update.version.to_string();
+                (
+                    format!(
+                        "{} v{} ({})",
+                        text(lang, "Доступно обновление"),
+                        version,
+                        env!("CARGO_PKG_VERSION")
+                    ),
+                    Some(version),
+                )
+            }
+            state => (
+                crate::updates_gpui::check_status_line(&state, lang == LangCfg::Ru)?,
+                None,
+            ),
+        };
+        let mut row = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(zp(zoom, 8.0))
+            .px(zp(zoom, 12.0))
+            .py(zp(zoom, 8.0))
+            .rounded(zp(zoom, 10.0))
+            .border_1()
+            .border_color(color_of(surface_border(&palette)))
+            .bg(color_of(palette.card))
+            .child(
+                self.txt(palette, TextRole::new(13.5), 13.5, palette.text, line)
+                    .flex_1()
+                    .min_w(zp(zoom, 0.0)),
+            );
+        if let Some(version) = version {
+            row = row.child(self.text_btn(
+                palette,
+                "update-install",
+                ElementId::from("settings-update-install"),
+                text(lang, "Установить").to_string(),
+                true,
+                false,
+                cx,
+                |this, _w, cx| {
+                    if let Some(u) = &this.updater {
+                        u.install();
+                    }
+                    cx.notify();
+                },
+            ));
+            row = row.child(self.text_btn(
+                palette,
+                "update-skip",
+                ElementId::from("settings-update-skip"),
+                text(lang, "Пропустить эту версию").to_string(),
+                false,
+                false,
+                cx,
+                move |this, _w, cx| {
+                    this.state.config.skip_version = Some(version.clone());
+                    this.state.save();
+                    if let Some(u) = &this.updater {
+                        u.dismiss();
+                    }
+                    cx.notify();
+                },
+            ));
+            row = row.child(self.text_btn(
+                palette,
+                "update-later",
+                ElementId::from("settings-update-later"),
+                text(lang, "Позже").to_string(),
+                false,
+                false,
+                cx,
+                |this, _w, cx| {
+                    if let Some(u) = &this.updater {
+                        u.dismiss();
+                    }
+                    cx.notify();
+                },
+            ));
+        }
+        Some(row)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2015,6 +2124,34 @@ impl SettingsView {
             .map(|h| h.display())
             .unwrap_or_else(|| "—".to_string());
         let parts: Vec<&'static str> = display.split('+').map(|s| static_str(s)).collect();
+        let help_btn = self.help_toggle(palette, "Ссылка из буфера обмена", cx);
+        card = card.child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(zp(zoom, 8.0))
+                .child(
+                    self.txt(
+                        palette,
+                        TextRole::semibold(14.0),
+                        14.0,
+                        palette.text,
+                        text(lang, "Ссылка из буфера обмена"),
+                    )
+                    .flex_1()
+                    .min_w(zp(zoom, 0.0)),
+                )
+                .child(help_btn),
+        );
+        if let Some(notes_div) = self.help_notes(
+            palette,
+            "Ссылка из буфера обмена",
+            &[HELP_CLIPBOARD, HELP_CONFLICT, HELP_SHORTCUT],
+        ) {
+            card = card.child(notes_div);
+        }
         let field = HotkeyField::at(
             palette,
             ElementId::from("settings-hotkey"),
