@@ -556,6 +556,17 @@ const STRINGS: &[(&str, &str)] = &[
     ("Проверять при запуске", "Check on startup"),
     ("Предлагать пред-выпуски", "Offer pre-releases"),
     ("Профили в браузере…", "Profiles in browser…"),
+    ("Загрузка обновления v{}…", "Downloading update v{}…"),
+    ("Обновление установлено", "Update installed"),
+    (
+        "Перезапустите программу, чтобы перейти на v{}",
+        "Restart the program to switch to v{}",
+    ),
+    ("Перезапустить", "Restart"),
+    ("Не удалось перезапуститься", "Could not restart"),
+    ("Обновление не удалось", "Update failed"),
+    ("Скрыть", "Hide"),
+    ("Повторить", "Retry"),
 ];
 
 pub(crate) fn text(lang: LangCfg, key: &str) -> &str {

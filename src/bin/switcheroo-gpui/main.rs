@@ -343,6 +343,15 @@ fn run_app(
     initial_dialog: DialogKind,
     screenshot: Option<PathBuf>,
 ) -> ExitCode {
+    // Следы самообновления (`*.old-<время>`, папка загрузки) убираются при любом
+    // обычном запуске — не только при открытии настроек: после перезапуска
+    // обновлённый exe стартует без настроек (окном выбора) и старый exe должен
+    // исчезнуть. Демо/снимки файлы рядом с exe не трогают.
+    let demo_run =
+        picker.as_ref().is_some_and(|p| p.demo) || settings_state.as_ref().is_some_and(|s| s.demo);
+    if !demo_run {
+        anvil_update::cleanup();
+    }
     let (config, kit) = if let Some(p) = &picker {
         let plan = p.window_plan();
         let zoom_enum = if (p.zoom - 1.25).abs() < 0.01 {

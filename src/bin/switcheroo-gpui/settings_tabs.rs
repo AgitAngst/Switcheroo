@@ -1805,7 +1805,15 @@ impl SettingsView {
         let zoom = self.zoom;
         let lang = self.state.lang;
         let updater = self.updater.as_ref()?;
-        let (line, version) = match updater.state() {
+        let ru = lang == LangCfg::Ru;
+        enum BannerKind {
+            Available(String),
+            Downloading,
+            Ready,
+            FailedRetry,
+            Plain,
+        }
+        let (line, kind) = match updater.state() {
             anvil_update::State::Available(update) if !updater.dismissed() => {
                 let version = update.version.to_string();
                 (
@@ -1815,13 +1823,62 @@ impl SettingsView {
                         version,
                         env!("CARGO_PKG_VERSION")
                     ),
-                    Some(version),
+                    BannerKind::Available(version),
                 )
             }
-            state => (
-                crate::updates_gpui::check_status_line(&state, lang == LangCfg::Ru)?,
-                None,
+            anvil_update::State::Downloading {
+                update,
+                done,
+                total,
+            } => {
+                let pct = if total > 0 {
+                    ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+                } else {
+                    0.0
+                };
+                (
+                    format!(
+                        "{} {pct:.0}%",
+                        fill1(
+                            text(lang, "Загрузка обновления v{}…"),
+                            &update.version.to_string()
+                        )
+                    ),
+                    BannerKind::Downloading,
+                )
+            }
+            anvil_update::State::Ready { update, .. } if !updater.dismissed() => (
+                format!(
+                    "{} — {}",
+                    text(lang, "Обновление установлено"),
+                    fill1(
+                        text(lang, "Перезапустите программу, чтобы перейти на v{}"),
+                        &update.version.to_string()
+                    )
+                ),
+                BannerKind::Ready,
             ),
+            anvil_update::State::Failed {
+                update: Some(update),
+                error,
+            } if !updater.dismissed() => (
+                format!(
+                    "{} v{}: {}",
+                    text(lang, "Обновление не удалось"),
+                    update.version,
+                    anvil_update::errors::describe(&error, ru)
+                ),
+                BannerKind::FailedRetry,
+            ),
+            state => (
+                crate::updates_gpui::check_status_line(&state, ru)?,
+                BannerKind::Plain,
+            ),
+        };
+        let text_color = match kind {
+            BannerKind::Ready => palette.success,
+            BannerKind::FailedRetry => palette.danger,
+            _ => palette.text,
         };
         let mut row = div()
             .w_full()
@@ -1836,58 +1893,138 @@ impl SettingsView {
             .border_color(color_of(surface_border(&palette)))
             .bg(color_of(palette.card))
             .child(
-                self.txt(palette, TextRole::new(13.5), 13.5, palette.text, line)
+                self.txt(palette, TextRole::new(13.5), 13.5, text_color, line)
                     .flex_1()
                     .min_w(zp(zoom, 0.0)),
             );
-        if let Some(version) = version {
-            row = row.child(self.text_btn(
-                palette,
-                "update-install",
-                ElementId::from("settings-update-install"),
-                text(lang, "Установить").to_string(),
-                true,
-                false,
-                cx,
-                |this, _w, cx| {
-                    if let Some(u) = &this.updater {
-                        u.install();
-                    }
-                    cx.notify();
-                },
-            ));
-            row = row.child(self.text_btn(
-                palette,
-                "update-skip",
-                ElementId::from("settings-update-skip"),
-                text(lang, "Пропустить эту версию").to_string(),
-                false,
-                false,
-                cx,
-                move |this, _w, cx| {
-                    this.state.config.skip_version = Some(version.clone());
-                    this.state.save();
-                    if let Some(u) = &this.updater {
-                        u.dismiss();
-                    }
-                    cx.notify();
-                },
-            ));
-            row = row.child(self.text_btn(
-                palette,
-                "update-later",
-                ElementId::from("settings-update-later"),
-                text(lang, "Позже").to_string(),
-                false,
-                false,
-                cx,
-                |this, _w, cx| {
-                    if let Some(u) = &this.updater {
-                        u.dismiss();
-                    }
-                    cx.notify();
-                },
-            ));
+        match kind {
+            BannerKind::Available(version) => {
+                row = row.child(self.text_btn(
+                    palette,
+                    "update-install",
+                    ElementId::from("settings-update-install"),
+                    text(lang, "Установить").to_string(),
+                    true,
+                    false,
+                    cx,
+                    |this, _w, cx| {
+                        if let Some(u) = &this.updater {
+                            u.install();
+                        }
+                        cx.notify();
+                    },
+                ));
+                row = row.child(self.text_btn(
+                    palette,
+                    "update-skip",
+                    ElementId::from("settings-update-skip"),
+                    text(lang, "Пропустить эту версию").to_string(),
+                    false,
+                    false,
+                    cx,
+                    move |this, _w, cx| {
+                        this.state.config.skip_version = Some(version.clone());
+                        this.state.save();
+                        if let Some(u) = &this.updater {
+                            u.dismiss();
+                        }
+                        cx.notify();
+                    },
+                ));
+                row = row.child(self.text_btn(
+                    palette,
+                    "update-later",
+                    ElementId::from("settings-update-later"),
+                    text(lang, "Позже").to_string(),
+                    false,
+                    false,
+                    cx,
+                    |this, _w, cx| {
+                        if let Some(u) = &this.updater {
+                            u.dismiss();
+                        }
+                        cx.notify();
+                    },
+                ));
+            }
+            BannerKind::Ready => {
+                row = row.child(self.text_btn(
+                    palette,
+                    "update-later",
+                    ElementId::from("settings-update-later"),
+                    text(lang, "Позже").to_string(),
+                    false,
+                    false,
+                    cx,
+                    |this, _w, cx| {
+                        if let Some(u) = &this.updater {
+                            u.dismiss();
+                        }
+                        cx.notify();
+                    },
+                ));
+                row = row.child(self.text_btn(
+                    palette,
+                    "update-restart",
+                    ElementId::from("settings-update-restart"),
+                    text(lang, "Перезапустить").to_string(),
+                    true,
+                    false,
+                    cx,
+                    move |this, window, cx| {
+                        let result = this.updater.as_ref().map(|u| u.restart());
+                        match result {
+                            Some(Ok(())) => {
+                                // Новая версия запущена; окно закрываем, приложение
+                                // выходит по on_window_closed (последнее окно).
+                                window.remove_window();
+                            }
+                            Some(Err(err)) => {
+                                this.toast(
+                                    format!("{}: {err}", text(lang, "Не удалось перезапуститься")),
+                                    Tone::Danger,
+                                    cx,
+                                );
+                            }
+                            None => {}
+                        }
+                        cx.notify();
+                    },
+                ));
+            }
+            BannerKind::FailedRetry => {
+                row = row.child(self.text_btn(
+                    palette,
+                    "update-hide",
+                    ElementId::from("settings-update-hide"),
+                    text(lang, "Скрыть").to_string(),
+                    false,
+                    false,
+                    cx,
+                    |this, _w, cx| {
+                        if let Some(u) = &this.updater {
+                            u.dismiss();
+                        }
+                        cx.notify();
+                    },
+                ));
+                row = row.child(self.text_btn(
+                    palette,
+                    "update-retry",
+                    ElementId::from("settings-update-retry"),
+                    text(lang, "Повторить").to_string(),
+                    true,
+                    false,
+                    cx,
+                    |this, _w, cx| {
+                        if let Some(u) = &this.updater {
+                            u.install();
+                        }
+                        cx.notify();
+                    },
+                ));
+            }
+            BannerKind::Downloading | BannerKind::Plain => {}
         }
         Some(row)
     }
