@@ -361,6 +361,11 @@ pub(crate) struct PickerState {
     pub journal_origin: crate::journal::Source,
     /// HWND окна (ставит PickerView::new) — позиция Last пишется и в Drop.
     pub hwnd: Option<isize>,
+    /// Зона баннера обновления вверху окна выбора (базовые точки): 0 — баннера
+    /// нет; считает PickerView по состоянию `anvil-update`
+    /// (`updates_gpui::picker_banner_zone_height`), desired_height прибавляет
+    /// её к высоте окна, и живой `resize_to_fit_height` в рендере применяет.
+    pub update_banner_zone_h: f32,
 }
 
 impl PickerState {
@@ -531,6 +536,7 @@ impl PickerState {
             app_privacy_declined: None,
             journal_origin,
             hwnd: None,
+            update_banner_zone_h: 0.0,
         }
     }
 
@@ -742,6 +748,7 @@ impl PickerState {
             app_privacy_declined: None,
             journal_origin: crate::journal::Source::Cli,
             hwnd: None,
+            update_banner_zone_h: 0.0,
         }
     }
 
@@ -1215,6 +1222,9 @@ impl PickerState {
         } else {
             HEADER_H
         };
+        // Баннер обновления — первым в содержимом, над шапкой: высота окна
+        // растёт на его зону (потолок монитора применит window_plan/resize).
+        h += self.update_banner_zone_h;
         if self.cleaned_indicator_visible() && !self.editing_url {
             h += CLEANED_ZONE_H;
         }
