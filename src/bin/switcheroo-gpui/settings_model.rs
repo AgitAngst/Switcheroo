@@ -91,6 +91,16 @@ impl SettingsState {
         let last_height = config.settings_window_height();
         let rows = Self::build_rows(crate::registry::discover(), &config);
         let discovered = Self::discover_rows(&rows, false);
+        // Однопрофильные браузеры стартуют раскрытыми (одна строка профиля
+        // видна сразу), но их можно свернуть шевроном — раскрытость теперь
+        // общий флаг expanded_browsers для всех, а не «всегда видно» при <=1.
+        let expanded_browsers: HashSet<String> = discovered
+            .iter()
+            .filter(|(_, d)| {
+                (!d.profiles.is_empty() || d.single_profile.is_some()) && d.profiles.len() <= 1
+            })
+            .map(|(norm, _)| norm.clone())
+            .collect();
         SettingsState {
             config,
             lang,
@@ -118,7 +128,7 @@ impl SettingsState {
             exported_path: None,
             last_height,
             discovered,
-            expanded_browsers: HashSet::new(),
+            expanded_browsers,
             system_diag: crate::doctor::collect_system_diagnostics(),
             clipboard_hotkey: Some(stored_clipboard_hotkey(&Settings::default())),
             clipboard_capture: false,

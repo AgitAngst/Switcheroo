@@ -164,8 +164,11 @@ impl SettingsView {
                 let norm = normalize_exe(&self.state.rows[idx].browser.exe.clone());
                 let disc = self.state.discovered.get(&norm).cloned();
                 if let Some(disc) = disc {
-                    let visible =
-                        self.state.expanded_browsers.contains(&norm) || disc.profiles.len() <= 1;
+                    // Видимость строк профилей — только флагом раскрытия: у
+                    // однопрофильного браузера он стартует включённым, но
+                    // шеврон может свернуть строки (раньше при <=1 они были
+                    // видны всегда и свернуть их было нельзя).
+                    let visible = self.state.expanded_browsers.contains(&norm);
                     if visible {
                         card = card.child(self.profile_rows(palette, idx, &norm, &disc, cx));
                     }
@@ -405,11 +408,11 @@ impl SettingsView {
         let browser = row.browser.clone();
         let norm = normalize_exe(&browser.exe);
         let hidden = self.state.config.is_hidden(&norm);
-        let multi = self
+        let profiles_toggle = self
             .state
             .discovered
             .get(&norm)
-            .is_some_and(|d| d.profiles.len() > 1);
+            .is_some_and(|d| !d.profiles.is_empty() || d.single_profile.is_some());
         let status: Option<(&'static str, Tone)> = if hidden {
             None
         } else if row.custom {
@@ -545,7 +548,7 @@ impl SettingsView {
         // браузеров с несколькими профилями, слот зарезервирован всегда —
         // колонки соседних строк не сдвигаются.
         let expanded = self.state.expanded_browsers.contains(&norm);
-        let profile_chevron = if multi {
+        let profile_chevron = if profiles_toggle {
             let chevron_focus = self.focus_for(&format!("browser-{idx}-profiles"), cx);
             let chevron_norm = norm.clone();
             anvil_gpui::IconButton::at(
@@ -576,7 +579,7 @@ impl SettingsView {
         let icon_wrap = div()
             .id(ElementId::from(format!("browser-icon-{idx}")))
             .on_click(cx.listener(move |this, _e: &ClickEvent, window, cx| {
-                if multi {
+                if profiles_toggle {
                     this.apply_row_action(
                         RowAction::ToggleBrowserProfiles(norm.clone()),
                         window,
