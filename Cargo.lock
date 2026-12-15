@@ -6094,7 +6094,7 @@ dependencies = [
 
 [[package]]
 name = "switcheroo"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "anvil-d3d",
  "anvil-gpui",

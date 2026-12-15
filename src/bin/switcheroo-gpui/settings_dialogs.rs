@@ -1293,6 +1293,13 @@ impl anvil_gpui::gpui::Render for SettingsView {
             .child(div().h(zp(zoom, 6.0)).flex_none())
             .child(tabs)
             .child(div().h(zp(zoom, 12.0)).flex_none());
+        // Баннер обновления — наверху окна, под вкладками, на всех вкладках:
+        // доступное обновление видно сразу, а не в конце вкладки «Настройки».
+        if let Some(banner) = self.update_banner(palette, cx) {
+            inner = inner
+                .child(banner)
+                .child(div().h(zp(zoom, 10.0)).flex_none());
+        }
         if let Some(err) = self.state.save_error.clone() {
             inner = inner
                 .child(ErrorLine::new(

@@ -1709,23 +1709,35 @@ impl Render for PickerView {
 
         // ── Шапка / правка адреса ──────────────────────────────────────────
         if self.state.editing_url {
-            let mut head = div().w_full().flex().flex_col().child(
-                div()
-                    .h(zp(zoom, HEADER_EDIT_H))
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .child(self.render_header_favicon(zoom))
-                    .child(div().w(zp(zoom, 6.0)).flex_none())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(zp(zoom, 0.0))
-                            .h(zp(zoom, 30.0))
-                            .child(self.url_input.clone()),
-                    ),
-            );
+            // Esc прямо на контейнере правки: закрыть правку можно всегда,
+            // даже если клавиша дошла сначала до поля ввода.
+            let mut head = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.cancel_url_edit(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    div()
+                        .h(zp(zoom, HEADER_EDIT_H))
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .child(self.render_header_favicon(zoom))
+                        .child(div().w(zp(zoom, 6.0)).flex_none())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(zp(zoom, 0.0))
+                                .h(zp(zoom, 30.0))
+                                .child(self.url_input.clone()),
+                        ),
+                );
             if let Some(err) = self.state.url_edit_error {
                 head = head.child(
                     div()
@@ -1739,16 +1751,41 @@ impl Render for PickerView {
                         ),
                 );
             }
+            // Видимое действие выхода из правки рядом с подсказкой: Esc тоже
+            // отменяет, но щелчок по «Отмена» — явный путь.
+            let cancel_label = tr_key(lang, "Отмена");
+            let cancel = div()
+                .id(ElementId::from("picker-url-edit-cancel"))
+                .role(Role::Button)
+                .aria_label(cancel_label)
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(zp(zoom, 20.0))
+                .px(zp(zoom, 2.0))
+                .rounded(zp(zoom, 4.0))
+                .cursor_pointer()
+                .font(TextRole::semibold(12.0).font())
+                .text_size(zp(zoom, 12.0))
+                .text_color(col(palette.accent_text))
+                .hover(move |style| style.bg(col(palette.hover)))
+                .child(cancel_label)
+                .on_click(cx.listener(|this, _e: &ClickEvent, window, cx| {
+                    this.cancel_url_edit(window, cx);
+                }));
             head = head.child(div().h(zp(zoom, 4.0)).flex_none()).child(
                 div()
-                    .h(zp(zoom, 16.0))
+                    .h(zp(zoom, 20.0))
                     .w_full()
                     .flex()
+                    .flex_row()
                     .items_center()
+                    .justify_between()
                     .child(
                         kv_font(div(), TextRole::new(12.0), 12.0, zoom, palette.weak)
                             .child(tr_key(lang, "Enter — подтвердить, Esc — отмена")),
-                    ),
+                    )
+                    .child(cancel),
             );
             parts.push(head.into_any_element());
         } else {

@@ -1680,10 +1680,6 @@ impl SettingsView {
             },
         ));
         col = col.child(card);
-        if let Some(banner) = self.update_banner(palette, cx) {
-            col = col.child(div().h(zp(zoom, 10.0)).flex_none());
-            col = col.child(banner);
-        }
         col = col.child(div().h(zp(zoom, 14.0)).flex_none());
         // Данные.
         col = col.child(self.group_label(palette, text(lang, "Данные")));
@@ -1738,7 +1734,11 @@ impl SettingsView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn update_banner(&mut self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+    pub(crate) fn update_banner(
+        &mut self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let zoom = self.zoom;
         let lang = self.state.lang;
         let updater = self.updater.as_ref()?;

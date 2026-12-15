@@ -311,10 +311,14 @@ impl UrlEditError {
     }
 }
 
+/// Проверка правки адреса. Пустой ввод — очистить адрес: окно остаётся без
+/// ссылки, и запуск браузера откроет его пустым (решение владельца 15.12.2026;
+/// раньше это была ошибка «Введите адрес», и из правки нельзя было выйти
+/// запуском). Непустой ввод обязан быть годным http/https-адресом.
 pub(crate) fn validate_url_edit(raw: &str) -> Result<String, UrlEditError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(UrlEditError::Empty);
+        return Ok(String::new());
     }
     if crate::rules::valid_http_url(trimmed) {
         Ok(trimmed.to_string())
