@@ -5,7 +5,15 @@ edition = "2024"
 description = "Browser chooser for Windows: pick which browser opens a link"
 publish = false
 
+# Отдельный GPUI-бинарник (этап 1 переноса): старый egui-бинарник остаётся рабочим; оба собираются вместе.
+[[bin]]
+name = "switcheroo-gpui"
+path = "src/bin/switcheroo-gpui/main.rs"
+test = false
+
 [dependencies]
+# Набор anvil-gpui: закреплённый rev даёт весь автомат (GPUI 0.3.0, компоненты, bootstrap).
+anvil-gpui = { git = "https://github.com/AgitAngst/Anvil", rev = "8cfeb055f46e72fd866a22437d33a9ae3fab042d" }
 # Окно выбора: тот же набор, что у других программ владельца (eframe 0.36.2
 # из воркспейса Anvil), и сам набор anvil-ui — темы, акцент BLUE, шрифты.
 eframe = "0.36.2"

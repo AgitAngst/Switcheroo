@@ -29,27 +29,6 @@ pub enum ThemeCfg {
     HighContrastSystem,
 }
 
-impl ThemeCfg {
-    pub fn to_kit(self) -> anvil_ui::ThemeChoice {
-        match self {
-            // Для HC базой служит системная тема; цвета целиком даёт override.
-            ThemeCfg::System | ThemeCfg::HighContrastSystem => anvil_ui::ThemeChoice::System,
-            ThemeCfg::Light => anvil_ui::ThemeChoice::Light,
-            ThemeCfg::Dark => anvil_ui::ThemeChoice::Dark,
-        }
-    }
-    /// Обратно из выбора кита. HC сюда не отображается (у ThemeChoice его
-    /// нет): вызывающие с HC-выбором обязаны сохранять свой вариант сами
-    /// (см. settings program_tab).
-    pub fn from_kit(choice: anvil_ui::ThemeChoice) -> Self {
-        match choice {
-            anvil_ui::ThemeChoice::System => ThemeCfg::System,
-            anvil_ui::ThemeChoice::Light => ThemeCfg::Light,
-            anvil_ui::ThemeChoice::Dark => ThemeCfg::Dark,
-        }
-    }
-}
-
 /// Язык интерфейса из настроек (по умолчанию — системный при первой загрузке).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -59,22 +38,37 @@ pub enum LangCfg {
 }
 
 impl LangCfg {
-    pub fn to_kit(self) -> anvil_ui::Lang {
-        match self {
-            LangCfg::Ru => anvil_ui::Lang::Ru,
-            LangCfg::En => anvil_ui::Lang::En,
-        }
-    }
-
-    pub fn from_kit(lang: anvil_ui::Lang) -> Self {
-        match lang {
-            anvil_ui::Lang::Ru => LangCfg::Ru,
-            anvil_ui::Lang::En => LangCfg::En,
-        }
-    }
-
+    /// Системный язык: русский UI Windows (LANGID 0x19) или локаль ru*;
+    /// та же семантика, что у `anvil_ui::lang::system_language`, но без
+    /// зависимости от UI-набора (модуль общий для egui- и GPUI-бинарников).
     fn system() -> Self {
-        Self::from_kit(anvil_ui::lang::system_language())
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn GetUserDefaultUILanguage() -> u16;
+            }
+            // SAFETY: функция без аргументов и побочных эффектов, читает язык UI.
+            let id = unsafe { GetUserDefaultUILanguage() };
+            if id & 0x3FF == 0x19 {
+                LangCfg::Ru
+            } else {
+                LangCfg::En
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let vars = ["LC_ALL", "LC_MESSAGES", "LANG"];
+            let russian = vars
+                .iter()
+                .filter_map(|v| std::env::var(v).ok())
+                .find(|v| !v.is_empty());
+            if russian.is_some_and(|v| v.starts_with("ru")) {
+                LangCfg::Ru
+            } else {
+                LangCfg::En
+            }
+        }
     }
 }
 
