@@ -1480,26 +1480,11 @@ fn main() -> ExitCode {
             )
         }
         None => {
-            // Запуск без адреса (решение владельца 15.12.2026): окно выбора
-            // браузера, а не настройки. Ссылка берётся из буфера обмена, если
-            // там http/https; иначе — окно выбора без адреса (клик открывает
-            // браузер со стартовой страницей).
-            let clipboard_url = clipboard::read_clipboard_text()
-                .ok()
-                .and_then(|text| clipboard::parse_clipboard_url(&text).ok());
-            if let Some(url) = clipboard_url {
-                let mut message = clipboard::message_for(url);
-                message.force_picker = true;
-                if let Err(code) = acquire_or_exit_for(Some(&message)) {
-                    return code;
-                }
-                return route_live(
-                    &message.url.clone(),
-                    message.source_exe.clone(),
-                    true,
-                    journal::Source::Clipboard,
-                );
-            }
+            // Запуск без адреса (решение владельца 15.12.2026): всегда окно
+            // выбора без адреса (клик открывает браузер со стартовой
+            // страницей). Буфер обмена здесь не читается — ссылку из него
+            // окно показывало без спроса; для неё есть отдельный режим
+            // `--clipboard`.
             if let Err(code) = acquire_or_exit_for(None) {
                 return code;
             }
