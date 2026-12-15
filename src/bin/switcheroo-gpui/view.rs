@@ -940,7 +940,12 @@ impl PickerView {
             }
             ClickAction::UpdateRestart => {
                 let lang = self.state.lang;
-                let result = self.updater.as_ref().map(|u| u.restart());
+                let result = match self.updater.as_ref().map(|u| u.state()) {
+                    Some(anvil_update::State::Ready { exe, .. }) => {
+                        Some(crate::updates_gpui::restart_into(&exe))
+                    }
+                    _ => None,
+                };
                 match result {
                     Some(Ok(())) => {
                         // Новая версия запущена; окно закрываем тем же путём,

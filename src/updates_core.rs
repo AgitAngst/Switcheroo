@@ -36,6 +36,22 @@ pub fn check_status_line(state: &anvil_update::State, ru: bool) -> Option<String
     }
 }
 
+/// Запустить новую версию exe с прежними аргументами после установки
+/// обновления. Метка `SWITCHEROO_AFTER_UPDATE` говорит новому процессу, что
+/// старый ещё может закрываться и держать single-instance мьютекс — его надо
+/// подождать, а не выходить «already running».
+pub fn restart_into(exe: &std::path::Path) -> std::io::Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let dir = std::env::current_dir()
+        .unwrap_or_else(|_| exe.parent().map(|p| p.to_path_buf()).unwrap_or_default());
+    std::process::Command::new(exe)
+        .args(args)
+        .current_dir(dir)
+        .env("SWITCHEROO_AFTER_UPDATE", "1")
+        .spawn()
+        .map(|_| ())
+}
+
 /// Высота зоны баннера обновления в окне выбора (базовые точки 100%):
 /// карточка — поля 8+8, строки текста по 20 и, если есть кнопки, зазор 6 и
 /// кнопки 30, плюс зазор 8 под карточкой. Число строк — консервативная

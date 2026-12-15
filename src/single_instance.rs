@@ -60,24 +60,50 @@ impl Drop for MutexGuard {
     }
 }
 
-static GLOBAL: std::sync::OnceLock<Option<MutexGuard>> = std::sync::OnceLock::new();
+static GLOBAL: std::sync::OnceLock<std::sync::Mutex<Option<MutexGuard>>> =
+    std::sync::OnceLock::new();
 
-/// Захватить глобальный guard процесса однократно; повторные вызовы в том же
-/// процессе (тест-открытие после настроек) идут через тот же guard.
+/// Захватить глобальный guard процесса; повторные вызовы в том же процессе
+/// (тест-открытие после настроек) идут через тот же guard. Неудачная попытка
+/// не запоминается: после выхода прежнего экземпляра (обновление/перезапуск)
+/// захват можно повторить.
 pub fn acquire_global() -> Result<(), AlreadyRunning> {
-    let cell = GLOBAL.get_or_init(|| MutexGuard::acquire_named(REAL_NAME).ok());
-    match cell {
-        Some(_) => Ok(()),
-        None => Err(AlreadyRunning),
+    let slot = GLOBAL.get_or_init(|| std::sync::Mutex::new(None));
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_some() {
+        return Ok(());
+    }
+    let acquired = MutexGuard::acquire_named(REAL_NAME)?;
+    *guard = Some(acquired);
+    Ok(())
+}
+
+/// Есть ли окно «Switcheroo» (видимое или скрытое/свёрнутое) у какого-либо
+/// экземпляра.
+pub fn existing_window_present() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+        let wide: Vec<u16> = "Switcheroo"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        !unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) }.is_null()
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }
 
-/// Best-effort: поднять уже открытое окно «Switcheroo» на передний план.
-pub fn foreground_existing_window() {
+/// Best-effort: поднять уже открытое окно «Switcheroo» на передний план,
+/// скрытое показать, свёрнутое восстановить. `true` — окно нашлось.
+pub fn foreground_existing_window() -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            BringWindowToTop, FindWindowW, SetForegroundWindow,
+            BringWindowToTop, FindWindowW, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW,
+            SetForegroundWindow, ShowWindow,
         };
         let wide: Vec<u16> = "Switcheroo"
             .encode_utf16()
@@ -86,9 +112,69 @@ pub fn foreground_existing_window() {
         let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
         if !hwnd.is_null() {
             unsafe {
+                if IsWindowVisible(hwnd) == 0 {
+                    ShowWindow(hwnd, SW_SHOW);
+                }
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
                 BringWindowToTop(hwnd);
                 SetForegroundWindow(hwnd);
             }
+            true
+        } else {
+            false
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Завершить зависшие фоновые экземпляры Switcheroo без окна (держат мьютекс
+/// единственного экземпляра, из-за чего новые запуски молча выходят, а ссылки
+/// теряются). Вызывается только когда мьютекс занят, а окна «Switcheroo» нет
+/// даже после ожидания; текущий процесс и процессы с другим именем не трогаются.
+pub fn stop_stale_background_instances() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcessId, OpenProcess, PROCESS_TERMINATE, TerminateProcess,
+        };
+        let me = unsafe { GetCurrentProcessId() };
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut ok = Process32FirstW(snapshot, &mut entry) != 0;
+            while ok {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_lowercase();
+                if entry.th32ProcessID != me
+                    && (name == "switcheroo.exe" || name == "switcheroo-gpui.exe")
+                {
+                    let handle = OpenProcess(PROCESS_TERMINATE, 0, entry.th32ProcessID);
+                    if !handle.is_null() {
+                        TerminateProcess(handle, 1);
+                        CloseHandle(handle);
+                    }
+                }
+                ok = Process32NextW(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
         }
     }
 }

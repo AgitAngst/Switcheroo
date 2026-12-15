@@ -108,23 +108,68 @@ use view::PickerView;
 /// Захватить single-instance (идемпотентно в процессе): второй экземпляр
 /// пересылает сообщение работающему по IPC и завершается с кодом 0 при
 /// успешной записи, иначе поднимает существующее окно и завершается с 1.
+///
+/// После «Перезапустить» в обновлении новый процесс стартует, когда старый ещё
+/// не успел закрыться, поэтому мьютекс ждём до ~3 с, а не выходим сразу. Если
+/// же мьютекс держит зависший фоновый экземпляр без окна (окно не открылось
+/// или закрылось, а процесс остался), такой экземпляр завершается, чтобы
+/// программа снова запускалась и ссылки не терялись.
 fn acquire_or_exit_for(message: Option<&ipc::Incoming>) -> Result<(), ExitCode> {
-    match single_instance::acquire_global() {
-        Ok(()) => {
-            ipc::start_server_once();
-            Ok(())
-        }
-        Err(single_instance::AlreadyRunning) => {
-            if let Some(m) = message
-                && ipc::send_message(m)
-            {
-                return Err(ExitCode::SUCCESS);
+    let sleep = || std::thread::sleep(std::time::Duration::from_millis(100));
+    if single_instance::acquire_global().is_ok() {
+        ipc::start_server_once();
+        return Ok(());
+    }
+    let after_update = std::env::var_os("SWITCHEROO_AFTER_UPDATE").is_some();
+    if after_update {
+        // После «Перезапустить» старый экземпляр ещё закрывается и держит
+        // мьютекс — ждём его выхода до ~5 с, а не выходим «already running».
+        for _ in 0..50 {
+            if single_instance::acquire_global().is_ok() {
+                ipc::start_server_once();
+                return Ok(());
             }
-            single_instance::foreground_existing_window();
-            eprintln!("switcheroo-gpui: already running");
-            Err(ExitCode::from(1))
+            sleep();
+        }
+    } else if !single_instance::existing_window_present() {
+        // Окна у существующего экземпляра нет: он может ещё стартовать или
+        // закрываться — дадим до ~2 с на появление окна или освобождение
+        // мьютекса, прежде чем считать его зависшим фоном.
+        for _ in 0..20 {
+            if single_instance::acquire_global().is_ok() {
+                ipc::start_server_once();
+                return Ok(());
+            }
+            if single_instance::existing_window_present() {
+                break;
+            }
+            sleep();
         }
     }
+    // Живой экземпляр с окном — передаём ему адрес или поднимаем окно.
+    if single_instance::existing_window_present() {
+        if let Some(m) = message
+            && ipc::send_message(m)
+        {
+            return Err(ExitCode::SUCCESS);
+        }
+        single_instance::foreground_existing_window();
+        eprintln!("switcheroo-gpui: already running");
+        return Err(ExitCode::from(1));
+    }
+    // Окна нет: это зависший фоновый экземпляр (держит мьютекс).
+    eprintln!("switcheroo-gpui: stale background instance without a window; terminating it");
+    single_instance::stop_stale_background_instances();
+    for _ in 0..30 {
+        if single_instance::acquire_global().is_ok() {
+            ipc::start_server_once();
+            return Ok(());
+        }
+        sleep();
+    }
+    // Всё равно не отпустил — работаем без мьютекса, лишь бы окно открылось.
+    eprintln!("switcheroo-gpui: single-instance mutex is still held; starting anyway");
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

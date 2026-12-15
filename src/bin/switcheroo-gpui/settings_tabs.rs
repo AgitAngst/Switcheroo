@@ -2139,7 +2139,12 @@ impl SettingsView {
                     false,
                     cx,
                     move |this, window, cx| {
-                        let result = this.updater.as_ref().map(|u| u.restart());
+                        let result = match this.updater.as_ref().map(|u| u.state()) {
+                            Some(anvil_update::State::Ready { exe, .. }) => {
+                                Some(crate::updates_gpui::restart_into(&exe))
+                            }
+                            _ => None,
+                        };
                         match result {
                             Some(Ok(())) => {
                                 // Новая версия запущена; окно закрываем, приложение

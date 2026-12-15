@@ -301,7 +301,7 @@ dependencies = [
 [[package]]
 name = "anvil-gpui"
 version = "0.1.1"
-source = "git+https://github.com/AgitAngst/Anvil?rev=ef49b97822c78f82cc0b992798ae41d01ef3c803#ef49b97822c78f82cc0b992798ae41d01ef3c803"
+source = "git+https://github.com/AgitAngst/Anvil?rev=c5eb47fbb2ef5727f889f956325fd1f7e9f3c7d1#c5eb47fbb2ef5727f889f956325fd1f7e9f3c7d1"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -6094,7 +6094,7 @@ dependencies = [
 
 [[package]]
 name = "switcheroo"
-version = "1.0.13"
+version = "1.0.14"
 dependencies = [
  "anvil-d3d",
  "anvil-gpui",
