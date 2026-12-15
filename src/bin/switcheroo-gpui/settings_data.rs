@@ -555,6 +555,7 @@ const STRINGS: &[(&str, &str)] = &[
     ("Доступно обновление", "Update available"),
     ("Проверять при запуске", "Check on startup"),
     ("Предлагать пред-выпуски", "Offer pre-releases"),
+    ("Профили в браузере…", "Profiles in browser…"),
 ];
 
 pub(crate) fn text(lang: LangCfg, key: &str) -> &str {
@@ -683,6 +684,7 @@ pub(crate) enum RowAction {
     ToggleHidden(usize),
     EditCustom(usize),
     DeleteBrowser(usize),
+    OpenBrowserProfiles(String),
     AddBrowser,
     Refresh,
     DefaultBrowser,

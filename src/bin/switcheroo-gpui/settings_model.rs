@@ -25,6 +25,9 @@ pub(crate) const HEIGHT: f32 = 420.0;
 pub(crate) const DIALOG_CONTENT_W: f32 = 350.0;
 pub(crate) const ROW_H: f32 = 40.0;
 pub(crate) const RAIL_WIDE_W: f32 = 144.0;
+/// Рельс строки браузера: к четырём слотам `RAIL_WIDE_W` добавлен слот
+/// шеврона профилей (30 + зазор 8).
+pub(crate) const RAIL_BROWSER_W: f32 = RAIL_WIDE_W + 30.0 + RAIL_GAP;
 pub(crate) const RAIL_PROFILE_W: f32 = 66.0;
 pub(crate) const RAIL_GAP: f32 = 8.0;
 
@@ -843,6 +846,31 @@ impl SettingsState {
                         custom: row.custom,
                         norm,
                     });
+                }
+            }
+            RowAction::OpenBrowserProfiles(norm) => {
+                if self.demo {
+                    return;
+                }
+                let Some(browser) = self
+                    .rows
+                    .iter()
+                    .find(|r| normalize_exe(&r.browser.exe) == norm)
+                    .map(|r| r.browser.clone())
+                else {
+                    return;
+                };
+                let Some(url) = crate::profiles::profile_manager_url(&browser.exe) else {
+                    return;
+                };
+                if let Err(err) = crate::browsers::launch_choice(
+                    &browser,
+                    url,
+                    &[],
+                    None,
+                    &crate::browsers::current_env(),
+                ) {
+                    eprintln!("switcheroo-gpui: open profiles page failed: {err}");
                 }
             }
             RowAction::AddBrowser => {

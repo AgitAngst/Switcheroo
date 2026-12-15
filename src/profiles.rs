@@ -117,6 +117,18 @@ fn family_root(exe: &str) -> Option<(Family, String, bool)> {
     }
 }
 
+/// Страница менеджера профилей браузера (для кнопки «Профили в браузере…»):
+/// Chromium-семейству — его страница управления профилями, Firefox-семейству —
+/// `about:profiles`. Неизвестный exe — `None` (кнопка не показывается).
+pub fn profile_manager_url(exe: &str) -> Option<&'static str> {
+    match exe_stem(exe).as_str() {
+        "chrome" | "chromium" | "brave" | "vivaldi" => Some("chrome://settings/manageProfile"),
+        "msedge" => Some("edge://settings/profiles"),
+        "firefox" | "waterfox" | "zen" => Some("about:profiles"),
+        _ => None,
+    }
+}
+
 /// Обнаружить профили и контейнеры одного браузера; всё толерантно к отсутствию.
 pub fn discover(browser: &Browser) -> Discovered {
     let Some((family, rel, is_local)) = family_root(&browser.exe) else {
@@ -1150,6 +1162,26 @@ mod tests {
 
     fn dirs(names: &[&str]) -> HashSet<String> {
         names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn profile_manager_url_by_browser_family() {
+        let chrome = profile_manager_url(r"C:\Program Files\Google\Chrome\Application\chrome.exe");
+        assert_eq!(chrome, Some("chrome://settings/manageProfile"));
+        assert_eq!(
+            profile_manager_url(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+            Some("edge://settings/profiles")
+        );
+        assert_eq!(
+            profile_manager_url(r"C:\Program Files\Mozilla Firefox\firefox.exe"),
+            Some("about:profiles")
+        );
+        assert_eq!(profile_manager_url(r"C:\X\zen.exe"), Some("about:profiles"));
+        assert_eq!(
+            profile_manager_url(r"C:\Users\X\AppData\Local\Programs\YandexMusic\yandexmusic.exe"),
+            None,
+            "неизвестный exe — без страницы профилей"
+        );
     }
 
     #[test]

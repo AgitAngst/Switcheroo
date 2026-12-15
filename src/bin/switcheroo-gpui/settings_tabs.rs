@@ -29,7 +29,7 @@ use crate::settings_data::{
     HELP_WRAPPER, RowAction, TestDetailLine, fill1, fill2, normalize_test_url, text,
 };
 use crate::settings_model::{
-    RAIL_GAP, RAIL_PROFILE_W, RAIL_WIDE_W, ROW_H, SettingsState, shown_target_text,
+    RAIL_BROWSER_W, RAIL_GAP, RAIL_PROFILE_W, RAIL_WIDE_W, ROW_H, SettingsState, shown_target_text,
 };
 use crate::settings_view::{MenuTarget, SettingsView};
 
@@ -541,6 +541,35 @@ impl SettingsView {
         } else {
             div().relative().child(more)
         };
+        // Шеврон раскрытия профилей (как в окне выбора): виден только у
+        // браузеров с несколькими профилями, слот зарезервирован всегда —
+        // колонки соседних строк не сдвигаются.
+        let expanded = self.state.expanded_browsers.contains(&norm);
+        let profile_chevron = if multi {
+            let chevron_focus = self.focus_for(&format!("browser-{idx}-profiles"), cx);
+            let chevron_norm = norm.clone();
+            anvil_gpui::IconButton::at(
+                palette,
+                ElementId::from(format!("browser-{idx}-profiles")),
+                anvil_gpui::rows_ext::chevron_icon(expanded),
+                format!("{}: {}", text(lang, "Профили"), browser.name),
+            )
+            .focus(chevron_focus)
+            .on_click(cx, move |this, window, cx| {
+                this.apply_row_action(
+                    RowAction::ToggleBrowserProfiles(chevron_norm.clone()),
+                    window,
+                    cx,
+                );
+            })
+            .into_any_element()
+        } else {
+            div()
+                .w(zp(zoom, 30.0))
+                .h(zp(zoom, 30.0))
+                .flex_none()
+                .into_any_element()
+        };
         let icon_tile = self.browser_icon(idx, &browser.exe, palette);
         let folder_exe = browser.exe.clone();
         let folder_exists = browser.exists;
@@ -574,13 +603,14 @@ impl SettingsView {
             .child(text_col)
             .child(
                 div()
-                    .w(zp(zoom, RAIL_WIDE_W))
+                    .w(zp(zoom, RAIL_BROWSER_W))
                     .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_end()
                     .gap(zp(zoom, RAIL_GAP))
+                    .child(profile_chevron)
                     .child(up_btn)
                     .child(down_btn)
                     .child(sw)
@@ -790,6 +820,39 @@ impl SettingsView {
                 .unwrap_or_else(|| single.clone());
             col = add_profile_row(self, cx, col, single.clone(), single_name, true, false);
             col = self.container_rows(palette, col, norm, disc, single, prefs.as_ref(), cx);
+        }
+        // Кнопка менеджера профилей браузера: открывает его страницу
+        // управления профилями (Chromium — chrome://settings/manageProfile,
+        // Firefox — about:profiles); у неизвестного exe не показывается.
+        if crate::profiles::profile_manager_url(&browser.exe).is_some() {
+            let demo = self.state.demo;
+            let profile_norm = norm.to_string();
+            let manager_btn = self.text_btn(
+                palette,
+                &format!("browser-profiles-manager-{browser_idx}"),
+                ElementId::from(format!("browser-profiles-manager-{browser_idx}")),
+                text(lang, "Профили в браузере…").to_string(),
+                false,
+                demo,
+                cx,
+                move |this, window, cx| {
+                    this.apply_row_action(
+                        RowAction::OpenBrowserProfiles(profile_norm.clone()),
+                        window,
+                        cx,
+                    );
+                },
+            );
+            col = col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .pt(zp(zoom, 4.0))
+                    .child(manager_btn),
+            );
         }
         col.into_any_element_hint()
     }
