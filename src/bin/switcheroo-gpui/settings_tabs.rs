@@ -29,7 +29,7 @@ use crate::settings_data::{
     HELP_WRAPPER, RowAction, TestDetailLine, fill1, fill2, normalize_test_url, text,
 };
 use crate::settings_model::{
-    RAIL_BROWSER_W, RAIL_GAP, RAIL_PROFILE_W, RAIL_WIDE_W, ROW_H, SettingsState, shown_target_text,
+    RAIL_BROWSER_W, RAIL_GAP, RAIL_PROFILE_W, ROW_H, SettingsState, shown_target_text,
 };
 use crate::settings_view::{MenuTarget, SettingsView};
 
@@ -39,6 +39,13 @@ fn color_of(color: anvil_gpui::gpui::Rgba) -> Hsla {
 
 fn zp(zoom: f32, value: f32) -> anvil_gpui::gpui::Pixels {
     px(value * zoom)
+}
+
+/// Какая вкладка владеет левым вертикальным списком разделов.
+#[derive(Clone, Copy)]
+enum SectionList {
+    Program,
+    Rules,
 }
 
 fn static_str(s: &str) -> &'static str {
@@ -1011,6 +1018,8 @@ impl SettingsView {
         col
     }
 
+    /// Тело вкладки «Правила»: только выбранный в левом списке раздел —
+    /// «Сайты», «Папки» или «Проверка» (как разделы вкладки «Настройки»).
     pub(crate) fn render_rules_tab(
         &mut self,
         palette: Palette,
@@ -1018,74 +1027,86 @@ impl SettingsView {
     ) -> anvil_gpui::gpui::AnyElement {
         let zoom = self.zoom;
         let lang = self.state.lang;
-        let mut col = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(self.group_label(palette, text(lang, "Правила для сайтов")));
-        col = col.child(div().h(zp(zoom, 6.0)).flex_none());
-        let mut card = self.card(palette);
-        if self.state.config.rules.is_empty() {
-            card = card.child(
-                EmptyState::new(
+        let mut col = div().w_full().flex().flex_col();
+        match self.state.rules_section {
+            1 => {
+                col = col.child(self.group_label(palette, text(lang, "Правила для папок")));
+                col = col.child(div().h(zp(zoom, 6.0)).flex_none());
+                let mut fcard = self.card(palette);
+                if self.state.config.file_rules.is_empty() {
+                    fcard = fcard.child(
+                        EmptyState::new(
+                            palette,
+                            "settings-folder-rules-empty",
+                            "settings-folder-rules-empty",
+                            Icon::Window,
+                            text(lang, "Правил для папок пока нет"),
+                        )
+                        .text(text(
+                            lang,
+                            "Правило для папки создаётся из окна выбора: при открытии файла отметьте «Запоминать для этой папки».",
+                        )),
+                    );
+                } else {
+                    for idx in 0..self.state.config.file_rules.len() {
+                        if idx > 0 {
+                            fcard = fcard.child(self.divider(palette));
+                        }
+                        fcard = fcard.child(div().h(zp(zoom, 9.0)).flex_none());
+                        fcard = fcard.child(self.file_rule_row(palette, idx, cx));
+                    }
+                    fcard = fcard.child(div().h(zp(zoom, 8.0)).flex_none());
+                }
+                col = col.child(fcard);
+            }
+            2 => {
+                col = col.child(self.group_label(palette, text(lang, "Проверка ссылки")));
+                col = col.child(div().h(zp(zoom, 6.0)).flex_none());
+                col = col.child(self.test_section(palette, cx));
+            }
+            _ => {
+                col = col.child(self.group_label(palette, text(lang, "Правила для сайтов")));
+                col = col.child(div().h(zp(zoom, 6.0)).flex_none());
+                let mut card = self.card(palette);
+                if self.state.config.rules.is_empty() {
+                    card = card.child(
+                        EmptyState::new(
+                            palette,
+                            "settings-rules-empty",
+                            "settings-rules-empty",
+                            Icon::Window,
+                            text(lang, "Правил пока нет"),
+                        )
+                        .text(text(
+                            lang,
+                            "Добавьте правило, чтобы сайт открывался сразу в нужном браузере.",
+                        )),
+                    );
+                } else {
+                    for idx in 0..self.state.config.rules.len() {
+                        if idx > 0 {
+                            card = card.child(self.divider(palette));
+                        }
+                        card = card.child(div().h(zp(zoom, 9.0)).flex_none());
+                        card = card.child(self.rule_row(palette, idx, cx));
+                    }
+                    card = card.child(div().h(zp(zoom, 8.0)).flex_none());
+                }
+                col = col.child(card);
+                col = col.child(div().h(zp(zoom, 10.0)).flex_none());
+                let add = self.text_btn(
                     palette,
-                    "settings-rules-empty",
-                    "settings-rules-empty",
-                    Icon::Window,
-                    text(lang, "Правил пока нет"),
-                )
-                .text(text(
-                    lang,
-                    "Добавьте правило, чтобы сайт открывался сразу в нужном браузере.",
-                )),
-            );
-        } else {
-            for idx in 0..self.state.config.rules.len() {
-                if idx > 0 {
-                    card = card.child(self.divider(palette));
-                }
-                card = card.child(div().h(zp(zoom, 9.0)).flex_none());
-                card = card.child(self.rule_row(palette, idx, cx));
+                    "add-rule",
+                    ElementId::from("settings-add-rule"),
+                    text(lang, "Добавить правило…").to_string(),
+                    false,
+                    false,
+                    cx,
+                    |this, window, cx| this.apply_row_action(RowAction::AddRule, window, cx),
+                );
+                col = col.child(div().w_full().flex().child(add));
             }
-            card = card.child(div().h(zp(zoom, 8.0)).flex_none());
         }
-        col = col.child(card);
-        col = col.child(div().h(zp(zoom, 10.0)).flex_none());
-        let add = self.text_btn(
-            palette,
-            "add-rule",
-            ElementId::from("settings-add-rule"),
-            text(lang, "Добавить правило…").to_string(),
-            false,
-            false,
-            cx,
-            |this, window, cx| this.apply_row_action(RowAction::AddRule, window, cx),
-        );
-        col = col.child(div().w_full().flex().child(add));
-        col = col.child(div().h(zp(zoom, 14.0)).flex_none());
-        col = col.child(self.group_label(palette, text(lang, "Правила для папок")));
-        col = col.child(div().h(zp(zoom, 6.0)).flex_none());
-        let mut fcard = self.card(palette);
-        if self.state.config.file_rules.is_empty() {
-            fcard = fcard.child(
-                EmptyState::new(palette, "settings-folder-rules-empty", "settings-folder-rules-empty", Icon::Window, text(lang, "Правил для папок пока нет"))
-                    .text(text(lang, "Правило для папки создаётся из окна выбора: при открытии файла отметьте «Запоминать для этой папки».")),
-            );
-        } else {
-            for idx in 0..self.state.config.file_rules.len() {
-                if idx > 0 {
-                    fcard = fcard.child(self.divider(palette));
-                }
-                fcard = fcard.child(div().h(zp(zoom, 9.0)).flex_none());
-                fcard = fcard.child(self.file_rule_row(palette, idx, cx));
-            }
-            fcard = fcard.child(div().h(zp(zoom, 8.0)).flex_none());
-        }
-        col = col.child(fcard);
-        col = col.child(div().h(zp(zoom, 14.0)).flex_none());
-        col = col.child(self.group_label(palette, text(lang, "Проверка ссылки")));
-        col = col.child(div().h(zp(zoom, 6.0)).flex_none());
-        col = col.child(self.test_section(palette, cx));
         col.into_any_element()
     }
 
@@ -1128,23 +1149,26 @@ impl SettingsView {
             170.0,
         );
         let dim = !rule.enabled;
-        let mut text_c = div().flex_1().min_w(zp(zoom, 0.0)).flex().flex_col();
-        text_c = text_c.child(
-            self.txt(
+        // Узкая правая колонка (как у разделов «Настроек»): шаблон и кнопки
+        // порядка/меню в первой строке, статус с целью и переключатель — во
+        // второй, чтобы текст не сжимался рельсом из четырёх кнопок.
+        let pattern_text = self
+            .txt(
                 palette,
                 TextRole::semibold(14.0),
                 14.0,
                 if dim { palette.faint } else { palette.text },
                 rule.pattern.clone(),
             )
-            .truncate(),
-        );
+            .flex_1()
+            .min_w(zp(zoom, 0.0))
+            .truncate();
         let mut line2 = div()
             .w_full()
             .flex()
             .flex_row()
             .items_center()
-            .gap(zp(zoom, 6.0));
+            .gap(zp(zoom, RAIL_GAP));
         if badge_label != text(lang, "Доступен") {
             line2 =
                 line2.child(self.status_dot_text(palette, Some((badge_label, badge_tone)), zoom));
@@ -1161,7 +1185,6 @@ impl SettingsView {
             .min_w(zp(zoom, 0.0))
             .truncate(),
         );
-        text_c = text_c.child(line2);
         let up_btn = self.icon_btn(
             palette,
             &format!("rule-{idx}-up"),
@@ -1197,6 +1220,9 @@ impl SettingsView {
                 this.apply_row_action(RowAction::ToggleRule(idx), window, cx);
             },
         );
+        // Дорожка кита занимает слот 46 px (см. `help_switch_row`): без слота
+        // `Switch` с `w_full` съедает всю строку и текст цели пропадает.
+        let line2 = line2.child(div().w(zp(zoom, 46.0)).flex_none().child(sw));
         let more_focus = self.focus_for(&format!("rule-{idx}-more"), cx);
         let more = anvil_gpui::IconButton::at(
             palette,
@@ -1220,24 +1246,21 @@ impl SettingsView {
         div()
             .w_full()
             .flex()
-            .flex_row()
-            .items_center()
-            .gap(zp(zoom, 8.0))
-            .child(text_c)
+            .flex_col()
+            .gap(zp(zoom, 4.0))
             .child(
                 div()
-                    .w(zp(zoom, RAIL_WIDE_W))
-                    .flex_none()
+                    .w_full()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .justify_end()
                     .gap(zp(zoom, RAIL_GAP))
+                    .child(pattern_text)
                     .child(up_btn)
                     .child(down_btn)
-                    .child(sw)
                     .child(more),
             )
+            .child(line2)
     }
 
     fn file_rule_row(&mut self, palette: Palette, idx: usize, cx: &mut Context<Self>) -> Div {
@@ -1351,6 +1374,9 @@ impl SettingsView {
                 }
             },
         );
+        // Узкая правая колонка (как у разделов «Настроек»): поле адреса во
+        // всю ширину, кнопка «Открыть» отдельной строкой под ним — иначе
+        // длинный адрес в моно-поле обрезался бы началом.
         let mut col = div().w_full().flex().flex_col();
         col = col.child(
             div()
@@ -1364,14 +1390,21 @@ impl SettingsView {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(zp(zoom, 12.0))
                 .child(
                     div()
-                        .flex_1()
+                        .w_full()
                         .min_w(zp(zoom, 0.0))
                         .h(zp(zoom, 30.0))
                         .child(self.test_url_input.clone()),
-                )
+                ),
+        );
+        col = col.child(div().h(zp(zoom, 8.0)).flex_none());
+        col = col.child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .justify_end()
                 .child(open_btn),
         );
         col = col.child(div().h(zp(zoom, 10.0)).flex_none());
@@ -1482,52 +1515,94 @@ impl SettingsView {
         col
     }
 
-    /// Выбор раздела третьей вкладки из левого списка: меняет только поле
-    /// выбора и сбрасывает прокрутку правой панели к началу. Действие
+    /// Выбор раздела из левого списка: меняет только поле выбора своей
+    /// вкладки и сбрасывает прокрутку правой панели к началу. Действие
     /// идемпотентно (установка того же раздела), поэтому клик, Enter/Space
     /// и a11y-Click могут идти разными каналами без двойного эффекта.
-    fn select_program_section(&mut self, idx: usize, cx: &mut Context<Self>) {
-        self.state.program_section = idx;
+    fn select_section(&mut self, list: SectionList, idx: usize, cx: &mut Context<Self>) {
+        match list {
+            SectionList::Program => self.state.program_section = idx,
+            SectionList::Rules => self.state.rules_section = idx,
+        }
         self.scroll.scroll_to_top_of_item(0);
         cx.notify();
     }
 
-    /// Левый короткий вертикальный список разделов третьей вкладки:
-    /// «Оформление», «Поведение», «Данные», «Обновления». Список не
-    /// прокручивается — прокрутка только у правой панели контента.
+    /// Левый короткий вертикальный список разделов (общий вид для вкладок
+    /// «Настройки» и «Правила»): не прокручивается — прокрутка только у
+    /// правой панели контента.
+    fn render_section_list(
+        &mut self,
+        palette: Palette,
+        list: SectionList,
+        labels: &[&'static str],
+        id_prefix: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let zoom = self.zoom;
+        let mut col = div()
+            .w(zp(zoom, 112.0))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(zp(zoom, 2.0));
+        for (idx, label_key) in labels.iter().enumerate() {
+            col = col.child(self.section_item(palette, list, idx, label_key, id_prefix, cx));
+        }
+        col
+    }
+
+    /// Список разделов третьей вкладки («Настройки»): «Оформление»,
+    /// «Поведение», «Данные», «Обновления».
     pub(crate) fn render_program_sections(
         &mut self,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let zoom = self.zoom;
-        div()
-            .w(zp(zoom, 112.0))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(zp(zoom, 2.0))
-            .child(self.program_section_item(palette, 0, cx))
-            .child(self.program_section_item(palette, 1, cx))
-            .child(self.program_section_item(palette, 2, cx))
-            .child(self.program_section_item(palette, 3, cx))
+        self.render_section_list(
+            palette,
+            SectionList::Program,
+            &["Оформление", "Поведение", "Данные", "Обновления"],
+            "settings",
+            cx,
+        )
     }
 
-    fn program_section_item(
+    /// Список разделов вкладки «Правила»: «Сайты», «Папки», «Проверка».
+    pub(crate) fn render_rules_sections(
         &mut self,
         palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.render_section_list(
+            palette,
+            SectionList::Rules,
+            &["Сайты", "Папки", "Проверка"],
+            "settings-rules",
+            cx,
+        )
+    }
+
+    fn section_item(
+        &mut self,
+        palette: Palette,
+        list: SectionList,
         idx: usize,
+        label_key: &'static str,
+        id_prefix: &'static str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let zoom = self.zoom;
         let lang = self.state.lang;
-        let label = match idx {
-            1 => text(lang, "Поведение"),
-            2 => text(lang, "Данные"),
-            3 => text(lang, "Обновления"),
-            _ => text(lang, "Оформление"),
+        let label = text(lang, label_key);
+        let selected = match list {
+            SectionList::Program => self.state.program_section == idx,
+            SectionList::Rules => self.state.rules_section == idx,
         };
-        let selected = self.state.program_section == idx;
+        let focus = match list {
+            SectionList::Program => self.section_handles[idx].clone(),
+            SectionList::Rules => self.rules_section_handles[idx].clone(),
+        };
         let (text_color, dot_color, role) = if selected {
             (palette.text, palette.accent, TextRole::semibold(12.5))
         } else {
@@ -1539,7 +1614,7 @@ impl SettingsView {
             palette.hover
         };
         let mut el = div()
-            .id(ElementId::from(format!("settings-section-{idx}")))
+            .id(ElementId::from(format!("{id_prefix}-section-{idx}")))
             .role(Role::Button)
             .aria_label(label.to_string())
             .aria_selected(selected)
@@ -1554,7 +1629,7 @@ impl SettingsView {
             .rounded(zp(zoom, 7.0))
             .cursor_pointer()
             .focusable()
-            .track_focus(&self.section_handles[idx])
+            .track_focus(&focus)
             .child(
                 div()
                     .w(zp(zoom, 3.0))
@@ -1592,18 +1667,18 @@ impl SettingsView {
         el = el.hover(move |s| s.bg(color_of(hover_bg)));
         let el = anvil_gpui::focus_ring(el, &palette);
         let el = el.on_click(cx.listener(move |this, _e: &ClickEvent, _w, cx| {
-            this.select_program_section(idx, cx);
+            this.select_section(list, idx, cx);
         }));
         let el = el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, _w, cx| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                this.select_program_section(idx, cx);
+                this.select_section(list, idx, cx);
                 cx.stop_propagation();
             }
         }));
         let weak = cx.entity().downgrade();
         el.on_a11y_action(AccessibleAction::Click, move |_data, window, cx| {
             let _ = weak.update(cx, |this, cx| {
-                this.select_program_section(idx, cx);
+                this.select_section(list, idx, cx);
                 let _ = window;
             });
         })

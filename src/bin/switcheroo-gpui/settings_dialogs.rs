@@ -1400,16 +1400,24 @@ impl anvil_gpui::gpui::Render for SettingsView {
                 )
                 .child(div().h(zp(zoom, 8.0)).flex_none());
         }
-        let tab_content = match self.state.tab {
-            1 => self.render_rules_tab(palette, cx),
-            2 => self.render_program_tab(palette, window, cx),
-            _ => self.render_browsers_tab(palette, cx),
+        let split_content = match self.state.tab {
+            1 => {
+                let sections = self.render_rules_sections(palette, cx);
+                let content = self.render_rules_tab(palette, cx);
+                Some((sections, content))
+            }
+            2 => {
+                let sections = self.render_program_sections(palette, cx);
+                let content = self.render_program_tab(palette, window, cx);
+                Some((sections, content))
+            }
+            _ => None,
         };
-        if self.state.tab == 2 {
-            // Третья вкладка: короткий вертикальный список разделов слева
-            // (не прокручивается), контент выбранного раздела справа — у него
-            // своя прокрутка, чтобы список разделов оставался на месте.
-            // Баннер обновления выше остаётся как есть.
+        if let Some((sections, tab_content)) = split_content {
+            // Вкладки «Правила» и «Настройки»: короткий вертикальный список
+            // разделов слева (не прокручивается), контент выбранного раздела
+            // справа — у него своя прокрутка, чтобы список разделов оставался
+            // на месте. Баннер обновления выше остаётся как есть.
             inner = inner.child(
                 div()
                     .w_full()
@@ -1418,7 +1426,7 @@ impl anvil_gpui::gpui::Render for SettingsView {
                     .flex()
                     .flex_row()
                     .gap(zp(zoom, 10.0))
-                    .child(self.render_program_sections(palette, cx))
+                    .child(sections)
                     .child(
                         div()
                             .id(ElementId::from("settings-scroll"))
@@ -1431,6 +1439,7 @@ impl anvil_gpui::gpui::Render for SettingsView {
                     ),
             );
         } else {
+            let tab_content = self.render_browsers_tab(palette, cx);
             inner = inner.child(
                 div()
                     .id(ElementId::from("settings-scroll"))

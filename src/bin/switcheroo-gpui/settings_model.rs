@@ -60,6 +60,9 @@ pub(crate) struct SettingsState {
     /// Выбранный раздел третьей вкладки («Настройки») в левом списке:
     /// 0 — «Оформление», 1 — «Поведение», 2 — «Данные», 3 — «Обновления».
     pub program_section: usize,
+    /// Выбранный раздел вкладки «Правила» в левом списке: 0 — «Сайты»,
+    /// 1 — «Папки», 2 — «Проверка» (как `program_section` у «Настроек»).
+    pub rules_section: usize,
     pub test_url: String,
     pub test_source_exe: String,
     pub test_running_names: HashSet<String>,
@@ -112,6 +115,7 @@ impl SettingsState {
             rows,
             tab: 0,
             program_section: 0,
+            rules_section: 0,
             test_url: "https://ru.youtube.com/watch".to_string(),
             test_source_exe: String::new(),
             test_running_names: crate::running::snapshot_running_names(),
@@ -170,6 +174,7 @@ impl SettingsState {
             rows,
             tab,
             program_section: 0,
+            rules_section: 0,
             test_url: "https://ru.youtube.com/watch".to_string(),
             test_source_exe: String::new(),
             test_running_names: HashSet::new(),
