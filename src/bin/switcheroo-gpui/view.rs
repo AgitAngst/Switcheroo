@@ -2115,6 +2115,10 @@ impl Render for PickerView {
                         cx.stop_propagation();
                     }
                 }))
+                // Во время правки favicon не показываем и слот под него не
+                // резервируем: поле занимает всю ширину строки — с теми же
+                // боковыми границами, что остальное содержимое шапки (поле 14
+                // корня окна), без сдвига на слот фавиконки.
                 .child(
                     div()
                         .h(zp(zoom, HEADER_EDIT_H))
@@ -2122,8 +2126,6 @@ impl Render for PickerView {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .child(self.render_header_favicon(zoom))
-                        .child(div().w(zp(zoom, 6.0)).flex_none())
                         .child(
                             div()
                                 .flex_1()
