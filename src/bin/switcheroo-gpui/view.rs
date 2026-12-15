@@ -25,7 +25,7 @@ use anvil_gpui::typography::{BODY, Role as TextRole};
 use anvil_gpui::{Button, EmptyState, IconButton, Lang, TextInput, Tone};
 
 use crate::browsers::{self, normalize_exe};
-use crate::config::LangCfg;
+use crate::config::{LangCfg, PickerDensity};
 use crate::data::{self, TIE_LINE_MAX_CHARS};
 use crate::favicon::{self, FaviconLookup};
 use crate::model::{
@@ -34,6 +34,7 @@ use crate::model::{
     PickerState, Segment, URL_EDIT_ERROR_H, WARNING_ZONE_H,
 };
 use crate::profiles::{self, Choice, ChoiceKind};
+use crate::settings_data::{fill1, text};
 use data::tr_key;
 
 fn col(color: anvil_gpui::gpui::Rgba) -> Hsla {
@@ -63,6 +64,27 @@ enum ClickAction {
     RowMask(usize),
     RowExpand(usize),
     RowFolder(usize),
+    UpdateInstall,
+    UpdateSkip(String),
+    UpdateLater,
+    UpdateRestart,
+    UpdateHide,
+    UpdateRetry,
+}
+
+/// Состояние баннера обновления в окне выбора (строка — дословно как в
+/// настройках; версия нужна только кнопке пропуска).
+#[derive(PartialEq)]
+enum UpdateBannerKind {
+    Available(String),
+    Downloading,
+    Ready,
+    FailedRetry,
+}
+
+struct UpdateBannerInfo {
+    line: String,
+    kind: UpdateBannerKind,
 }
 
 #[derive(Clone)]
@@ -230,6 +252,12 @@ pub(crate) struct PickerView {
     focus_error_choose: FocusHandle,
     focus_save_retry: FocusHandle,
     focus_save_close: FocusHandle,
+    focus_update_install: FocusHandle,
+    focus_update_skip: FocusHandle,
+    focus_update_later: FocusHandle,
+    focus_update_restart: FocusHandle,
+    focus_update_hide: FocusHandle,
+    focus_update_retry: FocusHandle,
     row_focus: HashMap<String, FocusHandle>,
     help_handles: Vec<FocusHandle>,
     search_input: Entity<TextInput>,
@@ -241,6 +269,8 @@ pub(crate) struct PickerView {
     favicon_key: String,
     favicon_rgba: Option<Vec<u8>>,
     favicon_gen: u64,
+    updater: Option<anvil_update::Updater>,
+    update_restart_error: Option<String>,
 }
 
 impl Drop for PickerView {
@@ -284,6 +314,12 @@ impl PickerView {
         let focus_error_choose = tab_stop_handle(cx);
         let focus_save_retry = tab_stop_handle(cx);
         let focus_save_close = tab_stop_handle(cx);
+        let focus_update_install = tab_stop_handle(cx);
+        let focus_update_skip = tab_stop_handle(cx);
+        let focus_update_later = tab_stop_handle(cx);
+        let focus_update_restart = tab_stop_handle(cx);
+        let focus_update_hide = tab_stop_handle(cx);
+        let focus_update_retry = tab_stop_handle(cx);
         let help_count = crate::help_items().len();
         let help_handles: Vec<FocusHandle> =
             (0..=help_count).map(|_| tab_stop_handle(cx)).collect();
@@ -351,6 +387,12 @@ impl PickerView {
             focus_error_choose,
             focus_save_retry,
             focus_save_close,
+            focus_update_install,
+            focus_update_skip,
+            focus_update_later,
+            focus_update_restart,
+            focus_update_hide,
+            focus_update_retry,
             row_focus: HashMap::new(),
             help_handles,
             search_input,
@@ -362,7 +404,49 @@ impl PickerView {
             favicon_key: String::new(),
             favicon_rgba: None,
             favicon_gen: 0,
+            updater: None,
+            update_restart_error: None,
         };
+        if !view.state.demo {
+            // Проверка обновлений при открытии окна выбора — фоном, как в
+            // SettingsView::new; окно показа не ждёт. Уборка следов прошлого
+            // обновления уже идёт один раз в run_app при старте процесса,
+            // повторно на каждое создание вида (IPC-пересоздание) её не зовём:
+            // она снесла бы папку загрузки идущей установки.
+            let updater =
+                anvil_update::Updater::with_repaint(crate::updates_gpui::updater_config(), || {});
+            if view.state.config.check_updates {
+                updater.check(
+                    view.state.config.prerelease,
+                    view.state.config.skip_version.as_deref(),
+                    false,
+                );
+            }
+            view.updater = Some(updater.clone());
+            cx.spawn(async move |this, cx| {
+                let mut last = updater.state();
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(1))
+                        .await;
+                    let state = updater.state();
+                    if state != last {
+                        last = state;
+                        if this
+                            .update(cx, |view, cx| {
+                                view.updater = Some(updater.clone());
+                                view.refresh_update_banner();
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            })
+            .detach();
+        }
         view.ensure_row_focus(cx);
         if view.state.favicon_seed {
             let rgba = synthetic_favicon_rgba();
@@ -398,6 +482,101 @@ impl PickerView {
         } else {
             self.root_focus.focus(window, cx);
         }
+    }
+
+    /// Баннер обновления для окна выбора: те же строки и состояния, что у
+    /// `update_banner` в настройках, но без проверки/ошибки проверки —
+    /// в окне выбора они не показываются никогда. `None` — баннера нет
+    /// (ещё не проверяли, актуально, проверка идёт/упала, пользователь
+    /// нажал «Позже»/«Скрыть»).
+    fn update_banner_info(&self) -> Option<UpdateBannerInfo> {
+        let updater = self.updater.as_ref()?;
+        let lang = self.state.lang;
+        let ru = lang == LangCfg::Ru;
+        let info = match updater.state() {
+            anvil_update::State::Available(update) if !updater.dismissed() => {
+                let version = update.version.to_string();
+                UpdateBannerInfo {
+                    line: format!(
+                        "{} v{} ({})",
+                        text(lang, "Доступно обновление"),
+                        version,
+                        env!("CARGO_PKG_VERSION")
+                    ),
+                    kind: UpdateBannerKind::Available(version),
+                }
+            }
+            anvil_update::State::Downloading {
+                update,
+                done,
+                total,
+            } => {
+                let pct = if total > 0 {
+                    ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+                } else {
+                    0.0
+                };
+                UpdateBannerInfo {
+                    line: format!(
+                        "{} {pct:.0}%",
+                        fill1(
+                            text(lang, "Загрузка обновления v{}…"),
+                            &update.version.to_string()
+                        )
+                    ),
+                    kind: UpdateBannerKind::Downloading,
+                }
+            }
+            anvil_update::State::Ready { update, .. } if !updater.dismissed() => {
+                // Ошибка перезапуска в пикере тоста нет — та же строка
+                // «Не удалось перезапуститься: …» становится текстом баннера.
+                let line = match &self.update_restart_error {
+                    Some(err) => err.clone(),
+                    None => format!(
+                        "{} — {}",
+                        text(lang, "Обновление установлено"),
+                        fill1(
+                            text(lang, "Перезапустите программу, чтобы перейти на v{}"),
+                            &update.version.to_string()
+                        )
+                    ),
+                };
+                UpdateBannerInfo {
+                    line,
+                    kind: UpdateBannerKind::Ready,
+                }
+            }
+            anvil_update::State::Failed {
+                update: Some(update),
+                error,
+            } if !updater.dismissed() => UpdateBannerInfo {
+                line: format!(
+                    "{} v{}: {}",
+                    text(lang, "Обновление не удалось"),
+                    update.version,
+                    anvil_update::errors::describe(&error, ru)
+                ),
+                kind: UpdateBannerKind::FailedRetry,
+            },
+            _ => return None,
+        };
+        Some(info)
+    }
+
+    /// Пересчитать зону баннера в состоянии: от неё `desired_height` и
+    /// живой resize в рендере растят/ужимают окно. Зовётся опросом updater,
+    /// обработчиками кнопок и в начале рендера (синхронность текста и высоты).
+    fn refresh_update_banner(&mut self) {
+        let Some(info) = self.update_banner_info() else {
+            self.state.update_banner_zone_h = 0.0;
+            return;
+        };
+        let has_buttons = info.kind != UpdateBannerKind::Downloading;
+        self.state.update_banner_zone_h = crate::updates_gpui::picker_banner_zone_height(
+            info.line.chars().count(),
+            has_buttons,
+            self.state.config.picker_density == PickerDensity::Large,
+        );
     }
 
     fn ensure_row_focus(&mut self, cx: &mut Context<Self>) {
@@ -731,6 +910,54 @@ impl PickerView {
                 {
                     browsers::open_browser_folder(&browser.exe, browser.exists);
                 }
+            }
+            ClickAction::UpdateInstall | ClickAction::UpdateRetry => {
+                if let Some(u) = &self.updater {
+                    u.install();
+                }
+                self.refresh_update_banner();
+                cx.notify();
+            }
+            ClickAction::UpdateSkip(version) => {
+                self.state.config.skip_version = Some(version);
+                // Тот же путь записи, что у запомненного правила в пикере;
+                // отказ записи окна выбора не блокирует (как отказ MRU).
+                if let Err(err) = self.state.config.save() {
+                    eprintln!("switcheroo-gpui: could not save skipped update version: {err}");
+                }
+                if let Some(u) = &self.updater {
+                    u.dismiss();
+                }
+                self.refresh_update_banner();
+                cx.notify();
+            }
+            ClickAction::UpdateLater | ClickAction::UpdateHide => {
+                if let Some(u) = &self.updater {
+                    u.dismiss();
+                }
+                self.refresh_update_banner();
+                cx.notify();
+            }
+            ClickAction::UpdateRestart => {
+                let lang = self.state.lang;
+                let result = self.updater.as_ref().map(|u| u.restart());
+                match result {
+                    Some(Ok(())) => {
+                        // Новая версия запущена; окно закрываем тем же путём,
+                        // что picker закрывает себя, приложение выходит.
+                        self.close_window(window);
+                        return;
+                    }
+                    Some(Err(err)) => {
+                        self.update_restart_error = Some(format!(
+                            "{}: {err}",
+                            text(lang, "Не удалось перезапуститься")
+                        ));
+                    }
+                    None => {}
+                }
+                self.refresh_update_banner();
+                cx.notify();
             }
         }
     }
@@ -1073,6 +1300,12 @@ impl PickerView {
             &self.focus_error_choose,
             &self.focus_save_retry,
             &self.focus_save_close,
+            &self.focus_update_install,
+            &self.focus_update_skip,
+            &self.focus_update_later,
+            &self.focus_update_restart,
+            &self.focus_update_hide,
+            &self.focus_update_retry,
         ]
         .iter()
         .any(|h| h.is_focused(window))
@@ -1624,6 +1857,156 @@ impl PickerView {
         }
     }
 
+    /// Карточка баннера обновления (та же поверхность, что в настройках,
+    /// но в узком окне выбора текст — строкой сверху, кнопки — строкой под
+    /// ним: в одну строку с тремя кнопками текст не помещается). Высота
+    /// карточки — из зоны состояния минус зазор 8 под ней.
+    fn render_update_banner(
+        &self,
+        palette: Palette,
+        zoom: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<anvil_gpui::gpui::AnyElement> {
+        let info = self.update_banner_info()?;
+        let lang = self.state.lang;
+        let zone_h = self.state.update_banner_zone_h;
+        if zone_h <= 0.0 {
+            return None;
+        }
+        let text_color = match &info.kind {
+            UpdateBannerKind::Ready if self.update_restart_error.is_none() => palette.success,
+            UpdateBannerKind::Ready | UpdateBannerKind::FailedRetry => palette.danger,
+            _ => palette.text,
+        };
+        let mut card = div()
+            .h(zp(zoom, (zone_h - 8.0).max(0.0)))
+            .w_full()
+            .flex()
+            .flex_col()
+            .px(zp(zoom, 12.0))
+            .py(zp(zoom, 8.0))
+            .rounded(zp(zoom, 10.0))
+            .border_1()
+            .border_color(col(surface_border(&palette)))
+            .bg(col(palette.card))
+            .child(
+                kv_font(div().w_full(), TextRole::new(13.5), 13.5, zoom, text_color)
+                    .child(info.line.clone()),
+            );
+        let buttons: Option<anvil_gpui::gpui::AnyElement> = match &info.kind {
+            UpdateBannerKind::Available(version_ref) => {
+                let version = version_ref.clone();
+                Some(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(zp(zoom, 8.0))
+                        .child(
+                            Button::primary(
+                                palette,
+                                "picker-update-install",
+                                text(lang, "Установить"),
+                            )
+                            .focus(self.focus_update_install.clone())
+                            .on_click(cx, |this, window, cx| {
+                                this.handle_action(ClickAction::UpdateInstall, window, cx)
+                            }),
+                        )
+                        .child(
+                            Button::secondary(
+                                palette,
+                                "picker-update-skip",
+                                text(lang, "Пропустить эту версию"),
+                            )
+                            .focus(self.focus_update_skip.clone())
+                            .on_click(cx, move |this, window, cx| {
+                                this.handle_action(
+                                    ClickAction::UpdateSkip(version.clone()),
+                                    window,
+                                    cx,
+                                )
+                            }),
+                        )
+                        .child(
+                            Button::secondary(palette, "picker-update-later", text(lang, "Позже"))
+                                .focus(self.focus_update_later.clone())
+                                .on_click(cx, |this, window, cx| {
+                                    this.handle_action(ClickAction::UpdateLater, window, cx)
+                                }),
+                        )
+                        .into_any_element(),
+                )
+            }
+            UpdateBannerKind::Ready => Some(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(zp(zoom, 8.0))
+                    .child(
+                        Button::secondary(palette, "picker-update-later", text(lang, "Позже"))
+                            .focus(self.focus_update_later.clone())
+                            .on_click(cx, |this, window, cx| {
+                                this.handle_action(ClickAction::UpdateLater, window, cx)
+                            }),
+                    )
+                    .child(
+                        Button::primary(
+                            palette,
+                            "picker-update-restart",
+                            text(lang, "Перезапустить"),
+                        )
+                        .focus(self.focus_update_restart.clone())
+                        .on_click(cx, |this, window, cx| {
+                            this.handle_action(ClickAction::UpdateRestart, window, cx)
+                        }),
+                    )
+                    .into_any_element(),
+            ),
+            UpdateBannerKind::FailedRetry => Some(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(zp(zoom, 8.0))
+                    .child(
+                        Button::secondary(palette, "picker-update-hide", text(lang, "Скрыть"))
+                            .focus(self.focus_update_hide.clone())
+                            .on_click(cx, |this, window, cx| {
+                                this.handle_action(ClickAction::UpdateHide, window, cx)
+                            }),
+                    )
+                    .child(
+                        Button::primary(palette, "picker-update-retry", text(lang, "Повторить"))
+                            .focus(self.focus_update_retry.clone())
+                            .on_click(cx, |this, window, cx| {
+                                this.handle_action(ClickAction::UpdateRetry, window, cx)
+                            }),
+                    )
+                    .into_any_element(),
+            ),
+            UpdateBannerKind::Downloading => None,
+        };
+        if let Some(buttons) = buttons {
+            card = card
+                .child(div().h(zp(zoom, 6.0)).flex_none())
+                .child(buttons);
+        }
+        Some(
+            div()
+                .h(zp(zoom, zone_h))
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
     fn render_help_panel(
         &self,
         palette: Palette,
@@ -1673,6 +2056,10 @@ impl Render for PickerView {
             LangCfg::En => Lang::En,
         };
 
+        // Зону баннера пересчитываем до плана высоты: текст и высота окна
+        // всегда синхронны, даже если рендер пришёл не от опроса updater.
+        self.refresh_update_banner();
+
         // Высота окна следует за содержимым (в живом окне — с потолком монитора).
         let plan = self.state.window_plan();
         let desired = self.state.desired_height();
@@ -1706,6 +2093,13 @@ impl Render for PickerView {
         }
 
         let mut parts: Vec<anvil_gpui::gpui::AnyElement> = Vec::new();
+
+        // ── Баннер обновления (первым, над шапкой адреса) ─────────────────
+        // Виден на обычном экране и в состояниях окна выбора (пустой список,
+        // ошибка запуска, правка адреса); высоту даёт зона в состоянии.
+        if let Some(banner) = self.render_update_banner(palette, zoom, cx) {
+            parts.push(banner);
+        }
 
         // ── Шапка / правка адреса ──────────────────────────────────────────
         if self.state.editing_url {
