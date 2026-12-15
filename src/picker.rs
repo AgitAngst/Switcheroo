@@ -87,7 +87,7 @@ pub(crate) const BROWSER_RIGHT_ZONES_W: f32 = RIGHT_ZONES_W;
 const MAX_WINDOW_H: f32 = 720.0;
 
 /// Строки окна: ключ — русская строка, значение — английская.
-const STRINGS: &[(&str, &str)] = &[
+static STRINGS: anvil_ui::lang::Dict = anvil_ui::lang::Dict::new(&[
     ("Выберите браузер", "Choose a browser"),
     (
         "Выберите браузер — из приложения {}",
@@ -251,7 +251,7 @@ const STRINGS: &[(&str, &str)] = &[
     ),
     ("Открыть исходный адрес", "Open the original address"),
     ("После правила: {}", "After the rule: {}"),
-];
+]);
 
 /// Id поля поиска picker — по нему Ctrl+F/Ctrl+K передают фокус полю.
 fn search_id() -> egui::Id {
@@ -299,13 +299,7 @@ impl UrlEditError {
 }
 
 pub(crate) fn text(lang: Lang, key: &str) -> &str {
-    match lang {
-        Lang::Ru => key,
-        Lang::En => STRINGS
-            .iter()
-            .find(|(ru, _)| *ru == key)
-            .map_or(key, |(_, en)| en),
-    }
+    STRINGS.tr(lang, key)
 }
 
 /// Подпись слота под титулом picker: известный источник входа назван только
@@ -6637,7 +6631,8 @@ mod tests {
 
     #[test]
     fn every_string_has_english_translation() {
-        for (ru, en) in STRINGS {
+        assert!(STRINGS.problems().is_empty(), "{:?}", STRINGS.problems());
+        for (ru, en) in STRINGS.entries() {
             assert!(!en.is_empty(), "нет перевода: {ru}");
             assert_ne!(ru, en, "перевод совпадает с ключом: {ru}");
             assert_eq!(text(Lang::Ru, ru), *ru);
@@ -6677,10 +6672,7 @@ mod tests {
             "сканер ключей ничего не нашёл — он сломан"
         );
         for key in used {
-            assert!(
-                STRINGS.iter().any(|(ru, _)| *ru == key),
-                "нет перевода для «{key}»"
-            );
+            assert!(STRINGS.english(key).is_some(), "нет перевода для «{key}»");
         }
     }
 

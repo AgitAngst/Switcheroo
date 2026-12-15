@@ -1,5 +1,16 @@
 # Switcheroo — HANDOFF
 
+## Состояние 0.9.3 (15.12.2026)
+
+Строки переведены на `anvil_ui::lang::Dict` (`STRINGS` в `src/picker.rs` и
+`src/settings.rs`, тесты проверяют `Dict::problems()`), счётчики — на
+`anvil_ui::lang::plural` (`count_label` в `src/switcheroo_ui.rs`); версия **0.9.3**.
+Anvil: коммит `db9946e2d92cbfaadf61b0cdfe2240e873e851f3` в ветке `kit/i18n-dict`
+(от `kit/integration` 2786f82), `checks.py all` зелёный; Switcheroo закреплён на него
+(три крейта в `Cargo.toml`/`Cargo.lock`), `checks.py all` — 502 теста, fmt, clippy,
+zig; release exe пересобран (`target\release\switcheroo.exe`). Ветка Anvil `kit/i18n-dict`
+ещё не в GitHub: до пуша ревизия есть только в локальном кэше Cargo.
+
 ## Состояние 0.9.0 (13.12.2026)
 
 Локальная интеграция миграции на `anvil-d3d` завершена в `anvil/integration` (финальный

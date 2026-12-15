@@ -59,7 +59,7 @@ const HELP_PRERELEASE: &str =
     "Включите проверку при запуске, чтобы получать и предварительные версии.";
 const HELP_JOURNAL: &str = "Записывает время, источник, схему и хост адреса до и после подготовки, решившее правило или режим, цель (имя файла браузера) и итог запуска — локально, в journal.jsonl рядом с настройками (до 1 МиБ, со сдвинутой копией — до 2 МиБ). Путь, параметры и фрагмент адреса не пишутся; приватные и оконные запуски не записываются вовсе. Ошибка записи журнал молча пропускает и запуск не мешает.";
 
-const STRINGS: &[(&str, &str)] = &[
+static STRINGS: anvil_ui::lang::Dict = anvil_ui::lang::Dict::new(&[
     ("Браузеры", "Browsers"),
     ("Правила", "Rules"),
     ("Настройки", "Settings"),
@@ -567,16 +567,10 @@ const STRINGS: &[(&str, &str)] = &[
         "Правило перестанет открывать файлы из этой папки сразу в браузере.",
         "The rule will stop opening files from this folder directly in the browser.",
     ),
-];
+]);
 
 fn text(lang: Lang, key: &str) -> &str {
-    match lang {
-        Lang::Ru => key,
-        Lang::En => STRINGS
-            .iter()
-            .find(|(ru, _)| *ru == key)
-            .map_or(key, |(_, en)| en),
-    }
+    STRINGS.tr(lang, key)
 }
 
 /// Подставить один аргумент в шаблон перевода (`{}`).
@@ -7242,7 +7236,8 @@ mod tests {
 
     #[test]
     fn every_string_has_english_translation() {
-        for (ru, en) in STRINGS {
+        assert!(STRINGS.problems().is_empty(), "{:?}", STRINGS.problems());
+        for (ru, en) in STRINGS.entries() {
             assert!(!en.is_empty(), "нет перевода: {ru}");
             assert_ne!(ru, en, "перевод совпадает с ключом: {ru}");
             assert_eq!(text(Lang::Ru, ru), *ru);
@@ -7285,10 +7280,7 @@ mod tests {
             "сканер ключей ничего не нашёл — он сломан"
         );
         for key in used {
-            assert!(
-                STRINGS.iter().any(|(ru, _)| *ru == key),
-                "нет перевода для «{key}»"
-            );
+            assert!(STRINGS.english(key).is_some(), "нет перевода для «{key}»");
         }
     }
 
