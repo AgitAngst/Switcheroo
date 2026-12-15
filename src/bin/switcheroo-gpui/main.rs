@@ -361,10 +361,15 @@ fn run_app(
         } else {
             Zoom::P100
         };
+        // План — по содержимому; окну нужно содержимое плюс клиентская
+        // шапка кита (высота окна = plan + TITLEBAR_H, см. model).
         let bounds = plan.3.map(|[x, y]| {
             Bounds::new(
                 point(px(x), px(y)),
-                size(px(plan.0 * p.zoom), px(plan.1 * p.zoom)),
+                size(
+                    px(plan.0 * p.zoom),
+                    px(model::window_h_with_titlebar(plan.1) * p.zoom),
+                ),
             )
         });
         (
@@ -375,16 +380,17 @@ fn run_app(
                     "Switcheroo".into()
                 },
                 width: plan.0,
-                height: plan.1,
+                height: model::window_h_with_titlebar(plan.1),
                 min_width: plan.0,
-                min_height: 180.0,
+                min_height: model::window_h_with_titlebar(180.0),
                 max_width: Some(plan.0),
-                max_height: Some(plan.2),
+                max_height: Some(model::window_h_with_titlebar(plan.2)),
                 bounds,
                 always_on_top: true,
                 skip_taskbar: true,
                 icon_path: embedded_icon_path(),
                 resizable: false,
+                client_chrome: true,
                 background: None,
                 zoom: zoom_enum,
             },
@@ -409,16 +415,17 @@ fn run_app(
                     "Switcheroo".into()
                 },
                 width: 440.0,
-                height: st.config.settings_window_height(),
+                height: model::window_h_with_titlebar(st.config.settings_window_height()),
                 min_width: 440.0,
-                min_height: 300.0,
+                min_height: model::window_h_with_titlebar(300.0),
                 max_width: Some(440.0),
-                max_height: Some(720.0),
+                max_height: Some(model::window_h_with_titlebar(720.0)),
                 bounds: None,
                 always_on_top: false,
                 skip_taskbar: false,
                 icon_path: embedded_icon_path(),
                 resizable: true,
+                client_chrome: true,
                 background: None,
                 zoom: zoom_enum,
             },

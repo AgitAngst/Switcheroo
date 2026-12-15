@@ -22,6 +22,19 @@ use crate::url_clean::CleanedUrl;
 pub(crate) const WIDTH: f32 = 440.0;
 pub(crate) const WIDTH_LARGE: f32 = 560.0;
 pub(crate) const MAX_WINDOW_H: f32 = 720.0;
+/// Высота клиентской шапки окон (базовые точки при 100 %): своя полоса
+/// кита над содержимым (`WindowConfig.client_chrome`), единая константа
+/// источника кита — здесь только имя. Все высоты в этой программе
+/// считаются по СОДЕРЖИМОМУ (формула пикера, сохранённая высота
+/// настроек 300..720); к запрашиваемому размеру окна шапка прибавляется
+/// на границах создания/ресайза окна ([`window_h_with_titlebar`]).
+pub(crate) const TITLEBAR_H: f32 = anvil_gpui::bootstrap::CLIENT_TITLEBAR_H;
+
+/// Полная высота окна (базовые точки) по высоте содержимого: содержимое
+/// плюс клиентская шапка. Единственная точка прибавления шапки к высоте.
+pub(crate) fn window_h_with_titlebar(content_h: f32) -> f32 {
+    content_h + TITLEBAR_H
+}
 pub(crate) const HEADER_H: f32 = 81.0;
 pub(crate) const HEADER_H_SEARCH: f32 = 94.0;
 pub(crate) const LIST_GAP_INNER: f32 = 2.0;
@@ -1298,7 +1311,12 @@ impl PickerState {
         Some((subject, browser.name.clone()))
     }
 
-    /// Пересчёт позиции/потолка окна: `(ширина, высота, потолок, позиция)`.
+    /// Пересчёт позиции/потолка окна: `(ширина, высота содержимого,
+    /// потолок содержимого, позиция)`. Значения — по содержимому (без
+    /// клиентской шапки); в расчёт места/потолка монитора уходит ПОЛНАЯ
+    /// высота окна (с шапкой), иначе окно у нижнего края/work area
+    /// уезжало бы шапкой за край, а потолок монитора пропускал бы
+    /// содержимое выше, чем помещается целиком с шапкой.
     pub(crate) fn window_plan(&self) -> (f32, f32, f32, Option<[f32; 2]>) {
         let width = self.width_base();
         let height = self.default_height();
@@ -1313,8 +1331,19 @@ impl PickerState {
                 cursor_placement::StartPlace::Last(self.config.picker_last_position)
             }
         };
-        let start = cursor_placement::picker_start(width, height, zoom, MAX_WINDOW_H, place);
-        (width, start.height, start.cap, start.position)
+        let start = cursor_placement::picker_start(
+            width,
+            window_h_with_titlebar(height),
+            zoom,
+            window_h_with_titlebar(MAX_WINDOW_H),
+            place,
+        );
+        (
+            width,
+            start.height - TITLEBAR_H,
+            start.cap - TITLEBAR_H,
+            start.position,
+        )
     }
 
     pub(crate) fn preview_line(&self, host: &str, browser: &str) -> String {
