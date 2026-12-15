@@ -1270,6 +1270,8 @@ impl anvil_gpui::gpui::Render for SettingsView {
         });
         let mut inner = div()
             .w_full()
+            .flex_1()
+            .min_h(px(0.0))
             .flex()
             .flex_col()
             .px(zp(zoom, 14.0))
@@ -1332,7 +1334,9 @@ impl anvil_gpui::gpui::Render for SettingsView {
             .bg(color_of(palette.bg))
             .on_key_down(cx.listener(Self::on_key_down))
             .child(inner);
-        // Scrim открытого Select (первый открытый).
+        // Scrim открытого Select (первый открытый). Панель списка в
+        // интерактивной фазе перекрывает мышь (occlude в ките), поэтому
+        // клик по пункту подложку не достигает; клик мимо — достигает.
         let open_select = self
             .selects
             .iter()

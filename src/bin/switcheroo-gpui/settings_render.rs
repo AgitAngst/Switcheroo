@@ -154,7 +154,9 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> IconButton {
         let lang = self.state.lang;
-        let name = format!("{}: {label_key}", text(lang, "Подробнее"));
+        // Имя кнопки — она же подсказка при наведении: подпись обязана быть
+        // на текущем языке, а не сырым русским ключом label_key.
+        let name = format!("{}: {}", text(lang, "Подробнее"), text(lang, label_key));
         let focus = self.focus_for(&format!("help-{label_key}"), cx);
         let key = label_key.to_string();
         IconButton::at(

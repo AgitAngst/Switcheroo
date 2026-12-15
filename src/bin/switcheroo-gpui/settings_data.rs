@@ -544,6 +544,17 @@ const STRINGS: &[(&str, &str)] = &[
         "Правило перестанет открывать файлы из этой папки сразу в браузере.",
         "The rule will stop opening files from this folder directly in the browser.",
     ),
+    ("Оформление", "Appearance"),
+    ("Обновления", "Updates"),
+    ("О программе", "About"),
+    ("Резервная копия", "Backup"),
+    ("Установить", "Install"),
+    ("Позже", "Later"),
+    ("Пропустить эту версию", "Skip this version"),
+    ("Сохранено", "Saved"),
+    ("Доступно обновление", "Update available"),
+    ("Проверять при запуске", "Check on startup"),
+    ("Предлагать пред-выпуски", "Offer pre-releases"),
 ];
 
 pub(crate) fn text(lang: LangCfg, key: &str) -> &str {

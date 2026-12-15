@@ -515,11 +515,12 @@ impl SettingsView {
         .on_close(cx, move |this, _window, cx| {
             this.close_select(ctl_id, _window, cx);
         });
+        // Без overflow_hidden: панель списка — deferred-слой поверх поля;
+        // клип на обёртке резал её область попадания, клик уходил вниз.
         div()
             .relative()
             .w(px(width * self.zoom))
             .flex_none()
-            .overflow_hidden()
             .on_children_prepainted(capture)
             .child(select)
             .into_any_element()
