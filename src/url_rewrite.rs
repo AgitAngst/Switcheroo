@@ -218,7 +218,9 @@ pub struct ProtocolPreset {
     pub example: &'static str,
 }
 
-/// Пресеты: Spotify, Zoom, Telegram. Шаблоны только https-форм адресов.
+/// Пресеты: Spotify, Zoom, Telegram, Steam, Twitch, Discord (Steam, Twitch и
+/// Discord добавлены 15.12.2026 по выбору владельца). Шаблоны — только
+/// https-формы адресов; замена — буквальная замена префикса адреса.
 pub const PROTOCOL_PRESETS: &[ProtocolPreset] = &[
     ProtocolPreset {
         name: "Spotify",
@@ -240,6 +242,33 @@ pub const PROTOCOL_PRESETS: &[ProtocolPreset] = &[
         find: "https://t.me/",
         replace: "tg://resolve?domain=",
         example: "https://t.me/example",
+    },
+    ProtocolPreset {
+        // Магазин и страницы Steam целиком уходят клиенту: steam://openurl/
+        // принимает любой адрес Steam, поэтому хвост ссылки не разбирается.
+        name: "Steam",
+        prefix: "steam://",
+        find: "https://store.steampowered.com",
+        replace: "steam://openurl/https://store.steampowered.com",
+        example: "https://store.steampowered.com/app/730/",
+    },
+    ProtocolPreset {
+        // Только каналы: канал — первый сегмент пути (twitch://stream/<имя>).
+        // Записи (/v/<id>) и клипы (/clip/) пресет не покрывает.
+        name: "Twitch",
+        prefix: "twitch://",
+        find: "https://www.twitch.tv/",
+        replace: "twitch://stream/",
+        example: "https://www.twitch.tv/example",
+    },
+    ProtocolPreset {
+        // Канал Discord: сервер и канал остаются в пути как есть
+        // (discord://discord.com/channels/<сервер>/<канал>).
+        name: "Discord",
+        prefix: "discord://",
+        find: "https://discord.com/channels/",
+        replace: "discord://discord.com/channels/",
+        example: "https://discord.com/channels/123456789/987654321",
     },
 ];
 
@@ -581,6 +610,15 @@ mod tests {
                 "zoomus://zoom.us/j/123?pwd=x",
             ),
             ("https://t.me/alice", "tg://resolve?domain=alice"),
+            (
+                "https://store.steampowered.com/app/730/",
+                "steam://openurl/https://store.steampowered.com/app/730/",
+            ),
+            ("https://www.twitch.tv/example", "twitch://stream/example"),
+            (
+                "https://discord.com/channels/123456789/987654321",
+                "discord://discord.com/channels/123456789/987654321",
+            ),
         ];
         for (preset, (url, want)) in PROTOCOL_PRESETS.iter().zip(cases) {
             let rw = rewrite(preset.find, preset.replace);
