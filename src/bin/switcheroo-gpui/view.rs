@@ -243,6 +243,18 @@ pub(crate) struct PickerView {
     favicon_gen: u64,
 }
 
+impl Drop for PickerView {
+    fn drop(&mut self) {
+        // Любое закрытие окна (X/Alt+F4/IPC-смена адреса) — как run_exit у egui:
+        // позиция Last сохраняется и без явного close_window.
+        Self::record_last_position_hwnd(
+            self.state.hwnd,
+            self.state.demo,
+            self.state.config.picker_position,
+        );
+    }
+}
+
 impl PickerView {
     pub(crate) fn new(
         state: PickerState,
@@ -251,6 +263,11 @@ impl PickerView {
         cx: &mut Context<Self>,
     ) -> Self {
         let palette = current_palette(cx, window);
+        let mut state = state;
+        #[cfg(windows)]
+        {
+            state.hwnd = anvil_gpui::taskbar::window_handle(window);
+        }
         let lang = state.lang;
         let root_focus = cx.focus_handle();
         let focus_pencil = tab_stop_handle(cx);
@@ -549,6 +566,30 @@ impl PickerView {
     fn close_window(&mut self, window: &mut Window) {
         self.record_last_position(window);
         window.remove_window();
+    }
+
+    fn record_last_position_hwnd(
+        hwnd: Option<isize>,
+        demo: bool,
+        position: crate::config::PickerPosition,
+    ) {
+        if demo || position != crate::config::PickerPosition::Last {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::RECT;
+            use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+            if let Some(hwnd) = hwnd {
+                let mut rect = RECT::default();
+                if unsafe { GetWindowRect(hwnd as _, &mut rect) } != 0
+                    && let Err(err) =
+                        crate::config::Settings::record_picker_last_position([rect.left, rect.top])
+                {
+                    eprintln!("switcheroo-gpui: could not save picker position: {err}");
+                }
+            }
+        }
     }
 
     fn record_last_position(&self, window: &mut Window) {
@@ -876,7 +917,7 @@ impl PickerView {
                 &browsers::current_env(),
             ) {
                 Ok(_child) => {
-                    self.launch_succeeded(&norm, &choice, false, window, cx);
+                    self.launch_succeeded(&norm, &choice, false, true, window, cx);
                 }
                 Err(err) => {
                     self.state.error = Some((browser.name.clone(), err.to_string()));
@@ -900,13 +941,13 @@ impl PickerView {
             &browsers::current_env(),
         ) {
             Ok(_child) => {
-                self.launch_succeeded(&norm, &choice, !privacy, window, cx);
+                self.launch_succeeded(&norm, &choice, !privacy, false, window, cx);
             }
             Err(err) => {
                 self.state.error = Some((browser.name.clone(), err.to_string()));
                 self.state.error_retry_privacy = false;
                 if self.state.config.journal_enabled && !privacy {
-                    self.journal_user_record(&norm, crate::journal::RESULT_FAILED);
+                    self.journal_user_record(&browser.exe, crate::journal::RESULT_FAILED);
                 }
                 cx.notify();
             }
@@ -924,7 +965,7 @@ impl PickerView {
             .or_else(|| self.state.original_url.clone())
             .unwrap_or_else(|| self.state.url.clone());
         crate::journal::record(&crate::journal::JournalEntry::now(
-            crate::journal::Source::Cli,
+            self.state.journal_origin,
             &before,
             &self.state.url,
             crate::journal::DECISION_USER,
@@ -942,12 +983,19 @@ impl PickerView {
         norm: &str,
         choice: &Choice,
         journal_it: bool,
+        app_launched: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.state.launched = true;
+        let browser_exe_now = self
+            .state
+            .browsers
+            .get(choice.browser)
+            .map(|b| b.exe.clone())
+            .unwrap_or_default();
         if journal_it {
-            self.journal_user_record(norm, crate::journal::RESULT_LAUNCHED);
+            self.journal_user_record(&browser_exe_now, crate::journal::RESULT_LAUNCHED);
         }
         self.state.mru.mark(&self.state.url.clone(), norm, choice);
         if let Err(err) = self.state.mru.save() {
@@ -973,6 +1021,11 @@ impl PickerView {
             } else {
                 let host = crate::rules::host_of(&self.state.url);
                 crate::config::upsert_rule(&mut self.state.config, &host, &browser_exe, stored);
+                // Запомненное правило воспроизводит только что сделанный запуск:
+                // окно приложения по предвыбору — тем же флагом (как egui).
+                if app_launched && let Some(remembered) = self.state.config.rules.first_mut() {
+                    remembered.app_window = true;
+                }
             }
             match self.state.config.save() {
                 Ok(()) => self.close_window(window),

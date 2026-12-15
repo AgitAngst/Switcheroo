@@ -128,6 +128,31 @@ fn acquire_or_exit_for(message: Option<&ipc::Incoming>) -> Result<(), ExitCode> 
 }
 
 #[allow(clippy::too_many_arguments)]
+fn journal_record_after(
+    config: &Settings,
+    origin: journal::Source,
+    raw_url: &str,
+    after_url: &str,
+    decision: &str,
+    rule_pattern: Option<&str>,
+    target_exe: Option<&str>,
+    result: &str,
+) {
+    if !config.journal_enabled {
+        return;
+    }
+    journal::record(&journal::JournalEntry::now(
+        origin,
+        raw_url,
+        after_url,
+        decision,
+        rule_pattern,
+        target_exe,
+        result,
+    ));
+}
+
+#[allow(clippy::too_many_arguments)]
 fn journal_record(
     config: &Settings,
     origin: journal::Source,
@@ -141,7 +166,8 @@ fn journal_record(
     if !config.journal_enabled {
         return;
     }
-    journal::record(&journal::JournalEntry::now(
+    journal_record_after(
+        config,
         origin,
         raw_url,
         &prepared.cleaned.url,
@@ -149,7 +175,7 @@ fn journal_record(
         rule_pattern,
         target_exe,
         result,
-    ));
+    );
 }
 
 /// Путь снимка: значение `--screenshot` — файл `.png` или каталог (тогда
@@ -348,9 +374,7 @@ fn run_app(
                 bounds,
                 always_on_top: true,
                 skip_taskbar: true,
-                icon_path: Some(
-                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/icon/app.ico"),
-                ),
+                icon_path: embedded_icon_path(),
                 resizable: false,
                 background: None,
                 zoom: zoom_enum,
@@ -384,9 +408,7 @@ fn run_app(
                 bounds: None,
                 always_on_top: false,
                 skip_taskbar: false,
-                icon_path: Some(
-                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/icon/app.ico"),
-                ),
+                icon_path: embedded_icon_path(),
                 resizable: true,
                 background: None,
                 zoom: zoom_enum,
@@ -651,18 +673,24 @@ fn direct_launch_app(
     target: &str,
     profile: Option<&rules::ProfileRef>,
     launch_url: &str,
-) -> Result<(), String> {
+) -> Result<(), (String, bool)> {
     let browser = full
         .iter()
         .find(|b| normalize_exe(&b.exe) == target)
-        .ok_or_else(|| format!("browser not found: {target}"))?;
+        .ok_or_else(|| (format!("browser not found: {target}"), false))?;
     if !browser.exists {
-        return Err(format!("browser executable missing: {}", browser.exe));
+        return Err((
+            format!("browser executable missing: {}", browser.exe),
+            false,
+        ));
     }
     let disc = discovered_for(config, browser);
     let prefs = config.profiles_for(target).cloned();
     let rule = synthetic_rule(target, profile.cloned());
-    let (_status, resolved) = profiles::resolve_rule(&rule, &disc, prefs.as_ref());
+    let (status, resolved) = profiles::resolve_rule(&rule, &disc, prefs.as_ref());
+    if status != profiles::RuleResolve::Launch {
+        return Err(("profile not found".into(), false));
+    }
     let is_custom = config
         .custom
         .iter()
@@ -670,10 +698,10 @@ fn direct_launch_app(
     match profiles::app_gate_resolved(&resolved, &disc, &browser.exe, is_custom, true) {
         profiles::AppGate::Allowed => {}
         profiles::AppGate::BlockedByContainer => {
-            return Err("app window in a container is unavailable".into());
+            return Err(("app window in a container is unavailable".into(), false));
         }
         profiles::AppGate::BlockedUnknownBrowser => {
-            return Err("app window is unavailable for this browser".into());
+            return Err(("app window is unavailable for this browser".into(), false));
         }
     }
     browsers::launch_app_choice(
@@ -683,7 +711,7 @@ fn direct_launch_app(
         &browsers::current_env(),
     )
     .map(|_| ())
-    .map_err(|e| e.to_string())
+    .map_err(|e| (e.to_string(), true))
 }
 
 fn route_outcome(
@@ -786,6 +814,7 @@ fn route_outcome(
             choice,
             empty_reason,
             app_preselect,
+            origin,
         );
         return RouteOutcome::Picker(Box::new(state));
     }
@@ -812,28 +841,28 @@ fn route_outcome(
                     let prefix = rule.protocol.as_deref().unwrap_or_default();
                     match url_rewrite::open_protocol_url(&proto_url, prefix) {
                         Ok(()) => {
-                            journal_record(
+                            journal_record_after(
                                 &config,
                                 origin,
                                 raw_url,
-                                &prepared,
+                                &proto_url,
                                 journal::DECISION_RULE,
                                 Some(&rule.pattern),
-                                Some(&rule.target),
+                                None,
                                 journal::RESULT_LAUNCHED,
                             );
                             return RouteOutcome::Done(0);
                         }
                         Err(err) => {
                             eprintln!("switcheroo-gpui: protocol launch failed: {err}");
-                            journal_record(
+                            journal_record_after(
                                 &config,
                                 origin,
                                 raw_url,
-                                &prepared,
+                                &proto_url,
                                 journal::DECISION_RULE,
                                 Some(&rule.pattern),
-                                Some(&rule.target),
+                                None,
                                 journal::RESULT_FAILED,
                             );
                             journal_record(
@@ -846,16 +875,7 @@ fn route_outcome(
                                 Some(&rule.target),
                                 journal::RESULT_PICKER,
                             );
-                            let preselect = preselect_choice(
-                                &picked,
-                                &config,
-                                &rule.target,
-                                rule.profile.as_ref(),
-                            );
-                            let (selected, choice) = match preselect {
-                                Some((i, c)) => (i, Some(c)),
-                                None => (0, None),
-                            };
+                            let (selected, choice) = (0, None);
                             let app_preselect = None;
                             let state = PickerState::live(
                                 prepared,
@@ -865,6 +885,7 @@ fn route_outcome(
                                 choice,
                                 empty_reason,
                                 app_preselect,
+                                origin,
                             );
                             return RouteOutcome::Picker(Box::new(state));
                         }
@@ -907,6 +928,7 @@ fn route_outcome(
                         choice,
                         empty_reason,
                         app_preselect,
+                        origin,
                     );
                     return RouteOutcome::Picker(Box::new(state));
                 }
@@ -986,6 +1008,7 @@ fn route_outcome(
                         profile.as_ref(),
                         &launch_url_direct,
                     )
+                    .map_err(|e| (e, false))
                 };
                 match direct_result {
                     Ok(()) => {
@@ -1006,7 +1029,7 @@ fn route_outcome(
                         }
                         return RouteOutcome::Done(0);
                     }
-                    Err(err) => {
+                    Err((err, spawned)) => {
                         eprintln!("switcheroo-gpui: direct launch failed: {err}");
                         if !app_window {
                             journal_record(
@@ -1041,7 +1064,10 @@ fn route_outcome(
                         {
                             prepared.staged_launch = outcome.picker_http_url();
                         }
-                        let app_preselect = if app_window {
+                        let app_preselect = if app_window
+                            && spawned
+                            && !failed.1.as_ref().is_some_and(|pr| pr.container.is_some())
+                        {
                             picked
                                 .iter()
                                 .position(|b| normalize_exe(&b.exe) == failed.0)
@@ -1060,6 +1086,7 @@ fn route_outcome(
                             choice,
                             empty_reason,
                             app_preselect,
+                            origin,
                         );
                         return RouteOutcome::Picker(Box::new(state));
                     }
@@ -1116,13 +1143,26 @@ fn route_outcome(
                 };
                 let app_preselect = if app_window {
                     preselect.as_ref().and_then(|pre| {
-                        picked
+                        if pre
+                            .profile
+                            .as_ref()
+                            .is_some_and(|pr| pr.container.is_some())
+                        {
+                            return None;
+                        }
+                        let idx = picked
                             .iter()
-                            .position(|b| normalize_exe(&b.exe) == pre.target)
-                            .map(|i| model::AppPreselectData {
-                                browser: i,
+                            .position(|b| normalize_exe(&b.exe) == pre.target)?;
+                        let is_custom = config
+                            .custom
+                            .iter()
+                            .any(|c| config::custom_norm(&c.command) == pre.target);
+                        profiles::app_window_supported(&picked[idx].exe, is_custom).then_some(
+                            model::AppPreselectData {
+                                browser: idx,
                                 profile: pre.profile.clone(),
-                            })
+                            },
+                        )
                     })
                 } else {
                     None
@@ -1135,12 +1175,32 @@ fn route_outcome(
                     choice,
                     empty_reason,
                     app_preselect,
+                    origin,
                 );
                 return RouteOutcome::Picker(Box::new(state));
             }
         }
     }
-    let state = PickerState::live(prepared, picked, config, 0, None, empty_reason, None);
+    journal_record(
+        &config,
+        origin,
+        raw_url,
+        &prepared,
+        journal::DECISION_PICKER,
+        None,
+        None,
+        journal::RESULT_PICKER,
+    );
+    let state = PickerState::live(
+        prepared,
+        picked,
+        config,
+        0,
+        None,
+        empty_reason,
+        None,
+        origin,
+    );
     RouteOutcome::Picker(Box::new(state))
 }
 
@@ -1385,6 +1445,9 @@ fn main() -> ExitCode {
                     .or_else(source_app::detect_source_exe),
             );
             message.force_picker = force_shift || has("--force-picker");
+            if let Err(code) = preflight_file_url(&mut message) {
+                return code;
+            }
             if let Err(code) = acquire_or_exit_for(Some(&message)) {
                 return code;
             }
@@ -1403,6 +1466,144 @@ fn main() -> ExitCode {
             run_app(None, Some(st), false, DialogKind::None, None)
         }
     }
+}
+
+/// Вид отказа локального файла для сообщения пользователю (как egui).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileRejectKind {
+    Disabled,
+    Folder,
+    Missing,
+}
+
+fn file_reject_text(kind: FileRejectKind, lang: config::LangCfg, path: &str) -> String {
+    let shown = elide_path_for_message(path);
+    match (kind, lang) {
+        (FileRejectKind::Disabled, config::LangCfg::Ru) => "Локальные файлы отключены.\n\nВключите «Открывать HTML-файлы» в разделе «Ссылки», чтобы открывать локальные файлы .html/.htm и адреса file:// в окне выбора.".to_string(),
+        (FileRejectKind::Disabled, config::LangCfg::En) => {
+            "Local files are disabled.\n\nTurn on “Open HTML files” under Links to open local .html/.htm files and file:// addresses in the picker.".to_string()
+        }
+        (FileRejectKind::Folder, config::LangCfg::Ru) => format!(
+            "Это папка, а не файл .html.\n\nНужен существующий локальный файл с расширением .html или .htm:\n{shown}"
+        ),
+        (FileRejectKind::Folder, config::LangCfg::En) => format!(
+            "This is a folder, not an .html file.\n\nAn existing local file with the .html or .htm extension is required:\n{shown}"
+        ),
+        (FileRejectKind::Missing, config::LangCfg::Ru) => format!(
+            "Файл не найден или не поддерживается.\n\nНужен существующий локальный файл .html или .htm (сетевые UNC-пути не принимаются):\n{shown}"
+        ),
+        (FileRejectKind::Missing, config::LangCfg::En) => format!(
+            "The file was not found or is not supported.\n\nAn existing local .html or .htm file is required (network UNC paths are rejected):\n{shown}"
+        ),
+    }
+}
+
+fn elide_path_for_message(path: &str) -> String {
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= 160 {
+        path.to_string()
+    } else {
+        format!(
+            "{}…{}",
+            chars[..78].iter().collect::<String>(),
+            chars[chars.len() - 78..].iter().collect::<String>()
+        )
+    }
+}
+
+/// Отказ локального файла на входе CLI: строка в журнал и диалог (релиз без консоли).
+fn notify_file_rejected(kind: FileRejectKind, lang: config::LangCfg, path: &str) {
+    match kind {
+        FileRejectKind::Disabled => {
+            eprintln!("switcheroo-gpui: local-file links are disabled in settings")
+        }
+        FileRejectKind::Folder => {
+            eprintln!("switcheroo-gpui: a folder is not a local .html file: {path}")
+        }
+        FileRejectKind::Missing => {
+            eprintln!("switcheroo-gpui: local file is missing or not allowed: {path}")
+        }
+    }
+    show_message_box(&file_reject_text(kind, lang, path));
+}
+
+fn show_message_box(text: &str) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+        };
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        let body = wide(text);
+        let title = wide("Switcheroo");
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                body.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("switcheroo-gpui: {text}");
+    }
+}
+
+/// Предварительный гейт локального файла на CLI-входе (как egui run_url):
+/// отказ — диалог до захвата singleton; готовый относительный путь
+/// абсолютизируется от cwd отправителя до пересылки по IPC.
+fn preflight_file_url(message: &mut ipc::Incoming) -> Result<(), ExitCode> {
+    let gate_config = Settings::load();
+    let cwd = std::env::current_dir().ok();
+    match crate::file_link::gate(&message.url, gate_config.local_files, cwd.as_deref()) {
+        crate::file_link::FileGate::Disabled => {
+            notify_file_rejected(
+                FileRejectKind::Disabled,
+                gate_config.language,
+                &message.url.clone(),
+            );
+            Err(ExitCode::from(1))
+        }
+        crate::file_link::FileGate::Rejected => {
+            let kind = if crate::file_link::existing_directory_input(&message.url, cwd.as_deref()) {
+                FileRejectKind::Folder
+            } else {
+                FileRejectKind::Missing
+            };
+            let url = message.url.clone();
+            notify_file_rejected(kind, gate_config.language, &url);
+            Err(ExitCode::from(1))
+        }
+        crate::file_link::FileGate::NotFile => Ok(()),
+        crate::file_link::FileGate::Ready(_) => {
+            if let Some(absolute) =
+                crate::file_link::absolute_launch_url(&message.url, cwd.as_deref())
+            {
+                message.url = absolute;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Иконка окна из встроенных байтов `app.ico`: пишется во временный файл
+/// один раз (кит принимает только путь; compile-time путь на машине
+/// пользователя не существует).
+fn embedded_icon_path() -> Option<PathBuf> {
+    const ICON: &[u8] = include_bytes!("../../../assets/icon/app.ico");
+    let dir = std::env::temp_dir().join("switcheroo-gpui");
+    let path = dir.join("app.ico");
+    if !path.exists() {
+        if std::fs::create_dir_all(&dir).is_err() {
+            return None;
+        }
+        if std::fs::write(&path, ICON).is_err() {
+            return None;
+        }
+    }
+    Some(path)
 }
 
 fn pick_url_arg(args: &[String]) -> Option<String> {

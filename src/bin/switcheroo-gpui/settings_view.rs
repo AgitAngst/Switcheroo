@@ -283,6 +283,8 @@ impl SettingsView {
         };
         view.state.last_height = view.state.config.settings_window_height();
         if !view.state.demo {
+            // Следы прошлого самообновления (.old-<метка>) — как у egui при открытии настроек.
+            anvil_update::cleanup();
             let updater =
                 anvil_update::Updater::with_repaint(crate::updates_gpui::updater_config(), || {});
             if view.state.config.check_updates {

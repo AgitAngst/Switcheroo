@@ -220,6 +220,24 @@ impl RootView {
     }
 
     pub(crate) fn back_to_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Пустой пикер после починки в настройках: перемаршрутизировать свежим списком.
+        let picker_empty = self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.read(cx).state.empty_reason.is_some());
+        if picker_empty
+            && !self.demo
+            && let Some((raw, source, force)) = self.rebuild.clone()
+        {
+            self.picker = Some(crate::make_picker_entity(
+                raw,
+                source,
+                force,
+                self.picker_slot.clone(),
+                window,
+                cx,
+            ));
+        }
         if self.picker.is_none() {
             let Some((raw, source, force)) = self.rebuild.clone() else {
                 return;

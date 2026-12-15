@@ -357,6 +357,10 @@ pub(crate) struct PickerState {
     pub favicon_seed: bool,
     pub app_preselect: Option<AppPreselectData>,
     pub app_privacy_declined: Option<Choice>,
+    /// Источник входа этого показа (журнал выбора в пикере: cli/ipc/settings/clipboard).
+    pub journal_origin: crate::journal::Source,
+    /// HWND окна (ставит PickerView::new) — позиция Last пишется и в Drop.
+    pub hwnd: Option<isize>,
 }
 
 impl PickerState {
@@ -369,6 +373,7 @@ impl PickerState {
         preselect: Option<Choice>,
         empty_reason: Option<PickerEmptyReason>,
         app_preselect: Option<AppPreselectData>,
+        journal_origin: crate::journal::Source,
     ) -> PickerState {
         let lang = config.language;
         let Prepared {
@@ -524,6 +529,8 @@ impl PickerState {
             favicon_seed: false,
             app_preselect,
             app_privacy_declined: None,
+            journal_origin,
+            hwnd: None,
         }
     }
 
@@ -733,6 +740,8 @@ impl PickerState {
             favicon_seed: favicon_flag,
             app_preselect: None,
             app_privacy_declined: None,
+            journal_origin: crate::journal::Source::Cli,
+            hwnd: None,
         }
     }
 
