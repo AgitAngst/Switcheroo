@@ -51,7 +51,7 @@
   AccessKit — `docs/D3D.md`; `text_field_named` и `rows_ext::fit_to_width_middle` используются
   Switcheroo), 3.1–3.4, 4.1–4.4 и 5.2 (501 тест Switcheroo, `checks.py` fmt/test/clippy/zig;
   189 пар снимков `accept-anvil-70c0df1/REPORT.md`; 54 пары `scale-clamp` с прежними размерами
-  и `error`/`save-error` при 1.5: 825×1440, отличие максимум 3/255).
+  и `error`/`save-error` при 1.5 — PNG в потолке монитора, отличие максимум 3/255).
 - 5.1 отмечен: все три крейта закреплены на опубликованной ревизии
   `2786f82a60bfc12c9d753f68b27c6d4e6565b538`, `Cargo.lock` и `cargo tree --locked` показывают её же;
   полный `checks.py all` (fmt/test/clippy/zig) — exit 0; в новых строках локальных путей нет.
