@@ -2561,7 +2561,7 @@ impl SettingsView {
         }
         card = card.child(self.divider(palette));
         let display_path = if self.state.demo {
-            std::path::PathBuf::from(r"C:\Users\Example\AppData\Local\Switcheroo\journal.jsonl")
+            std::path::PathBuf::from(r"C:\Tools\Switcheroo\Logs\journal.jsonl")
         } else {
             crate::journal::journal_path().unwrap_or_default()
         };

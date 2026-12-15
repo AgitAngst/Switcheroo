@@ -324,7 +324,18 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
 
 /// Подставить ссылку в шаблон аргументов: вместо каждого `%1`/`%s` во всех
 /// аргументах, иначе (плейсхолдера нет) ссылка последним аргументом.
+///
+/// Пустая ссылка (окно выбора, открытое без адреса) — запуск без ссылки:
+/// аргумент-плейсхолдер целиком отбрасывается, пустой аргумент не
+/// добавляется, браузер открывается со своей стартовой страницей.
 pub fn launch_args(template: &[String], url: &str) -> Vec<String> {
+    if url.is_empty() {
+        return template
+            .iter()
+            .filter(|a| a.as_str() != "%1" && a.as_str() != "%s")
+            .map(|a| a.replace("%1", "").replace("%s", ""))
+            .collect();
+    }
     let replaced = template
         .iter()
         .any(|a| a.contains("%1") || a.contains("%s"));
@@ -624,6 +635,18 @@ mod tests {
     fn placeholder_inside_token_is_replaced() {
         let args = launch_args(&["--url=%1".to_string()], "https://example.com/");
         assert_eq!(args, ["--url=https://example.com/"]);
+    }
+
+    #[test]
+    fn empty_url_launches_without_link_argument() {
+        // Окно выбора без адреса: плейсхолдер-аргумент отбрасывается, пустой
+        // аргумент не добавляется, `--url=%1` становится `--url=`.
+        assert_eq!(
+            launch_args(&["--single-argument".to_string(), "%1".to_string()], ""),
+            ["--single-argument"]
+        );
+        assert_eq!(launch_args(&["--url=%1".to_string()], ""), ["--url="]);
+        assert_eq!(launch_args(&[], ""), Vec::<String>::new());
     }
 
     #[test]

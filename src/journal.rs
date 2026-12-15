@@ -16,15 +16,18 @@
 //! - цель хранится только именем файла exe, правило — его шаблоном из
 //!   настроек; тексты ошибок запуска не хранятся (только итог одной меткой).
 //!
-//! Хранение: `journal.jsonl` рядом с активным `settings.json` (портативный
-//! режим — рядом с exe, иначе `%LOCALAPPDATA%\Switcheroo\`), одна JSON-запись
-//! на строку. Лимит размера — 1 МиБ на файл; при переполнении файл сдвигается
-//! в `journal.1.jsonl` (заменяя прежний), то есть суммарно не больше ~2 МиБ.
-//! Все ошибки записи глушатся: журнал никогда не мешает запуску браузера.
+//! Хранение: `Logs\journal.jsonl` рядом с exe программы (решение владельца
+//! 15.12.2026; путь от активного `settings.json` больше не зависит), одна
+//! JSON-запись на строку. Лимит размера — 1 МиБ на файл; при переполнении
+//! файл сдвигается в `journal.1.jsonl` (заменяя прежний), то есть суммарно не
+//! больше ~2 МиБ. Каталог `Logs` создаётся при первой записи. Все ошибки
+//! записи глушатся: журнал никогда не мешает запуску браузера.
 
 use std::path::{Path, PathBuf};
 
-/// Основной файл журнала рядом с `settings.json`.
+/// Папка журнала рядом с exe программы.
+pub const LOGS_DIR: &str = "Logs";
+/// Основной файл журнала в папке `Logs`.
 pub const JOURNAL_FILE: &str = "journal.jsonl";
 /// Ротированная копия (предыдущий файл) рядом с основным.
 pub const JOURNAL_BACKUP: &str = "journal.1.jsonl";
@@ -152,15 +155,19 @@ impl JournalEntry {
     }
 }
 
-/// Каталог журнала: каталог активного `settings.json` (тот же путь, что
-/// выбирает `config::settings_path`); пути нет — журнала нет.
+/// Каталог журнала: папка `Logs` рядом с exe программы (решение владельца
+/// 15.12.2026). От портативного режима настроек путь больше не зависит;
+/// каталог exe определить не удалось — журнала нет.
 pub fn journal_dir() -> Option<PathBuf> {
-    resolve_dir(crate::config::settings_path().as_deref())
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()));
+    resolve_logs_dir(exe_dir.as_deref())
 }
 
-/// Каталог по пути настроек (чистая часть [`journal_dir`], тесты).
-pub fn resolve_dir(settings_path: Option<&Path>) -> Option<PathBuf> {
-    settings_path.and_then(|p| p.parent().map(|d| d.to_path_buf()))
+/// Каталог `Logs` по каталогу exe (чистая часть [`journal_dir`], тесты).
+pub fn resolve_logs_dir(exe_dir: Option<&Path>) -> Option<PathBuf> {
+    exe_dir.map(|dir| dir.join(LOGS_DIR))
 }
 
 /// Активный файл журнала в каталоге.
@@ -777,6 +784,28 @@ mod tests {
             direct_decision_label(DirectCause::FallbackBrowser),
             DECISION_FALLBACK
         );
+    }
+
+    #[test]
+    fn logs_dir_sits_next_to_exe() {
+        let exe_dir = Path::new(r"C:\Tools\Switcheroo");
+        assert_eq!(
+            resolve_logs_dir(Some(exe_dir)),
+            Some(PathBuf::from(r"C:\Tools\Switcheroo\Logs"))
+        );
+        assert_eq!(
+            resolve_logs_dir(None),
+            None,
+            "каталога exe нет — журнала нет"
+        );
+    }
+
+    #[test]
+    fn live_journal_dir_is_logs_beside_exe() {
+        let dir = journal_dir().expect("каталог exe у тестового бинарника есть");
+        assert_eq!(dir.file_name().and_then(|n| n.to_str()), Some(LOGS_DIR));
+        let exe = std::env::current_exe().expect("current exe");
+        assert_eq!(dir.parent(), exe.parent(), "Logs лежит рядом с exe");
     }
 
     fn sample_entry(ts: i64, host: &str) -> JournalEntry {

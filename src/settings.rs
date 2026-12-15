@@ -57,7 +57,7 @@ const HELP_UPDATES: &str =
     "Программа сама узнаёт о новых версиях на GitHub. Больше ничего наружу не отправляет.";
 const HELP_PRERELEASE: &str =
     "Включите проверку при запуске, чтобы получать и предварительные версии.";
-const HELP_JOURNAL: &str = "Записывает время, источник, схему и хост адреса до и после подготовки, решившее правило или режим, цель (имя файла браузера) и итог запуска — локально, в journal.jsonl рядом с настройками (до 1 МиБ, со сдвинутой копией — до 2 МиБ). Путь, параметры и фрагмент адреса не пишутся; приватные и оконные запуски не записываются вовсе. Ошибка записи журнал молча пропускает и запуск не мешает.";
+const HELP_JOURNAL: &str = "Записывает время, источник, схему и хост адреса до и после подготовки, решившее правило или режим, цель (имя файла браузера) и итог запуска — локально, в папке Logs рядом с программой (Logs\\journal.jsonl; до 1 МиБ, со сдвинутой копией — до 2 МиБ). Путь, параметры и фрагмент адреса не пишутся; приватные и оконные запуски не записываются вовсе. Ошибка записи журнал молча пропускает и запуск не мешает.";
 
 static STRINGS: anvil_ui::lang::Dict = anvil_ui::lang::Dict::new(&[
     ("Браузеры", "Browsers"),
@@ -522,7 +522,7 @@ static STRINGS: anvil_ui::lang::Dict = anvil_ui::lang::Dict::new(&[
     ("Вести журнал решений", "Keep a decision journal"),
     (
         HELP_JOURNAL,
-        "Records the time, source, scheme and host of the address before and after preparation, the deciding rule or mode, the target (browser exe file name) and the launch result — locally, in journal.jsonl next to the settings (up to 1 MiB, plus a rotated copy). Path, parameters and fragment are not written; private and app-window launches are not recorded at all. A write error is skipped silently and never blocks a launch.",
+        "Records the time, source, scheme and host of the address before and after preparation, the deciding rule or mode, the target (browser exe file name) and the launch result — locally, in the Logs folder next to the program (Logs\\journal.jsonl; up to 1 MiB, plus a rotated copy). Path, parameters and fragment are not written; private and app-window launches are not recorded at all. A write error is skipped silently and never blocks a launch.",
     ),
     ("Очистить журнал", "Clear journal"),
     ("Очистить журнал?", "Clear the journal?"),
@@ -6533,7 +6533,7 @@ impl SettingsApp {
             // Путь файла и счётчики — тем же приёмом, что путь копии в
             // «Данных»: моноширинно по ширине карточки, полный — в подсказке.
             let display_path = if self.shots.is_some() {
-                PathBuf::from(r"C:\Users\Example\AppData\Local\Switcheroo\journal.jsonl")
+                PathBuf::from(r"C:\Tools\Switcheroo\Logs\journal.jsonl")
             } else {
                 crate::journal::journal_path().unwrap_or_default()
             };

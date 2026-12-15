@@ -1775,6 +1775,15 @@ impl Render for PickerView {
                 );
             }
             let (host, path) = data::split_host_path(&shown_url);
+            // Запуск без адреса: в шапке подпись, а не пустое место.
+            let host = if host.is_empty() {
+                match lang {
+                    LangCfg::Ru => "Ссылка не выбрана".to_string(),
+                    LangCfg::En => "No link selected".to_string(),
+                }
+            } else {
+                host
+            };
             let text_col = div()
                 .id(ElementId::from("picker-header-text"))
                 .role(Role::Label)

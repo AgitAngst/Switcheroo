@@ -499,7 +499,7 @@ const STRINGS: &[(&str, &str)] = &[
     ("Вести журнал решений", "Keep a decision journal"),
     (
         HELP_JOURNAL,
-        "Records the time, source, scheme and host of the address before and after preparation, the deciding rule or mode, the target (browser exe file name) and the launch result — locally, in journal.jsonl next to the settings (up to 1 MiB, plus a rotated copy). Path, parameters and fragment are not written; private and app-window launches are not recorded at all. A write error is skipped silently and never blocks a launch.",
+        "Records the time, source, scheme and host of the address before and after preparation, the deciding rule or mode, the target (browser exe file name) and the launch result — locally, in the Logs folder next to the program (Logs\\journal.jsonl; up to 1 MiB, plus a rotated copy). Path, parameters and fragment are not written; private and app-window launches are not recorded at all. A write error is skipped silently and never blocks a launch.",
     ),
     ("Очистить журнал", "Clear journal"),
     ("Очистить журнал?", "Clear the journal?"),

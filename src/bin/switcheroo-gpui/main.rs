@@ -714,6 +714,27 @@ fn direct_launch_app(
     .map_err(|e| (e.to_string(), true))
 }
 
+/// Окно выбора без адреса (запуск exe без ссылки): список браузеров, клик
+/// открывает браузер со стартовой страницей. Правила, MRU и «Запоминать»
+/// для пустого адреса не действуют; журнал не пишется (`prepared` пуст).
+fn empty_picker_state(origin: journal::Source) -> PickerState {
+    let config = Settings::load();
+    let prepared = Prepared::prepare("", &config, None, true);
+    let found = registry::discover();
+    let empty_reason = config::picker_empty_reason(&found, &config);
+    let picked = config::effective_browsers(found, &config, false);
+    PickerState::live(
+        prepared,
+        picked,
+        config,
+        0,
+        None,
+        empty_reason,
+        None,
+        origin,
+    )
+}
+
 fn route_outcome(
     raw_url: &str,
     source_exe: Option<String>,
@@ -1459,11 +1480,30 @@ fn main() -> ExitCode {
             )
         }
         None => {
+            // Запуск без адреса (решение владельца 15.12.2026): окно выбора
+            // браузера, а не настройки. Ссылка берётся из буфера обмена, если
+            // там http/https; иначе — окно выбора без адреса (клик открывает
+            // браузер со стартовой страницей).
+            let clipboard_url = clipboard::read_clipboard_text()
+                .ok()
+                .and_then(|text| clipboard::parse_clipboard_url(&text).ok());
+            if let Some(url) = clipboard_url {
+                let mut message = clipboard::message_for(url);
+                message.force_picker = true;
+                if let Err(code) = acquire_or_exit_for(Some(&message)) {
+                    return code;
+                }
+                return route_live(
+                    &message.url.clone(),
+                    message.source_exe.clone(),
+                    true,
+                    journal::Source::Clipboard,
+                );
+            }
             if let Err(code) = acquire_or_exit_for(None) {
                 return code;
             }
-            let st = SettingsState::new_live(Settings::load());
-            run_app(None, Some(st), false, DialogKind::None, None)
+            run_picker(empty_picker_state(journal::Source::Cli))
         }
     }
 }
