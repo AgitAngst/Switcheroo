@@ -1329,6 +1329,13 @@ impl anvil_gpui::gpui::Render for SettingsView {
                 )
                 .child(div().h(zp(zoom, 8.0)).flex_none());
         }
+        // Под-вкладки третьей вкладки — второй закреплённый ряд над
+        // прокруткой, как верхние вкладки; баннер обновления выше остаётся.
+        if self.state.tab == 2 {
+            inner = inner
+                .child(self.render_program_sections(palette, cx))
+                .child(div().h(zp(zoom, 12.0)).flex_none());
+        }
         let tab_content = match self.state.tab {
             1 => self.render_rules_tab(palette, cx),
             2 => self.render_program_tab(palette, window, cx),

@@ -102,6 +102,9 @@ pub(crate) struct SettingsView {
     pub(crate) journal_scroll: ScrollHandle,
     pub(crate) focus_cache: HashMap<String, FocusHandle>,
     pub(crate) tab_handles: Vec<FocusHandle>,
+    /// Ручки фокуса под-вкладок третьей вкладки («Настройки»), по аналогии
+    /// с верхними `tab_handles`.
+    pub(crate) section_handles: Vec<FocusHandle>,
     pub(crate) focus_back: FocusHandle,
     pub(crate) focus_retry_save: FocusHandle,
     pub(crate) test_url_input: Entity<TextInput>,
@@ -155,6 +158,7 @@ impl SettingsView {
         let focus_back = tab_stop_handle(cx);
         let focus_retry_save = tab_stop_handle(cx);
         let tab_handles: Vec<FocusHandle> = (0..3).map(|_| tab_stop_handle(cx)).collect();
+        let section_handles: Vec<FocusHandle> = (0..4).map(|_| tab_stop_handle(cx)).collect();
         let test_url_input = {
             let slot = self_slot.clone();
             cx.new(|_cx| {
@@ -250,6 +254,7 @@ impl SettingsView {
             journal_scroll: ScrollHandle::new(),
             focus_cache: HashMap::new(),
             tab_handles,
+            section_handles,
             focus_back,
             focus_retry_save,
             test_url_input,

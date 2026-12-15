@@ -49,6 +49,9 @@ pub(crate) struct SettingsState {
     pub lang: LangCfg,
     pub rows: Vec<SettingsRowData>,
     pub tab: usize,
+    /// Выбранная под-вкладка третьей вкладки («Настройки»): 0 — «Оформление»,
+    /// 1 — «Поведение», 2 — «Данные», 3 — «Обновления».
+    pub program_section: usize,
     pub test_url: String,
     pub test_source_exe: String,
     pub test_running_names: HashSet<String>,
@@ -91,21 +94,16 @@ impl SettingsState {
         let last_height = config.settings_window_height();
         let rows = Self::build_rows(crate::registry::discover(), &config);
         let discovered = Self::discover_rows(&rows, false);
-        // Однопрофильные браузеры стартуют раскрытыми (одна строка профиля
-        // видна сразу), но их можно свернуть шевроном — раскрытость теперь
-        // общий флаг expanded_browsers для всех, а не «всегда видно» при <=1.
-        let expanded_browsers: HashSet<String> = discovered
-            .iter()
-            .filter(|(_, d)| {
-                (!d.profiles.is_empty() || d.single_profile.is_some()) && d.profiles.len() <= 1
-            })
-            .map(|(norm, _)| norm.clone())
-            .collect();
+        // Все группы профилей стартуют свёрнутыми (включая однопрофильные):
+        // строки профилей видны только по флагу expanded_browsers, который
+        // здесь пуст; разворачивают шеврон и щелчок по значку строки.
+        let expanded_browsers: HashSet<String> = HashSet::new();
         SettingsState {
             config,
             lang,
             rows,
             tab: 0,
+            program_section: 0,
             test_url: "https://ru.youtube.com/watch".to_string(),
             test_source_exe: String::new(),
             test_running_names: crate::running::snapshot_running_names(),
@@ -163,6 +161,7 @@ impl SettingsState {
             lang,
             rows,
             tab,
+            program_section: 0,
             test_url: "https://ru.youtube.com/watch".to_string(),
             test_source_exe: String::new(),
             test_running_names: HashSet::new(),

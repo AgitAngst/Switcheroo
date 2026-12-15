@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use anvil_gpui::controls::{EvenTabOption, EvenTabs};
 use anvil_gpui::fields::HotkeyField;
 use anvil_gpui::gpui::prelude::*;
 use anvil_gpui::gpui::{
@@ -164,10 +165,9 @@ impl SettingsView {
                 let norm = normalize_exe(&self.state.rows[idx].browser.exe.clone());
                 let disc = self.state.discovered.get(&norm).cloned();
                 if let Some(disc) = disc {
-                    // Видимость строк профилей — только флагом раскрытия: у
-                    // однопрофильного браузера он стартует включённым, но
-                    // шеврон может свернуть строки (раньше при <=1 они были
-                    // видны всегда и свернуть их было нельзя).
+                    // Видимость строк профилей — только флагом раскрытия:
+                    // все группы стартуют свёрнутыми (живые настройки),
+                    // разворачивают шеврон и щелчок по значку строки.
                     let visible = self.state.expanded_browsers.contains(&norm);
                     if visible {
                         card = card.child(self.profile_rows(palette, idx, &norm, &disc, cx));
@@ -544,9 +544,9 @@ impl SettingsView {
         } else {
             div().relative().child(more)
         };
-        // Шеврон раскрытия профилей (как в окне выбора): виден только у
-        // браузеров с несколькими профилями, слот зарезервирован всегда —
-        // колонки соседних строк не сдвигаются.
+        // Шеврон раскрытия профилей (как в окне выбора): виден у любого
+        // браузера со строками профилей (включая однопрофильный), слот
+        // зарезервирован всегда — колонки соседних строк не сдвигаются.
         let expanded = self.state.expanded_browsers.contains(&norm);
         let profile_chevron = if profiles_toggle {
             let chevron_focus = self.focus_for(&format!("browser-{idx}-profiles"), cx);
@@ -1483,12 +1483,85 @@ impl SettingsView {
         col
     }
 
+    /// Второй ряд вкладок третьей вкладки: секции «Оформление», «Поведение»,
+    /// «Данные», «Обновления». Ряд закреплён над прокруткой (ставит рендер
+    /// экрана, как верхние вкладки); переключение сбрасывает прокрутку к началу.
+    pub(crate) fn render_program_sections(
+        &mut self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> EvenTabs {
+        let lang = self.state.lang;
+        let zoom = self.zoom;
+        EvenTabs::new(
+            palette,
+            "switcheroo-settings-section",
+            text(lang, "Разделы настроек"),
+            vec![
+                EvenTabOption::new(text(lang, "Оформление")),
+                EvenTabOption::new(text(lang, "Поведение")),
+                EvenTabOption::new(text(lang, "Данные")),
+                EvenTabOption::new(text(lang, "Обновления")),
+            ],
+            self.state.program_section,
+        )
+        .available_width(412.0 * zoom)
+        .focus_handles(self.section_handles.clone())
+        .on_select(cx, |this, idx, _w, cx| {
+            this.state.program_section = idx;
+            this.scroll.scroll_to_top_of_item(0);
+            cx.notify();
+        })
+    }
+
+    /// Тело третьей вкладки: только выбранная под-вкладкой секция; группы
+    /// внутри секций — прежние карточки без изменений содержимого.
     pub(crate) fn render_program_tab(
         &mut self,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anvil_gpui::gpui::AnyElement {
+        let zoom = self.zoom;
+        let mut col = div().w_full().flex().flex_col();
+        match self.state.program_section {
+            1 => {
+                col = col.child(self.links_group(palette, cx));
+                col = col.child(div().h(zp(zoom, 14.0)).flex_none());
+                col = col.child(self.group_label(palette, text(self.state.lang, "Поведение")));
+                col = col.child(div().h(zp(zoom, 6.0)).flex_none());
+                col = col.child(self.behavior_group(palette, cx));
+                col = col.child(div().h(zp(zoom, 14.0)).flex_none());
+                col =
+                    col.child(self.group_label(palette, text(self.state.lang, "Горячая клавиша")));
+                col = col.child(div().h(zp(zoom, 6.0)).flex_none());
+                col = col.child(self.hotkey_group(palette, cx));
+            }
+            2 => {
+                col = col.child(self.group_label(palette, text(self.state.lang, "Данные")));
+                col = col.child(div().h(zp(zoom, 6.0)).flex_none());
+                col = col.child(self.data_group(palette, window, cx));
+                col = col.child(div().h(zp(zoom, 14.0)).flex_none());
+                col = col.child(self.journal_group(palette, cx));
+            }
+            3 => {
+                col = col.child(self.updates_group(palette, cx));
+                col = col.child(div().h(zp(zoom, 14.0)).flex_none());
+                col = col.child(self.about_row(palette, cx));
+            }
+            _ => {
+                col = col.child(self.appearance_group(palette, window, cx));
+            }
+        }
+        col.into_any_element()
+    }
+
+    fn appearance_group(
+        &mut self,
+        palette: Palette,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let zoom = self.zoom;
         let lang = self.state.lang;
         let mut col = div().w_full().flex().flex_col();
@@ -1616,7 +1689,13 @@ impl SettingsView {
             pos_sel,
         ));
         col = col.child(card);
-        col = col.child(div().h(zp(zoom, 14.0)).flex_none());
+        col
+    }
+
+    fn links_group(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let zoom = self.zoom;
+        let lang = self.state.lang;
+        let mut col = div().w_full().flex().flex_col();
         // Ссылки.
         col = col.child(self.group_label(palette, text(lang, "Ссылки")));
         col = col.child(div().h(zp(zoom, 6.0)).flex_none());
@@ -1693,17 +1772,13 @@ impl SettingsView {
             },
         ));
         col = col.child(card);
-        col = col.child(div().h(zp(zoom, 14.0)).flex_none());
-        // Поведение.
-        col = col.child(self.group_label(palette, text(lang, "Поведение")));
-        col = col.child(div().h(zp(zoom, 6.0)).flex_none());
-        col = col.child(self.behavior_group(palette, cx));
-        col = col.child(div().h(zp(zoom, 14.0)).flex_none());
-        // Горячая клавиша.
-        col = col.child(self.group_label(palette, text(lang, "Горячая клавиша")));
-        col = col.child(div().h(zp(zoom, 6.0)).flex_none());
-        col = col.child(self.hotkey_group(palette, cx));
-        col = col.child(div().h(zp(zoom, 14.0)).flex_none());
+        col
+    }
+
+    fn updates_group(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let zoom = self.zoom;
+        let lang = self.state.lang;
+        let mut col = div().w_full().flex().flex_col();
         // Обновления.
         col = col.child(self.group_label(palette, text(lang, "Обновления")));
         col = col.child(div().h(zp(zoom, 6.0)).flex_none());
@@ -1746,17 +1821,13 @@ impl SettingsView {
             },
         ));
         col = col.child(card);
-        col = col.child(div().h(zp(zoom, 14.0)).flex_none());
-        // Данные.
-        col = col.child(self.group_label(palette, text(lang, "Данные")));
-        col = col.child(div().h(zp(zoom, 6.0)).flex_none());
-        col = col.child(self.data_group(palette, window, cx));
-        col = col.child(div().h(zp(zoom, 14.0)).flex_none());
-        // Журнал.
-        col = col.child(self.journal_group(palette, cx));
-        col = col.child(div().h(zp(zoom, 14.0)).flex_none());
-        // О программе.
-        let about_row = div()
+        col
+    }
+
+    fn about_row(&mut self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let zoom = self.zoom;
+        let lang = self.state.lang;
+        div()
             .id(ElementId::from("settings-about-row"))
             .w_full()
             .h(zp(zoom, 44.0))
@@ -1794,9 +1865,7 @@ impl SettingsView {
                 this.state.about_open = true;
                 this.about_dialog_state.open(window, cx);
                 cx.notify();
-            }));
-        col = col.child(about_row);
-        col.into_any_element()
+            }))
     }
 
     #[allow(clippy::too_many_arguments)]
