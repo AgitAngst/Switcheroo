@@ -44,6 +44,14 @@ pub(crate) struct SettingsRowData {
     pub custom: bool,
 }
 
+/// Тема диалога пояснения по ⓘ: подпись параметра (русский ключ перевода)
+/// и тексты пояснений (каждый — отдельный абзац), показанные диалогом.
+#[derive(Debug, Clone)]
+pub(crate) struct HelpTopic {
+    pub label_key: &'static str,
+    pub notes: Vec<&'static str>,
+}
+
 pub(crate) struct SettingsState {
     pub config: Settings,
     pub lang: LangCfg,
@@ -85,7 +93,7 @@ pub(crate) struct SettingsState {
     /// Исход «Открыть» в проверке ссылки: (url, source_exe, force_picker).
     pub test_open: Option<(String, Option<String>, bool)>,
     pub(crate) zoom_override: Option<f32>,
-    pub help_open_label: Option<String>,
+    pub help_topic: Option<HelpTopic>,
 }
 
 impl SettingsState {
@@ -139,7 +147,7 @@ impl SettingsState {
             journal_result: None,
             test_open: None,
             zoom_override: None,
-            help_open_label: None,
+            help_topic: None,
         }
     }
 
@@ -210,7 +218,7 @@ impl SettingsState {
             journal_result: None,
             test_open: None,
             zoom_override: None,
-            help_open_label: None,
+            help_topic: None,
         };
         st.clipboard_hotkey = Some(stored_clipboard_hotkey(&st.config.clone()));
         st

@@ -13,7 +13,7 @@
 //! ```text
 //! switcheroo-gpui <url> [--source-exe <path>] [--force-picker]
 //! switcheroo-gpui --settings
-//! switcheroo --demo --settings-scene browsers|rules|program|browser-editor|rule-editor|delete-browser|delete-rule|import-confirm|reset-confirm|clear-journal-confirm|about|save-error|journal-empty [--theme light|dark|hc] [--lang ru|en] [--scale 1.0|1.25|1.5]
+//! switcheroo --demo --settings-scene browsers|rules|program|browser-editor|rule-editor|delete-browser|delete-rule|import-confirm|reset-confirm|clear-journal-confirm|about|help|save-error|journal-empty [--theme light|dark|hc] [--lang ru|en] [--scale 1.0|1.25|1.5]
 //! switcheroo --demo [--scene list|collapsed|empty|empty-hidden|search-empty|error|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie|local-file|long-link] [--theme light|dark|hc] [--lang ru|en] [--density compact|large] [--scale 1.0|1.25|1.5] [--remember] [--favicon]
 //! switcheroo-gpui --screenshot <path> [same scene flags]
 //! switcheroo-gpui --version | --list-browsers
@@ -1272,7 +1272,7 @@ const USAGE: &str = "switcheroo — GPUI browser picker\n\
  usage:\n\
   switcheroo <url> [--source-exe <path>] [--force-picker]\n\
   switcheroo --settings\n\
-  switcheroo --demo --settings-scene browsers|rules|program|browser-editor|rule-editor|delete-browser|delete-rule|import-confirm|reset-confirm|clear-journal-confirm|about|save-error|journal-empty [--theme light|dark|hc] [--lang ru|en] [--scale 1.0|1.25|1.5]\n\
+  switcheroo --demo --settings-scene browsers|rules|program|browser-editor|rule-editor|delete-browser|delete-rule|import-confirm|reset-confirm|clear-journal-confirm|about|help|save-error|journal-empty [--theme light|dark|hc] [--lang ru|en] [--scale 1.0|1.25|1.5]\n\
   switcheroo --demo [--scene list|collapsed|empty|empty-hidden|search-empty|error|search|help|help-small|help-min|save-error|remember-warning|url-edit|cleaned|wrapped|tie|local-file|long-link] [--theme light|dark|hc] [--lang ru|en] [--density compact|large] [--scale 1.0|1.25|1.5] [--remember] [--favicon]\n\
   switcheroo --screenshot <path.png|dir> [same scene flags]\n\
   switcheroo --version | --list-browsers | --doctor | --register | --unregister | --clipboard";
@@ -1375,7 +1375,8 @@ fn main() -> ExitCode {
                 | "clear-journal-confirm"
                 | "about"
                 | "save-error"
-                | "journal-empty" => 2,
+                | "journal-empty"
+                | "help" => 2,
                 _ => 0,
             };
             let save_err = if scene_name == "save-error" {

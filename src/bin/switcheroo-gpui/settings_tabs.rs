@@ -2106,7 +2106,7 @@ impl SettingsView {
         &mut self,
         palette: Palette,
         label_key: &'static str,
-        notes: &[&str],
+        notes: &[&'static str],
         value: bool,
         enabled: bool,
         cx: &mut Context<Self>,
@@ -2125,9 +2125,8 @@ impl SettingsView {
         .focus(focus)
         .disabled(!enabled)
         .on_click(cx, on_click);
-        let help = self.help_toggle(palette, label_key, cx);
-        let mut col = div().w_full().flex().flex_col();
-        col = col.child(
+        let help = self.help_toggle(palette, label_key, notes, cx);
+        div().w_full().flex().flex_col().child(
             div()
                 .w_full()
                 .h(zp(zoom, 30.0))
@@ -2137,11 +2136,7 @@ impl SettingsView {
                 .gap(zp(zoom, 8.0))
                 .child(div().flex_1().min_w(zp(zoom, 0.0)).child(sw))
                 .child(help),
-        );
-        if let Some(notes_div) = self.help_notes(palette, label_key, notes) {
-            col = col.child(notes_div);
-        }
-        col
+        )
     }
 
     fn behavior_group(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -2172,7 +2167,7 @@ impl SettingsView {
                 cx.notify();
             },
         );
-        let help = self.help_toggle(palette, "Если нет правила", cx);
+        let help = self.help_toggle(palette, "Если нет правила", &[HELP_FALLBACK], cx);
         card = card.child(
             div()
                 .w_full()
@@ -2195,10 +2190,6 @@ impl SettingsView {
                 .child(help)
                 .child(sel),
         );
-        if let Some(notes) = self.help_notes(palette, "Если нет правила", &[HELP_FALLBACK])
-        {
-            card = card.child(notes);
-        }
         if self.state.config.no_match == NoMatchAction::FallbackBrowser {
             card = card.child(self.divider(palette));
             card = card.child(self.fallback_selects(palette, cx));
@@ -2416,7 +2407,12 @@ impl SettingsView {
             .map(|h| h.display())
             .unwrap_or_else(|| "—".to_string());
         let parts: Vec<&'static str> = display.split('+').map(|s| static_str(s)).collect();
-        let help_btn = self.help_toggle(palette, "Ссылка из буфера обмена", cx);
+        let help_btn = self.help_toggle(
+            palette,
+            "Ссылка из буфера обмена",
+            &[HELP_CLIPBOARD, HELP_CONFLICT, HELP_SHORTCUT],
+            cx,
+        );
         card = card.child(
             div()
                 .w_full()
@@ -2437,13 +2433,6 @@ impl SettingsView {
                 )
                 .child(help_btn),
         );
-        if let Some(notes_div) = self.help_notes(
-            palette,
-            "Ссылка из буфера обмена",
-            &[HELP_CLIPBOARD, HELP_CONFLICT, HELP_SHORTCUT],
-        ) {
-            card = card.child(notes_div);
-        }
         let field = HotkeyField::at(
             palette,
             ElementId::from("settings-hotkey"),
@@ -2565,9 +2554,6 @@ impl SettingsView {
             }
             None => {}
         }
-        let _ = HELP_CLIPBOARD;
-        let _ = HELP_CONFLICT;
-        let _ = HELP_SHORTCUT;
         card.into_any_element_hint()
     }
 
