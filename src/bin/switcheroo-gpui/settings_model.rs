@@ -57,8 +57,8 @@ pub(crate) struct SettingsState {
     pub lang: LangCfg,
     pub rows: Vec<SettingsRowData>,
     pub tab: usize,
-    /// Выбранная под-вкладка третьей вкладки («Настройки»): 0 — «Оформление»,
-    /// 1 — «Поведение», 2 — «Данные», 3 — «Обновления».
+    /// Выбранный раздел третьей вкладки («Настройки») в левом списке:
+    /// 0 — «Оформление», 1 — «Поведение», 2 — «Данные», 3 — «Обновления».
     pub program_section: usize,
     pub test_url: String,
     pub test_source_exe: String,

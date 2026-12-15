@@ -1400,28 +1400,48 @@ impl anvil_gpui::gpui::Render for SettingsView {
                 )
                 .child(div().h(zp(zoom, 8.0)).flex_none());
         }
-        // Под-вкладки третьей вкладки — второй закреплённый ряд над
-        // прокруткой, как верхние вкладки; баннер обновления выше остаётся.
-        if self.state.tab == 2 {
-            inner = inner
-                .child(self.render_program_sections(palette, cx))
-                .child(div().h(zp(zoom, 12.0)).flex_none());
-        }
         let tab_content = match self.state.tab {
             1 => self.render_rules_tab(palette, cx),
             2 => self.render_program_tab(palette, window, cx),
             _ => self.render_browsers_tab(palette, cx),
         };
-        inner = inner.child(
-            div()
-                .id(ElementId::from("settings-scroll"))
-                .flex_1()
-                .min_h(px(0.0))
-                .w_full()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                .child(tab_content),
-        );
+        if self.state.tab == 2 {
+            // Третья вкладка: короткий вертикальный список разделов слева
+            // (не прокручивается), контент выбранного раздела справа — у него
+            // своя прокрутка, чтобы список разделов оставался на месте.
+            // Баннер обновления выше остаётся как есть.
+            inner = inner.child(
+                div()
+                    .w_full()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .gap(zp(zoom, 10.0))
+                    .child(self.render_program_sections(palette, cx))
+                    .child(
+                        div()
+                            .id(ElementId::from("settings-scroll"))
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .min_h(px(0.0))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .child(tab_content),
+                    ),
+            );
+        } else {
+            inner = inner.child(
+                div()
+                    .id(ElementId::from("settings-scroll"))
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(tab_content),
+            );
+        }
         let mut root = div()
             .id(ElementId::from("settings-root"))
             .relative()

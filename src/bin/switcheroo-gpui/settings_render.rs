@@ -199,6 +199,28 @@ impl SettingsView {
             .child(control)
     }
 
+    /// Вертикальный вариант строки настройки для узкой правой колонки
+    /// третьей вкладки: подпись сверху, контрол ниже во всю ширину.
+    pub(crate) fn setting_row_vertical(
+        &self,
+        palette: Palette,
+        label: String,
+        control: impl IntoElement,
+    ) -> Div {
+        let zoom = self.zoom;
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                self.txt(palette, TextRole::semibold(14.0), 14.0, palette.text, label)
+                    .flex_1()
+                    .min_w(zp(zoom, 0.0)),
+            )
+            .child(div().h(zp(zoom, 6.0)).flex_none())
+            .child(control)
+    }
+
     pub(crate) fn status_dot_text(
         &self,
         palette: Palette,

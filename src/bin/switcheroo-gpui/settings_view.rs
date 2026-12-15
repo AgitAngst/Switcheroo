@@ -102,8 +102,8 @@ pub(crate) struct SettingsView {
     pub(crate) journal_scroll: ScrollHandle,
     pub(crate) focus_cache: HashMap<String, FocusHandle>,
     pub(crate) tab_handles: Vec<FocusHandle>,
-    /// Ручки фокуса под-вкладок третьей вкладки («Настройки»), по аналогии
-    /// с верхними `tab_handles`.
+    /// Ручки фокуса пунктов левого списка разделов третьей вкладки
+    /// («Настройки»), по аналогии с верхними `tab_handles`.
     pub(crate) section_handles: Vec<FocusHandle>,
     pub(crate) focus_back: FocusHandle,
     pub(crate) focus_retry_save: FocusHandle,
