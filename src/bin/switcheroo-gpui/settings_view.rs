@@ -827,12 +827,21 @@ impl SettingsView {
         self.zoom = new_zoom;
         self.applied_lang = self.state.lang;
         if zoom_changed {
+            // last_height и границы 300..720 — по содержимому; окну нужна
+            // полная высота с клиентской шапкой (база/минимум/максимум +36).
+            let with_bar = crate::model::window_h_with_titlebar;
             anvil_gpui::window::apply_zoom(
                 window,
                 zoom,
-                anvil_gpui::gpui::size(crate::settings_model::WIDTH, self.state.last_height),
-                anvil_gpui::gpui::size(crate::settings_model::WIDTH, 300.0),
-                Some(anvil_gpui::gpui::size(crate::settings_model::WIDTH, 720.0)),
+                anvil_gpui::gpui::size(
+                    crate::settings_model::WIDTH,
+                    with_bar(self.state.last_height),
+                ),
+                anvil_gpui::gpui::size(crate::settings_model::WIDTH, with_bar(300.0)),
+                Some(anvil_gpui::gpui::size(
+                    crate::settings_model::WIDTH,
+                    with_bar(720.0),
+                )),
             );
         }
         cx.notify();

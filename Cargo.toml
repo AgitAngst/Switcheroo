@@ -29,7 +29,7 @@ required-features = ["egui-ui"]
 
 [dependencies]
 # Набор anvil-gpui: закреплённый rev даёт весь автомат (GPUI 0.3.0, компоненты, bootstrap).
-anvil-gpui = { git = "https://github.com/AgitAngst/Anvil", rev = "4cb15720cad70071bd5e69319d551d7543d97150" }
+anvil-gpui = { git = "https://github.com/AgitAngst/Anvil", rev = "ef49b97822c78f82cc0b992798ae41d01ef3c803" }
 # Окно выбора: тот же набор, что у других программ владельца (eframe 0.36.2
 # из воркспейса Anvil), и сам набор anvil-ui — темы, акцент BLUE, шрифты.
 # Ревизия db9946e (ветка kit/i18n-dict, 15.12.2026) — словарь Dict и plural

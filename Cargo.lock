@@ -301,7 +301,7 @@ dependencies = [
 [[package]]
 name = "anvil-gpui"
 version = "0.1.1"
-source = "git+https://github.com/AgitAngst/Anvil?rev=4cb15720cad70071bd5e69319d551d7543d97150#4cb15720cad70071bd5e69319d551d7543d97150"
+source = "git+https://github.com/AgitAngst/Anvil?rev=ef49b97822c78f82cc0b992798ae41d01ef3c803#ef49b97822c78f82cc0b992798ae41d01ef3c803"
 dependencies = [
  "gpui",
  "gpui_platform",

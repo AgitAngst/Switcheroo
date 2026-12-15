@@ -224,7 +224,9 @@ impl SettingsView {
                     ),
                 ),
             );
-        let vh = f32::from(window.viewport_size().height);
+        // Диалог живёт в содержимом под клиентской шапкой: высота окна
+        // для прокрутки — без неё, иначе диалог выше контента на шапку.
+        let vh = f32::from(window.viewport_size().height) - crate::model::TITLEBAR_H * zoom;
         let scroll_h = (vh - 250.0 * zoom).max(140.0 * zoom);
         let body = div()
             .w(zp(zoom, 350.0))
@@ -886,7 +888,7 @@ impl SettingsView {
             this.close_rule_dialog();
             cx.notify();
         });
-        let vh = f32::from(window.viewport_size().height);
+        let vh = f32::from(window.viewport_size().height) - crate::model::TITLEBAR_H * zoom;
         let scroll_h = (vh - 250.0 * zoom).max(140.0 * zoom);
         let mut footer = div().w_full().flex().flex_col();
         footer = footer.child(div().h(zp(zoom, 4.0)).flex_none());
@@ -1224,7 +1226,10 @@ impl anvil_gpui::gpui::Render for SettingsView {
         let zoom = self.zoom;
         let vh = f32::from(window.viewport_size().height);
         if vh > 0.0 {
-            self.state.last_height = vh / zoom;
+            // Сохраняемая высота — по содержимому (как раньше с нативной
+            // шапкой): без клиентской шапки, иначе каждый запуск
+            // добавлял бы её заново и высота уезжала к потолку 720.
+            self.state.last_height = vh / zoom - crate::model::TITLEBAR_H;
         }
         let lang_kit_v = lang_kit(lang);
         let header = {

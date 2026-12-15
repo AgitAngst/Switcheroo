@@ -2024,7 +2024,10 @@ impl PickerView {
             })
             .collect();
         let width = f32::from(window.viewport_size().width);
-        let height = f32::from(window.viewport_size().height);
+        // Панель живёт в содержимом под клиентской шапкой: высота окна
+        // для её расчёта — без шапки, иначе панель выше контента на шапку.
+        let height =
+            f32::from(window.viewport_size().height) - f32::from(zp(zoom, model::TITLEBAR_H));
         let reserved = HINT_ZONE_H * zoom;
         HelpPanel::new(
             palette,
@@ -2061,6 +2064,8 @@ impl Render for PickerView {
         self.refresh_update_banner();
 
         // Высота окна следует за содержимым (в живом окне — с потолком монитора).
+        // target/min/потолок здесь — по содержимому; окно = содержимое
+        // плюс клиентская шапка кита сверху (window_h_with_titlebar).
         let plan = self.state.window_plan();
         let desired = self.state.desired_height();
         let target_base = match self.state.demo_fixed_h {
@@ -2069,17 +2074,17 @@ impl Render for PickerView {
         };
         let min_h = zp(
             zoom,
-            if self.state.demo_fixed_h.is_some() {
+            crate::model::window_h_with_titlebar(if self.state.demo_fixed_h.is_some() {
                 180.0
             } else {
                 200.0
-            },
+            }),
         );
         anvil_gpui::window::resize_to_fit_height(
             window,
-            zp(zoom, target_base),
+            zp(zoom, model::window_h_with_titlebar(target_base)),
             min_h,
-            Some(zp(zoom, plan.2)),
+            Some(zp(zoom, model::window_h_with_titlebar(plan.2))),
         );
 
         if self.state.browsers.is_empty()

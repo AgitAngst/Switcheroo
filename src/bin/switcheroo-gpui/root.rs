@@ -215,6 +215,8 @@ impl RootView {
             .as_ref()
             .map(|s| s.read(cx).state.config.settings_window_height())
             .unwrap_or(420.0);
+        // Сохранённая высота — по содержимому; окно = содержимое + шапка.
+        let h = crate::model::window_h_with_titlebar(h);
         anvil_gpui::window::resize_window(window, size(px(440.0 * zoom), px(h * zoom)));
         cx.notify();
     }
