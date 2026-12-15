@@ -30,10 +30,10 @@ use crate::browsers::normalize_exe;
 use crate::config::{LangCfg, ThemeCfg};
 use crate::rules::RuleAction;
 use crate::settings_data::{
-    BrowserEditor, CaptureDecision, DataConfirm, DeleteKind, RowAction, RuleEditor,
+    BrowserEditor, CaptureDecision, DataConfirm, DeleteKind, HELP_JOURNAL, RowAction, RuleEditor,
     capture_decision_gpui, text,
 };
-use crate::settings_model::SettingsState;
+use crate::settings_model::{HelpTopic, SettingsState};
 
 fn vcol(color: anvil_gpui::gpui::Rgba) -> Hsla {
     color.into()
@@ -118,10 +118,12 @@ pub(crate) struct SettingsView {
     pub(crate) delete_dialog_state: DialogState,
     pub(crate) data_dialog_state: DialogState,
     pub(crate) about_dialog_state: DialogState,
+    pub(crate) help_dialog_state: DialogState,
     pub(crate) _dialog_guards: Vec<Subscription>,
     pub(crate) show_browser_dialog: bool,
     pub(crate) show_rule_dialog: bool,
     pub(crate) show_about: bool,
+    pub(crate) show_help_dialog: bool,
     pub(crate) row_menu_state: MenuState,
     pub(crate) row_menu_target: Option<MenuTarget>,
     pub(crate) row_menu_actions: Vec<RowAction>,
@@ -240,12 +242,14 @@ impl SettingsView {
         let delete_dialog_state = DialogState::new();
         let data_dialog_state = DialogState::new();
         let about_dialog_state = DialogState::new();
+        let help_dialog_state = DialogState::new();
         let guards = vec![
             install_key_guard(browser_dialog_state.clone(), cx),
             install_key_guard(rule_dialog_state.clone(), cx),
             install_key_guard(delete_dialog_state.clone(), cx),
             install_key_guard(data_dialog_state.clone(), cx),
             install_key_guard(about_dialog_state.clone(), cx),
+            install_key_guard(help_dialog_state.clone(), cx),
         ];
         let mut view = SettingsView {
             state,
@@ -268,10 +272,12 @@ impl SettingsView {
             delete_dialog_state,
             data_dialog_state,
             about_dialog_state,
+            help_dialog_state,
             _dialog_guards: guards,
             show_browser_dialog: false,
             show_rule_dialog: false,
             show_about: false,
+            show_help_dialog: false,
             row_menu_state: MenuState::new(),
             row_menu_target: None,
             row_menu_actions: Vec::new(),
@@ -776,6 +782,17 @@ impl SettingsView {
                 self.state.about_open = true;
                 self.about_dialog_state.open(window, cx);
             }
+            DialogKind::Help => {
+                // Демо-сцена диалога пояснения: длинный HELP_JOURNAL целиком.
+                self.open_help_dialog(
+                    HelpTopic {
+                        label_key: "Вести журнал решений",
+                        notes: vec![HELP_JOURNAL],
+                    },
+                    window,
+                    cx,
+                );
+            }
         }
     }
 
@@ -789,6 +806,23 @@ impl SettingsView {
         self.show_rule_dialog = false;
         self.state.rule_editor = None;
         self.rule_inputs = None;
+    }
+
+    pub(crate) fn open_help_dialog(
+        &mut self,
+        topic: HelpTopic,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.help_topic = Some(topic);
+        self.help_dialog_state.open(window, cx);
+        self.show_help_dialog = true;
+        cx.notify();
+    }
+
+    pub(crate) fn close_help_dialog(&mut self) {
+        self.show_help_dialog = false;
+        self.state.help_topic = None;
     }
 
     pub(crate) fn apply_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -852,6 +886,8 @@ impl SettingsView {
             || self.state.delete_confirm.is_some()
             || self.state.data_confirm.is_some()
             || self.state.about_open
+            || self.show_help_dialog
+            || self.help_dialog_state.is_open()
         {
             return;
         }
@@ -923,6 +959,7 @@ pub(crate) enum DialogKind {
     ResetConfirm,
     ClearJournalConfirm,
     About,
+    Help,
 }
 
 impl DialogKind {
@@ -936,6 +973,7 @@ impl DialogKind {
             Some("reset-confirm") => DialogKind::ResetConfirm,
             Some("clear-journal-confirm") => DialogKind::ClearJournalConfirm,
             Some("about") => DialogKind::About,
+            Some("help") => DialogKind::Help,
             _ => DialogKind::None,
         }
     }

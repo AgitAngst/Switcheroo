@@ -1214,6 +1214,72 @@ impl SettingsView {
             }),
         )
     }
+
+    pub(crate) fn render_help_dialog(
+        &mut self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Dialog> {
+        if !(self.show_help_dialog || self.help_dialog_state.is_open()) {
+            return None;
+        }
+        let topic = self.state.help_topic.clone()?;
+        let lang = self.state.lang;
+        let zoom = self.zoom;
+        let title = text(lang, topic.label_key).to_string();
+        let close_focus = self.focus_for("help-dialog-close-btn", cx);
+        let mut body = div().w(zp(zoom, 350.0)).flex().flex_col();
+        for (i, note) in topic.notes.iter().enumerate() {
+            body = body.child(
+                div().mt(zp(zoom, if i == 0 { 0.0 } else { 8.0 })).child(
+                    self.txt(
+                        palette,
+                        TextRole::new(14.0),
+                        14.0,
+                        palette.text,
+                        text(lang, note).to_string(),
+                    )
+                    .w_full(),
+                ),
+            );
+        }
+        body = body.child(div().h(zp(zoom, 12.0)).flex_none()).child(
+            div().w_full().flex().flex_row().justify_end().child(
+                Button::secondary_at(
+                    palette,
+                    ElementId::from("help-dialog-close-btn"),
+                    text(lang, "Закрыть").to_string(),
+                )
+                .label(text(lang, "Закрыть"))
+                .focus(close_focus.clone())
+                .on_click(cx, |this, window, cx| {
+                    this.help_dialog_state.complete(window, cx);
+                    this.close_help_dialog();
+                    cx.notify();
+                }),
+            ),
+        );
+        Some(
+            Dialog::at(
+                palette,
+                lang_kit(lang),
+                ElementId::from("settings-help"),
+                title.clone(),
+                380.0 * zoom,
+            )
+            .state(self.help_dialog_state.clone())
+            .title(title)
+            .focus(self.focus_for("help-dialog-panel", cx))
+            .focus_close(self.focus_for("help-dialog-close", cx))
+            .focus_cycle([close_focus.clone()])
+            .initial_focus(close_focus)
+            .child(body)
+            .on_close(cx, |this, _w, cx| {
+                this.close_help_dialog();
+                cx.notify();
+            }),
+        )
+    }
 }
 
 impl anvil_gpui::gpui::Render for SettingsView {
@@ -1433,6 +1499,9 @@ impl anvil_gpui::gpui::Render for SettingsView {
             root = root.child(d);
         }
         if let Some(d) = self.render_about_dialog(palette, cx) {
+            root = root.child(d);
+        }
+        if let Some(d) = self.render_help_dialog(palette, cx) {
             root = root.child(d);
         }
         root = root.child(ToastLayer::new(palette, lang_kit_v, &self.toasts));

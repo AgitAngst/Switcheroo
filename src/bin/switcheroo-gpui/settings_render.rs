@@ -9,7 +9,6 @@ use anvil_gpui::menu::{MenuEntry, MenuItem, focus_edge_item_scrolled};
 use anvil_gpui::palette::Palette;
 use anvil_gpui::rows_ext::RasterIcon;
 use anvil_gpui::surfaces::{StatusSecondLine, surface_border};
-use anvil_gpui::text::Note;
 use anvil_gpui::typography::Role as TextRole;
 use anvil_gpui::{Button, IconButton, Switch, Tone};
 
@@ -151,6 +150,7 @@ impl SettingsView {
         &mut self,
         palette: Palette,
         label_key: &'static str,
+        notes: &[&'static str],
         cx: &mut Context<Self>,
     ) -> IconButton {
         let lang = self.state.lang;
@@ -158,7 +158,7 @@ impl SettingsView {
         // на текущем языке, а не сырым русским ключом label_key.
         let name = format!("{}: {}", text(lang, "Подробнее"), text(lang, label_key));
         let focus = self.focus_for(&format!("help-{label_key}"), cx);
-        let key = label_key.to_string();
+        let notes: Vec<&'static str> = notes.to_vec();
         IconButton::at(
             palette,
             ElementId::from(format!("help-btn-{}", label_key)),
@@ -166,36 +166,16 @@ impl SettingsView {
             name,
         )
         .focus(focus)
-        .on_click(cx, move |this, _w, cx| {
-            if this.state.help_open_label.as_deref() == Some(key.as_str()) {
-                this.state.help_open_label = None;
-            } else {
-                this.state.help_open_label = Some(key.clone());
-            }
-            cx.notify();
-        })
-    }
-
-    pub(crate) fn help_notes(
-        &self,
-        palette: Palette,
-        label_key: &str,
-        notes: &[&str],
-    ) -> Option<Div> {
-        if self.state.help_open_label.as_deref() != Some(label_key) {
-            return None;
-        }
-        let zoom = self.zoom;
-        let lang = self.state.lang;
-        let mut col = div().w_full().flex().flex_col();
-        for note in notes {
-            col = col.child(
-                div()
-                    .mt(zp(zoom, 4.0))
-                    .child(Note::decorative(palette, text(lang, note).to_string())),
+        .on_click(cx, move |this, window, cx| {
+            this.open_help_dialog(
+                crate::settings_model::HelpTopic {
+                    label_key,
+                    notes: notes.clone(),
+                },
+                window,
+                cx,
             );
-        }
-        Some(col)
+        })
     }
 
     pub(crate) fn setting_row(
