@@ -161,7 +161,7 @@ pub(crate) fn header(
             ui.available_width() - 26.0 - SETTINGS_ZONE_W - HEADER_BUTTON_GAP - PENCIL_ZONE_W - 6.0;
         ui.set_min_height(38.0);
         let (slot, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        if let Some(tex) = crate::favicon::favicon_texture(ui.ctx(), url) {
+        if let Some(tex) = crate::favicon_egui::favicon_texture(ui.ctx(), url) {
             ui.painter().image(
                 tex.id(),
                 slot,

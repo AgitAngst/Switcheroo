@@ -5,13 +5,37 @@ edition = "2024"
 description = "Browser chooser for Windows: pick which browser opens a link"
 publish = false
 
+# Отдельный GPUI-бинарник (этап 1 переноса): старый egui-бинарник остаётся рабочим; оба собираются вместе.
+[features]
+default = []
+# Старый egui-путь (бинарник switcheroo-egui): больше не основной. Включается
+# только явной фичей для паритета тестов и отката; основной путь — GPUI.
+egui-ui = ["dep:eframe", "dep:anvil-ui", "dep:anvil-d3d"]
+
+[[bin]]
+name = "switcheroo"
+path = "src/bin/switcheroo-gpui/main.rs"
+test = false
+
+[[bin]]
+name = "switcheroo-gpui"
+path = "src/bin/switcheroo-gpui/main.rs"
+test = false
+
+[[bin]]
+name = "switcheroo-egui"
+path = "src/main.rs"
+required-features = ["egui-ui"]
+
 [dependencies]
+# Набор anvil-gpui: закреплённый rev даёт весь автомат (GPUI 0.3.0, компоненты, bootstrap).
+anvil-gpui = { git = "https://github.com/AgitAngst/Anvil", rev = "8cfeb055f46e72fd866a22437d33a9ae3fab042d" }
 # Окно выбора: тот же набор, что у других программ владельца (eframe 0.36.2
 # из воркспейса Anvil), и сам набор anvil-ui — темы, акцент BLUE, шрифты.
 # Ревизия db9946e (ветка kit/i18n-dict, 15.12.2026) — словарь Dict и plural
 # в anvil_ui::lang; до пуша ветки Anvil ревизия есть только в локальном кэше Cargo.
-eframe = "0.36.2"
-anvil-ui = { git = "https://github.com/AgitAngst/Anvil", rev = "db9946e2d92cbfaadf61b0cdfe2240e873e851f3" }
+eframe = { version = "0.36.2", optional = true }
+anvil-ui = { git = "https://github.com/AgitAngst/Anvil", rev = "db9946e2d92cbfaadf61b0cdfe2240e873e851f3", optional = true }
 # Проверка и установка обновлений из GitHub Releases (та же ревизия кита);
 # разрешено владельцем 10.12.2026 (прежняя отсрочка D6 снята его словом).
 anvil-update = { git = "https://github.com/AgitAngst/Anvil", rev = "db9946e2d92cbfaadf61b0cdfe2240e873e851f3" }
@@ -36,7 +60,7 @@ resvg = { version = "0.51", default-features = false }
 [target.'cfg(windows)'.dependencies]
 # Окно выбора на Direct3D 11 (та же ревизия кита, что anvil-ui); eframe
 # остаётся для egui и non-Windows.
-anvil-d3d = { git = "https://github.com/AgitAngst/Anvil", rev = "db9946e2d92cbfaadf61b0cdfe2240e873e851f3" }
+anvil-d3d = { git = "https://github.com/AgitAngst/Anvil", rev = "db9946e2d92cbfaadf61b0cdfe2240e873e851f3", optional = true }
 # Чтение реестра браузеров и регистрация обработчика http/https (HKCU).
 winreg = "0.52"
 # Настоящие значки браузеров из exe (SHGetFileInfo + GDI), мьютекс единственного

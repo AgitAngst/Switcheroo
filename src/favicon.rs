@@ -6,7 +6,6 @@
 //! без повторных запросов на каждое открытие). Ошибки тихие: нет иконки —
 //! слот остаётся пустым, хост не прыгает (слот 16px резервируется всегда).
 
-use eframe::egui;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -294,7 +293,24 @@ pub(crate) fn fetch_favicon(candidates: &[String]) -> Option<Vec<u8>> {
 enum FaviconEntry {
     Loading,
     Ready(Option<Vec<u8>>),
-    Textured(Option<egui::TextureHandle>),
+}
+
+/// Что делать вызывающему по запросу favicon (кэш процесса без UI-типов —
+/// общий для egui- и GPUI-бинарников; текстуры каждый рисует сам).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum FaviconLookup {
+    /// Не http(s)-адрес с хостом — иконки не будет.
+    Unsupported,
+    /// Значение из кэша: `Some(rgba)` — иконка 32×32, `None` — негативный кэш.
+    Ready(Option<Vec<u8>>),
+    /// Загрузка уже идёт — ждать уведомления от потока, который её начал.
+    Loading,
+    /// Первый запрос на host: вызывающий запускает поток `fetch_favicon`,
+    /// затем кладёт итог через [`store_favicon`] и будит свой вид.
+    Start {
+        key: String,
+        candidates: Vec<String>,
+    },
 }
 
 static CACHE: OnceLock<Mutex<HashMap<String, FaviconEntry>>> = OnceLock::new();
@@ -303,67 +319,44 @@ fn cache() -> &'static Mutex<HashMap<String, FaviconEntry>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Текстура favicon для URL (клон хэндла), если уже загружена.
-/// Первый запрос на host ставит фоновою загрузку и возвращает `None`;
-/// поток по готовности кладёт результат в кэш и просит repaint —
-/// picker дорисует иконку в ближайшем кадре, если всё ещё открыт с тем
-/// же адресом. Неудача кэшируется как `None`: повторных запросов на
-/// каждое открытие нет. Текстуры создаются только в UI-потоке.
-pub(crate) fn favicon_texture(ctx: &egui::Context, url: &str) -> Option<egui::TextureHandle> {
-    let origin = favicon_origin(url)?;
-    let mut map = cache().lock().ok()?;
+/// Запрос favicon для URL из общего кэша процесса. Первый запрос на host
+/// возвращает [`FaviconLookup::Start`]; готовый результат потока кладётся
+/// [`store_favicon`] и повторные вызовы получают [`FaviconLookup::Ready`].
+pub(crate) fn favicon_lookup(url: &str) -> FaviconLookup {
+    let Some(origin) = favicon_origin(url) else {
+        return FaviconLookup::Unsupported;
+    };
+    let Ok(mut map) = cache().lock() else {
+        return FaviconLookup::Unsupported;
+    };
     match map.get(&origin.key) {
-        Some(FaviconEntry::Textured(tex)) => tex.clone(),
-        Some(FaviconEntry::Ready(rgba)) => {
-            let tex = rgba.as_ref().map(|rgba| {
-                let pixels: Vec<egui::Color32> = rgba
-                    .chunks(4)
-                    .map(|px| egui::Color32::from_rgba_unmultiplied(px[0], px[1], px[2], px[3]))
-                    .collect();
-                ctx.load_texture(
-                    format!("favicon-{}", origin.key),
-                    egui::ColorImage::new([32, 32], pixels),
-                    egui::TextureOptions::default(),
-                )
-            });
-            map.insert(origin.key.clone(), FaviconEntry::Textured(tex.clone()));
-            tex
-        }
-        Some(FaviconEntry::Loading) => None,
+        Some(FaviconEntry::Ready(rgba)) => FaviconLookup::Ready(rgba.clone()),
+        Some(FaviconEntry::Loading) => FaviconLookup::Loading,
         None => {
             map.insert(origin.key.clone(), FaviconEntry::Loading);
-            drop(map);
-            let key = origin.key.clone();
-            let candidates = origin.candidates.clone();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let rgba = fetch_favicon(&candidates);
-                if let Ok(mut map) = cache().lock() {
-                    map.insert(key, FaviconEntry::Ready(rgba));
-                }
-                ctx.request_repaint();
-            });
-            None
+            FaviconLookup::Start {
+                key: origin.key,
+                candidates: origin.candidates,
+            }
         }
     }
 }
 
-/// Снимки `--favicon`: готовая текстура в кэш для host демо-URL (только сцены).
-pub(crate) fn seed_shot_texture(ctx: &egui::Context, url: &str, rgba: Vec<u8>) {
+/// Итог фоновой загрузки: `key` — из [`FaviconLookup::Start`], `rgba` — иконка
+/// 32×32 или `None` (негативный кэш).
+pub(crate) fn store_favicon(key: &str, rgba: Option<Vec<u8>>) {
+    if let Ok(mut map) = cache().lock() {
+        map.insert(key.to_string(), FaviconEntry::Ready(rgba));
+    }
+}
+
+/// Готовая иконка в кэш для host демо-URL (снимки, сцены).
+pub(crate) fn seed_favicon(url: &str, rgba: Vec<u8>) {
     let Some(origin) = favicon_origin(url) else {
         return;
     };
-    let pixels: Vec<egui::Color32> = rgba
-        .chunks(4)
-        .map(|px| egui::Color32::from_rgba_unmultiplied(px[0], px[1], px[2], px[3]))
-        .collect();
-    let tex = ctx.load_texture(
-        format!("favicon-shot-{}", origin.key),
-        egui::ColorImage::new([32, 32], pixels),
-        egui::TextureOptions::default(),
-    );
     if let Ok(mut map) = cache().lock() {
-        map.insert(origin.key, FaviconEntry::Textured(Some(tex)));
+        map.insert(origin.key, FaviconEntry::Ready(Some(rgba)));
     }
 }
 

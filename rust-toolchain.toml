@@ -1,0 +1,6 @@
+[toolchain]
+# GPUI 0.3.0 (через anvil-gpui) требует stable 1.100.1: на 1.98.1 нет
+# unstable-фич DropGuard/trim_prefix, которые он использует. Тот же канал,
+# что у набора Anvil (crates/anvil-gpui/rust-toolchain.toml).
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

@@ -1,12 +1,8 @@
-//! Настоящие значки exe браузеров: извлечение в RGBA 32×32 и кэш текстур egui.
-//!
+//! Настоящие значки exe браузеров: извлечение в RGBA 32×32 без привязки к UI.
 //! Windows: `SHGetFileInfoW` даёт HICON, `GetIconInfo`+`GetDIBits` — пиксели;
 //! все GDI-хэндлы освобождаются. Любой сбой (нет файла, нет значка, не Windows) —
-//! `None`, и вызывающий рисует прежний нейтральный знак набора.
-
-use crate::browsers::normalize_exe;
-use eframe::egui;
-use std::collections::HashMap;
+//! `None`, и вызывающий рисует прежний нейтральный знак набора. Кэш текстур
+//! egui живёт отдельно (`exe_icons_egui.rs`), чтобы GPUI-бинарник не тянул egui.
 
 /// Извлечь значок exe в RGBA 32×32 (всегда 4096 байт при успехе).
 pub(crate) fn extract_icon_rgba(exe: &str) -> Option<Vec<u8>> {
@@ -142,40 +138,6 @@ fn extract_raw(exe: &str) -> Option<(Vec<u8>, u32, u32)> {
 #[cfg(not(windows))]
 fn extract_raw(_exe: &str) -> Option<(Vec<u8>, u32, u32)> {
     None
-}
-
-/// Кэш текстур одного запуска окна по нормализованному exe: повторное извлечение
-/// не происходит, неудача кэшируется как `None` (нейтральный знак).
-#[derive(Default)]
-pub(crate) struct IconCache {
-    map: HashMap<String, Option<egui::TextureHandle>>,
-}
-
-impl IconCache {
-    pub(crate) fn texture_for(
-        &mut self,
-        ctx: &egui::Context,
-        exe: &str,
-    ) -> Option<egui::TextureHandle> {
-        let key = normalize_exe(exe);
-        if let Some(cached) = self.map.get(&key) {
-            return cached.clone();
-        }
-        let texture = extract_icon_rgba(exe).map(|rgba| {
-            let pixels: Vec<egui::Color32> = rgba
-                .chunks(4)
-                .map(|px| egui::Color32::from_rgba_unmultiplied(px[0], px[1], px[2], px[3]))
-                .collect();
-            let image = egui::ColorImage::new([32, 32], pixels);
-            ctx.load_texture(
-                format!("browser-icon-{key}"),
-                image,
-                egui::TextureOptions::default(),
-            )
-        });
-        self.map.insert(key, texture.clone());
-        texture
-    }
 }
 
 #[cfg(test)]

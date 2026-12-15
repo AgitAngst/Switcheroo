@@ -1737,9 +1737,9 @@ struct PickerApp {
     /// Выбор двигали клавишами: выбранную строку нужно прокрутить в экран.
     pending_scroll: bool,
     shots: Option<Shots>,
-    icons: crate::exe_icons::IconCache,
+    icons: crate::exe_icons_egui::IconCache,
     /// Кэш картинок профилей Chromium (аватар по идентичности, один декод за запуск).
-    avatars: crate::profile_icons::AvatarCache,
+    avatars: crate::profile_icons_egui::AvatarCache,
     config: crate::config::Settings,
     /// Локальный файл показа (см. `PreparedUrl::file`): `Some` — папка
     /// правила вместо хоста, правка адреса и очистка недоступны, MRU по
@@ -2062,8 +2062,8 @@ impl PickerApp {
             error_retry_privacy: false,
             pending_scroll: false,
             shots: None,
-            icons: crate::exe_icons::IconCache::default(),
-            avatars: crate::profile_icons::AvatarCache::default(),
+            icons: crate::exe_icons_egui::IconCache::default(),
+            avatars: crate::profile_icons_egui::AvatarCache::default(),
             config,
             file_link,
             remember: false,
@@ -2780,7 +2780,7 @@ impl PickerApp {
         // Снимки детерминированы: живой снимок процессов там не нужен.
         let running = vec![false; demo_list.len()];
         // Демо-аватар у первого профиля Example: смешанный слот (фото/инициалы) на снимках.
-        let mut avatars = crate::profile_icons::AvatarCache::default();
+        let mut avatars = crate::profile_icons_egui::AvatarCache::default();
         avatars.seed_synthetic(ctx, &demo_list[0].exe, "Default", [64, 140, 220, 255]);
         if shots.favicon {
             // `--favicon`: выдуманная иконка сайта в кэш (без сети на снимках).
@@ -2794,7 +2794,7 @@ impl PickerApp {
                 };
                 rgba[i * 4..i * 4 + 4].copy_from_slice(&c);
             }
-            crate::favicon::seed_shot_texture(ctx, demo_url, rgba);
+            crate::favicon_egui::seed_shot_texture(ctx, demo_url, rgba);
         }
         // Сцена `cleaned`: выдуманный очищенный адрес с оригиналом и именами —
         // строка индикатора под шапкой как в живом окне после очистки.
@@ -2842,7 +2842,7 @@ impl PickerApp {
             remember_visible_flag,
             expanded_browsers: demo_expanded_browsers(),
             expanded_profiles: demo_expanded_profiles(),
-            icons: crate::exe_icons::IconCache::default(),
+            icons: crate::exe_icons_egui::IconCache::default(),
             avatars,
             url: shot_url,
             original_url: shot_original,
@@ -3881,7 +3881,7 @@ impl PickerApp {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let (slot, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-            if let Some(tex) = crate::favicon::favicon_texture(ui.ctx(), favicon_url) {
+            if let Some(tex) = crate::favicon_egui::favicon_texture(ui.ctx(), favicon_url) {
                 ui.painter().image(
                     tex.id(),
                     slot,
@@ -6816,8 +6816,8 @@ mod tests {
             error_retry_privacy: false,
             pending_scroll: false,
             shots: None,
-            icons: crate::exe_icons::IconCache::default(),
-            avatars: crate::profile_icons::AvatarCache::default(),
+            icons: crate::exe_icons_egui::IconCache::default(),
+            avatars: crate::profile_icons_egui::AvatarCache::default(),
             config,
             file_link: None,
             remember: false,

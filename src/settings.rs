@@ -887,9 +887,9 @@ pub struct SettingsApp {
     close_after_test: bool,
     /// Последняя виденная высота окна (для сохранения в on_exit).
     last_height: f32,
-    icons: crate::exe_icons::IconCache,
+    icons: crate::exe_icons_egui::IconCache,
     /// Кэш картинок профилей Chromium (аватар по идентичности, один декод за запуск).
-    avatars: crate::profile_icons::AvatarCache,
+    avatars: crate::profile_icons_egui::AvatarCache,
     /// Текстура точной дельты программы для About; внешний `None` — ещё не грузили.
     program_icon: Option<Option<egui::TextureHandle>>,
     discovered: std::collections::HashMap<String, crate::profiles::Discovered>,
@@ -1011,8 +1011,8 @@ impl SettingsApp {
             outcome,
             close_after_test: false,
             last_height,
-            icons: crate::exe_icons::IconCache::default(),
-            avatars: crate::profile_icons::AvatarCache::default(),
+            icons: crate::exe_icons_egui::IconCache::default(),
+            avatars: crate::profile_icons_egui::AvatarCache::default(),
             program_icon: None,
             discovered,
             expanded_browsers: std::collections::HashSet::new(),
@@ -1091,8 +1091,8 @@ impl SettingsApp {
             outcome: std::sync::Arc::new(std::sync::Mutex::new(None)),
             close_after_test: false,
             last_height: HEIGHT,
-            icons: crate::exe_icons::IconCache::default(),
-            avatars: crate::profile_icons::AvatarCache::default(),
+            icons: crate::exe_icons_egui::IconCache::default(),
+            avatars: crate::profile_icons_egui::AvatarCache::default(),
             program_icon: None,
             discovered: crate::picker::demo_discovered(),
             // Снимок показывает развёрнутую группу первого браузера (без шеврон-кнопки).
