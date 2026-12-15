@@ -549,11 +549,20 @@ impl PickerView {
         cx.notify();
     }
 
+    /// Задать текст поля адреса отложенно: `on_change` поля зовёт update этого
+    /// вида, а вложенный update вида GPUI запрещает (паника «already being
+    /// updated») — при отмене правки и очистке поиска текст как раз меняется.
+    fn set_url_input_deferred(&self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.url_input.clone();
+        window.defer(cx, move |window, cx| {
+            input.update(cx, |input, cx| input.set_value(&text, window, cx));
+        });
+    }
+
     fn commit_url_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.commit_url_edit() {
             let text = self.state.url_edit_text.clone();
-            self.url_input
-                .update(cx, |input, cx| input.set_value(&text, window, cx));
+            self.set_url_input_deferred(text, window, cx);
             self.sync_favicon(cx);
             self.root_focus.focus(window, cx);
         } else {
@@ -732,8 +741,7 @@ impl PickerView {
         }
         self.state.start_url_edit();
         let text = self.state.url_edit_text.clone();
-        self.url_input
-            .update(cx, |input, cx| input.set_value(&text, window, cx));
+        self.set_url_input_deferred(text, window, cx);
         self.url_input
             .update(cx, |input, cx| input.set_error(false, cx));
         self.focus_url.focus(window, cx);
@@ -743,8 +751,7 @@ impl PickerView {
     fn cancel_url_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.cancel_url_edit();
         let text = self.state.url_edit_text.clone();
-        self.url_input
-            .update(cx, |input, cx| input.set_value(&text, window, cx));
+        self.set_url_input_deferred(text, window, cx);
         self.url_input
             .update(cx, |input, cx| input.set_error(false, cx));
         self.root_focus.focus(window, cx);
@@ -790,8 +797,7 @@ impl PickerView {
                 return;
             }
             let text = self.state.url_edit_text.clone();
-            self.url_input
-                .update(cx, |input, cx| input.set_value(&text, window, cx));
+            self.set_url_input_deferred(text, window, cx);
             self.sync_favicon(cx);
             if let Some(clicked) = clicked
                 && let Some(pos) = self.state.choices.iter().position(|c| {
@@ -1119,8 +1125,12 @@ impl PickerView {
             if self.state.search_visible() {
                 self.state.search_active = false;
                 self.state.search_query.clear();
-                self.search_input
-                    .update(cx, |input, cx| input.set_value("", window, cx));
+                // Отложенно: on_change поля снова зовёт update этого вида,
+                // а вложенный update вида GPUI запрещает (паника).
+                let search_input = self.search_input.clone();
+                window.defer(cx, move |window, cx| {
+                    search_input.update(cx, |input, cx| input.set_value("", window, cx));
+                });
                 self.state.clamp_selected_to_filter();
                 self.root_focus.focus(window, cx);
                 cx.notify();

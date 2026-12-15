@@ -473,10 +473,13 @@ impl SettingsView {
                         e.source_exe = picked.clone();
                     }
                     if let Some(inputs) = &this.rule_inputs {
-                        let _window = _w;
-                        inputs
-                            .source
-                            .update(cx, |input, cx| input.set_value(&picked, _window, cx));
+                        // Отложенно — см. комментарий у цели правила: on_change
+                        // поля снова зовёт update этого вида, вложенный запрещён.
+                        let source_input = inputs.source.clone();
+                        _w.defer(cx, move |window, cx| {
+                            source_input
+                                .update(cx, |input, cx| input.set_value(&picked, window, cx));
+                        });
                     }
                 }
                 cx.notify();
@@ -561,10 +564,17 @@ impl SettingsView {
                     e.last_target_kind = v;
                 }
                 if let Some((proto, find, repl, test)) = fill {
-                    proto_in.update(cx, |input, cx| input.set_value(&proto, window, cx));
-                    find_in.update(cx, |input, cx| input.set_value(&find, window, cx));
-                    repl_in.update(cx, |input, cx| input.set_value(&repl, window, cx));
-                    test_in.update(cx, |input, cx| input.set_value(&test, window, cx));
+                    // Поля обновляются отложенно: их on_change снова зовёт
+                    // update этого же вида, а вложенный update вида GPUI
+                    // запрещает (паника «already being updated»).
+                    let (proto_in, find_in) = (proto_in.clone(), find_in.clone());
+                    let (repl_in, test_in) = (repl_in.clone(), test_in.clone());
+                    window.defer(cx, move |window, cx| {
+                        proto_in.update(cx, |input, cx| input.set_value(&proto, window, cx));
+                        find_in.update(cx, |input, cx| input.set_value(&find, window, cx));
+                        repl_in.update(cx, |input, cx| input.set_value(&repl, window, cx));
+                        test_in.update(cx, |input, cx| input.set_value(&test, window, cx));
+                    });
                 }
                 cx.notify();
             },
@@ -732,10 +742,12 @@ impl SettingsView {
                 cx.notify();
             },
         );
+        // Ширина строки — как у полей диалога (350): `w_full` в flex-колонке
+        // ширины от себя не даёт, и подпись переносилась по одной букве.
         body = body.child(
             div()
                 .mt(zp(zoom, 8.0))
-                .w_full()
+                .w(zp(zoom, 350.0))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -748,7 +760,7 @@ impl SettingsView {
                         palette.text,
                         text(lang, "Открывать отдельным окном приложения"),
                     )
-                    .flex_1()
+                    .w(zp(zoom, 300.0))
                     .min_w(zp(zoom, 0.0)),
                 )
                 .child(app_sw),
