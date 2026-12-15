@@ -530,6 +530,17 @@ impl SettingsView {
         .on_click(cx, move |this, window, cx| {
             this.toggle_row_menu(MenuTarget::Browser(idx), more_focus.clone(), window, cx);
         });
+        // Границы этой кнопки — привязка меню: без них панель меню не
+        // рисуется вовсе (anchor_bounds у Menu пуст). Захват — только у той
+        // строки, чьё меню открыто, чтобы соседние не перебивали привязку.
+        let more = if matches!(self.row_menu_target, Some(MenuTarget::Browser(i)) if i == idx) {
+            div()
+                .relative()
+                .on_children_prepainted(self.row_menu_state.capture())
+                .child(more)
+        } else {
+            div().relative().child(more)
+        };
         let icon_tile = self.browser_icon(idx, &browser.exe, palette);
         let folder_exe = browser.exe.clone();
         let folder_exists = browser.exists;
@@ -1132,6 +1143,15 @@ impl SettingsView {
         .on_click(cx, move |this, window, cx| {
             this.toggle_row_menu(MenuTarget::Rule(idx), more_focus.clone(), window, cx);
         });
+        // Та же привязка меню, что у строки браузера (см. выше).
+        let more = if matches!(self.row_menu_target, Some(MenuTarget::Rule(i)) if i == idx) {
+            div()
+                .relative()
+                .on_children_prepainted(self.row_menu_state.capture())
+                .child(more)
+        } else {
+            div().relative().child(more)
+        };
         div()
             .w_full()
             .flex()

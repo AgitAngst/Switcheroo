@@ -96,12 +96,32 @@ pub struct DoctorInput {
     pub journal_bytes: u64,
 }
 
+/// Имена наших бинарников: один и тот же код собран под двумя именами
+/// (`switcheroo` и алиас `switcheroo-gpui`), поэтому регистрация на соседний
+/// файл из того же каталога — это тот же exe, а не «другой».
+const OWN_BIN_NAMES: [&str; 2] = ["switcheroo.exe", "switcheroo-gpui.exe"];
+
 /// Совпадает ли exe из команды ProgId с путём текущего exe (с раскрытием `%VAR%`).
 pub fn progid_matches_exe(command: &str, exe: &str, env: &BTreeMap<String, String>) -> bool {
     let Some(parsed) = parse_command(command) else {
         return false;
     };
-    normalize_exe(&expand_env(&parsed.exe, env)) == normalize_exe(exe)
+    let registered = normalize_exe(&expand_env(&parsed.exe, env));
+    let current = normalize_exe(exe);
+    if registered == current {
+        return true;
+    }
+    // Тот же каталог и оба имени — наши бинарники одной сборки.
+    let path = std::path::Path::new(&registered);
+    let current_path = std::path::Path::new(&current);
+    let name = |p: &std::path::Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_ascii_lowercase())
+    };
+    path.parent() == current_path.parent()
+        && name(path).is_some_and(|n| OWN_BIN_NAMES.contains(&n.as_str()))
+        && name(current_path).is_some_and(|n| OWN_BIN_NAMES.contains(&n.as_str()))
 }
 
 /// Классификация регистрации текущего exe по прочитанной команде ProgId.
@@ -571,6 +591,33 @@ mod tests {
             &env,
         ));
         assert!(!progid_matches_exe("", r"C:\Tools\switcheroo.exe", &env));
+    }
+
+    #[test]
+    fn progid_matches_sibling_alias_binary() {
+        // Алиас switcheroo-gpui.exe из того же каталога — та же сборка.
+        let env = BTreeMap::new();
+        assert!(progid_matches_exe(
+            r#""C:\Tools\Switcheroo\switcheroo-gpui.exe" "%1""#,
+            r"C:\Tools\Switcheroo\switcheroo.exe",
+            &env,
+        ));
+        assert!(progid_matches_exe(
+            r#""C:\Tools\Switcheroo\switcheroo.exe" "%1""#,
+            r"C:\Tools\Switcheroo\switcheroo-gpui.EXE",
+            &env,
+        ));
+        // Другой каталог или чужое имя — всё равно «другой exe».
+        assert!(!progid_matches_exe(
+            r#""C:\Elsewhere\switcheroo-gpui.exe" "%1""#,
+            r"C:\Tools\Switcheroo\switcheroo.exe",
+            &env,
+        ));
+        assert!(!progid_matches_exe(
+            r#""C:\Tools\Switcheroo\other.exe" "%1""#,
+            r"C:\Tools\Switcheroo\switcheroo.exe",
+            &env,
+        ));
     }
 
     #[test]
