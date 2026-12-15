@@ -261,40 +261,14 @@ pub(crate) enum CountKind {
 
 /// Подпись счётчика второй строки: «3 профиля», «2 profiles».
 pub(crate) fn count_label(lang: Lang, kind: CountKind, n: usize) -> String {
-    let form = match lang {
-        Lang::Ru => {
-            let (one, few, many) = match kind {
-                CountKind::Profiles => ("профиль", "профиля", "профилей"),
-                CountKind::Containers => ("контейнер", "контейнера", "контейнеров"),
-            };
-            if (11..=14).contains(&(n % 100)) {
-                many
-            } else {
-                match n % 10 {
-                    1 => one,
-                    2..=4 => few,
-                    _ => many,
-                }
-            }
-        }
-        Lang::En => match kind {
-            CountKind::Profiles => {
-                if n == 1 {
-                    "profile"
-                } else {
-                    "profiles"
-                }
-            }
-            CountKind::Containers => {
-                if n == 1 {
-                    "container"
-                } else {
-                    "containers"
-                }
-            }
-        },
+    let (ru, en) = match kind {
+        CountKind::Profiles => (["профиль", "профиля", "профилей"], ["profile", "profiles"]),
+        CountKind::Containers => (
+            ["контейнер", "контейнера", "контейнеров"],
+            ["container", "containers"],
+        ),
     };
-    format!("{n} {}", text(lang, form))
+    format!("{n} {}", anvil_ui::lang::plural(lang, n, ru, en))
 }
 
 /// Активация кастомной кнопки с клавиатуры: Enter/Space при фокусе.

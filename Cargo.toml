@@ -1,6 +1,6 @@
 [package]
 name = "switcheroo"
-version = "0.9.2"
+version = "0.9.3"
 edition = "2024"
 description = "Browser chooser for Windows: pick which browser opens a link"
 publish = false
@@ -8,11 +8,13 @@ publish = false
 [dependencies]
 # Окно выбора: тот же набор, что у других программ владельца (eframe 0.36.2
 # из воркспейса Anvil), и сам набор anvil-ui — темы, акцент BLUE, шрифты.
+# Ревизия db9946e (ветка kit/i18n-dict, 15.12.2026) — словарь Dict и plural
+# в anvil_ui::lang; до пуша ветки Anvil ревизия есть только в локальном кэше Cargo.
 eframe = "0.36.2"
-anvil-ui = { git = "https://github.com/AgitAngst/Anvil", rev = "2786f82a60bfc12c9d753f68b27c6d4e6565b538" }
+anvil-ui = { git = "https://github.com/AgitAngst/Anvil", rev = "db9946e2d92cbfaadf61b0cdfe2240e873e851f3" }
 # Проверка и установка обновлений из GitHub Releases (та же ревизия кита);
 # разрешено владельцем 10.12.2026 (прежняя отсрочка D6 снята его словом).
-anvil-update = { git = "https://github.com/AgitAngst/Anvil", rev = "2786f82a60bfc12c9d753f68b27c6d4e6565b538" }
+anvil-update = { git = "https://github.com/AgitAngst/Anvil", rev = "db9946e2d92cbfaadf61b0cdfe2240e873e851f3" }
 # PNG — снимки `--screenshot` и окно программы; JPEG — фото аватаров профилей Chromium.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 # Настройки (окно без URL): файл %LOCALAPPDATA%\Switcheroo\settings.json.
@@ -34,7 +36,7 @@ resvg = { version = "0.51", default-features = false }
 [target.'cfg(windows)'.dependencies]
 # Окно выбора на Direct3D 11 (та же ревизия кита, что anvil-ui); eframe
 # остаётся для egui и non-Windows.
-anvil-d3d = { git = "https://github.com/AgitAngst/Anvil", rev = "2786f82a60bfc12c9d753f68b27c6d4e6565b538" }
+anvil-d3d = { git = "https://github.com/AgitAngst/Anvil", rev = "db9946e2d92cbfaadf61b0cdfe2240e873e851f3" }
 # Чтение реестра браузеров и регистрация обработчика http/https (HKCU).
 winreg = "0.52"
 # Настоящие значки браузеров из exe (SHGetFileInfo + GDI), мьютекс единственного
