@@ -1282,6 +1282,71 @@ impl SettingsView {
             }),
         )
     }
+
+    /// Обёртка ради замера: `on_children_prepainted` отдаёт границы
+    /// единственного ребёнка после layout — его естественную высоту. Высота
+    /// изменилась — перерисовываем, чтобы окно подогналось под содержимое.
+    fn measured_wrap_for(
+        &self,
+        cell: std::rc::Rc<std::cell::Cell<f32>>,
+        cx: &mut Context<Self>,
+        child: impl IntoElement,
+    ) -> Div {
+        let weak = cx.entity().downgrade();
+        div()
+            .w_full()
+            .on_children_prepainted(move |bounds, window, _app| {
+                if let Some(first) = bounds.first() {
+                    let h = f32::from(first.size.height);
+                    if (h - cell.get()).abs() > 0.5 {
+                        cell.set(h);
+                        // Замер случился в конце кадра; подогнать окно под
+                        // новую высоту — отдельным кадром (иначе resize внутри
+                        // prepaint/без wake платформа его откладывала).
+                        let weak = weak.clone();
+                        window.on_next_frame(move |window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.fit_window_height(window);
+                                cx.notify();
+                            });
+                        });
+                    }
+                }
+            })
+            .child(child)
+    }
+
+    fn measured_wrap(&self, cx: &mut Context<Self>, child: impl IntoElement) -> Div {
+        let cell = self.measured_content_h.clone();
+        self.measured_wrap_for(cell, cx, child)
+    }
+
+    /// Подогнать высоту окна под текущее содержимое (верхняя часть окна +
+    /// контент под прокруткой, поля 14+14) в пределах 300..720 без шапки.
+    /// Ручной ресайз не сбрасывается, пока эти высоты не изменились.
+    fn fit_window_height(&mut self, window: &mut Window) {
+        let zoom = self.zoom;
+        let top_h = self.measured_top_h.get();
+        let measured_h = self.measured_content_h.get();
+        if top_h <= 1.0 || measured_h <= 1.0 {
+            return;
+        }
+        let content_base = ((top_h + measured_h) / zoom + 28.0).clamp(
+            crate::config::WINDOW_MIN_HEIGHT,
+            crate::config::WINDOW_MAX_HEIGHT,
+        );
+        let changed = self
+            .fit_applied_h
+            .is_none_or(|prev| (prev - content_base).abs() > 0.5);
+        if changed {
+            self.fit_applied_h = Some(content_base);
+            let full = crate::model::window_h_with_titlebar(content_base) * zoom;
+            anvil_gpui::window::resize_window(
+                window,
+                anvil_gpui::gpui::size(px(crate::settings_model::WIDTH * zoom), px(full)),
+            );
+        }
+    }
 }
 
 impl anvil_gpui::gpui::Render for SettingsView {
@@ -1351,15 +1416,10 @@ impl anvil_gpui::gpui::Render for SettingsView {
             this.state.tab = idx;
             cx.notify();
         });
-        let mut inner = div()
+        let mut top = div()
             .w_full()
-            .flex_1()
-            .min_h(px(0.0))
             .flex()
             .flex_col()
-            .px(zp(zoom, 14.0))
-            .pt(zp(zoom, 14.0))
-            .pb(zp(zoom, 14.0))
             .child(header)
             .child(div().h(zp(zoom, 6.0)).flex_none())
             .child(tabs)
@@ -1367,12 +1427,10 @@ impl anvil_gpui::gpui::Render for SettingsView {
         // Баннер обновления — наверху окна, под вкладками, на всех вкладках:
         // доступное обновление видно сразу, а не в конце вкладки «Настройки».
         if let Some(banner) = self.update_banner(palette, cx) {
-            inner = inner
-                .child(banner)
-                .child(div().h(zp(zoom, 10.0)).flex_none());
+            top = top.child(banner).child(div().h(zp(zoom, 10.0)).flex_none());
         }
         if let Some(err) = self.state.save_error.clone() {
-            inner = inner
+            top = top
                 .child(ErrorLine::new(
                     palette,
                     "err-11",
@@ -1400,6 +1458,17 @@ impl anvil_gpui::gpui::Render for SettingsView {
                 )
                 .child(div().h(zp(zoom, 8.0)).flex_none());
         }
+        let top_cell = self.measured_top_h.clone();
+        let mut inner = div()
+            .w_full()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .px(zp(zoom, 14.0))
+            .pt(zp(zoom, 14.0))
+            .pb(zp(zoom, 14.0))
+            .child(self.measured_wrap_for(top_cell, cx, top));
         let split_content = match self.state.tab {
             1 => {
                 let sections = self.render_rules_sections(palette, cx);
@@ -1435,7 +1504,7 @@ impl anvil_gpui::gpui::Render for SettingsView {
                             .min_h(px(0.0))
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
-                            .child(tab_content),
+                            .child(self.measured_wrap(cx, tab_content)),
                     ),
             );
         } else {
@@ -1448,7 +1517,7 @@ impl anvil_gpui::gpui::Render for SettingsView {
                     .w_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .child(tab_content),
+                    .child(self.measured_wrap(cx, tab_content)),
             );
         }
         let mut root = div()

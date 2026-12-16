@@ -100,6 +100,14 @@ pub(crate) struct SettingsView {
     pub(crate) root_slot: RootSlot,
     pub(crate) scroll: ScrollHandle,
     pub(crate) journal_scroll: ScrollHandle,
+    /// Естественная высота контента активной вкладки/раздела (prepaint, px с
+    /// зумом): по ней окно подгоняется под содержимое, без пустого низа.
+    pub(crate) measured_content_h: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Высота постоянной верхней части окна (заголовок, вкладки, баннер,
+    /// ошибка сохранения) в px с зумом — второй замер для подгонки окна.
+    pub(crate) measured_top_h: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Последняя применённая высота содержимого без шапки (логические px).
+    pub(crate) fit_applied_h: Option<f32>,
     pub(crate) focus_cache: HashMap<String, FocusHandle>,
     pub(crate) tab_handles: Vec<FocusHandle>,
     /// Ручки фокуса пунктов левого списка разделов третьей вкладки
@@ -260,6 +268,9 @@ impl SettingsView {
             root_slot,
             scroll: ScrollHandle::new(),
             journal_scroll: ScrollHandle::new(),
+            measured_content_h: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            measured_top_h: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            fit_applied_h: None,
             focus_cache: HashMap::new(),
             tab_handles,
             section_handles,
