@@ -1,544 +1,544 @@
-# Журнал изменений Switcheroo
+# Switcheroo Changelog
 
-Каждая версия программы описывается здесь подробным разделом в коммите,
-поднимающем версию (правило владельца, 15.12.2026).
+Every version of the program is described here in a detailed section in the commit
+that bumps the version (owner's rule, 15.12.2026).
 
 ## 1.0.18 — 16.12.2026
 
-По замечаниям владельца 16.12.2026: бэкапы настроек — рядом или с выбором папки;
-в диагностике «другой обработчик BrowserPicker» никак не убирается.
+Following the owner's remarks on 16.12.2026: settings backups — next to the exe or with a folder picker;
+in diagnostics the "other BrowserPicker handler" never goes away.
 
-### Добавлено
+### Added
 
-- Резервные копии настроек по умолчанию хранятся в папке `backups` рядом с exe программы
-  (как журнал; если каталог exe неизвестен — рядом с активным `settings.json`). В «Настройки →
-  Данные» добавлены строка «Папка резервных копий» с путём (моно 12.5, обрезка многоточием),
-  кнопка «Выбрать папку…» (нативный `SHBrowseForFolderW`, начальная — текущая папка копий) и
-  при выбранной своей папке кнопка «По умолчанию» (возвращает `backups` рядом с exe). Выбор
-  хранится в `settings.json` полем `backups_folder` (`None`/нет поля в старом файле — по
-  умолчанию). Экспорт, список копий в селекте, импорт и «Открыть папку» используют одну и ту же
-  папку; экспорт по-прежнему показывает точный путь созданной копии строкой и тостом.
-- Диагностика в «Браузеры → Системные настройки» теперь перечитывается при возврате фокуса в
-  окно настроек (`observe_window_activation`): `UserChoice`/регистрация, список копий и
-  запущенные браузеры. Устаревший «другой обработчик» больше не висит после смены браузера по
-  умолчанию в «Параметры → Приложения по умолчанию». Если http/https всё ещё указывают на
-  другой обработчик, под диагностикой выводится подсказка сменить его там же. `UserChoice`
-  программа по-прежнему только читает (Windows блокирует его программную смену).
+- Settings backups are stored by default in the `backups` folder next to the program exe
+  (like the log; if the exe directory is unknown — next to the active `settings.json`). In "Settings →
+  Data" added a "Backups folder" row with the path (mono 12.5, truncated with an ellipsis),
+  a "Choose folder…" button (native `SHBrowseForFolderW`, initial — the current backups folder) and
+  when a custom folder is chosen, a "Default" button (returns `backups` next to the exe). The choice
+  is stored in `settings.json` as the `backups_folder` field (`None`/no field in an old file — the
+  default). Export, the copy list in the select, import and "Open folder" use the same
+  folder; export still shows the exact path of the created copy as a line and a toast.
+- Diagnostics in "Browsers → System settings" is now re-read when focus returns to the
+  settings window (`observe_window_activation`): `UserChoice`/registration, the copy list and
+  running browsers. A stale "other handler" no longer lingers after changing the default browser
+  in "Settings → Default apps". If http/https still point to
+  another handler, a hint to change it there is shown under the diagnostics. `UserChoice`
+  is still only read by the program (Windows blocks its programmatic change).
 
-### Проверка
+### Verification
 
-- Живое окно (временный `LOCALAPPDATA`): папка по умолчанию — `target\debug\backups` рядом с
-  exe; при своей папке видны путь и «По умолчанию», экспорт создал
-  `settings-20261216-120627.json` в выбранной папке, селект и «Сохранено:» показывают его;
-  нативный диалог выбора папки открывается (`SHBrowseForFolderW`).
-- fmt, тесты (343), clippy `-D warnings` на ПК — зелёные; CI запускается тегом выпуска.
+- Live window (temporary `LOCALAPPDATA`): the default folder is `target\debug\backups` next to the
+  exe; with a custom folder the path and "Default" are visible, export created
+  `settings-20261216-120627.json` in the chosen folder, the select and "Saved:" show it;
+  the native folder picker dialog opens (`SHBrowseForFolderW`).
+- fmt, tests (343), clippy `-D warnings` on the PC — green; CI is triggered by the release tag.
 
 ## 1.0.17 — 16.12.2026
 
-По замечанию владельца 16.12.2026: в «Настройки → Обновления → О программе» диалог не влезал
-в окно программы.
+Following the owner's remark on 16.12.2026: in "Settings → Updates → About" the dialog did not fit
+inside the program window.
 
-### Исправлено
+### Fixed
 
-- Пока открыт любой модальный диалог настроек (редакторы браузера/правила, подтверждения
-  удаления/данных, «О программе», пояснение по ⓘ), нижняя граница высоты окна — 420 по
-  содержимому без шапки: короткий раздел («Обновления», «Сайты», «Папки» — 300) на время
-  диалога вырастает, диалог целиком помещается в окно, после закрытия окно сжимается
-  обратно к высоте раздела. Открытие/закрытие диалога отслеживается полем `fit_dialog_open`
-  и пересчётом следующим кадром (`fit_window_height`).
-- На «Обновлениях» «О программе» раньше обрезался снизу на высоте 300: нижние строки
-  («Выбор браузера для Windows…», «У вас актуальная версия», кнопка «Закрыть») уходили за
-  край окна.
+- While any modal settings dialog is open (browser/rule editors,
+  deletion/data confirmations, "About", the ⓘ explanation), the lower height bound of the window is 420 by
+  content without the header: a short section ("Updates", "Sites", "Folders" — 300) for the duration of
+  the dialog grows, the dialog fits inside the window entirely, after closing the window shrinks
+  back to the section height. Opening/closing of the dialog is tracked by the `fit_dialog_open` field
+  and recomputed on the next frame (`fit_window_height`).
+- On "Updates", "About" used to be clipped at the bottom at height 300: the lower lines
+  ("Choose a browser for Windows…", "You have the latest version", the "Close" button) went beyond
+  the window edge.
 
-### Проверка
+### Verification
 
-- Живое окно 1.0.17 (Release): «Обновления» 300 → клик по «О программе» окно 420, диалог
-  целиком с кнопкой «Закрыть» → закрытие, окно снова 300. Остальные разделы и снимки
-  RU/EN 100/125/150% не изменились.
-- fmt, тесты (342), clippy `-D warnings` на ПК — зелёные; CI запускается тегом выпуска.
+- Live window 1.0.17 (Release): "Updates" 300 → click "About" window 420, the dialog
+  whole with the "Close" button → close, the window 300 again. Other sections and screenshots
+  RU/EN 100/125/150% did not change.
+- fmt, tests (342), clippy `-D warnings` on the PC — green; CI is triggered by the release tag.
 
 ## 1.0.16 — 16.12.2026
 
-По замечанию владельца 16.12.2026: в настройках внизу много лишнего места, окно большое
-и пусто.
+Following the owner's remark on 16.12.2026: there is a lot of extra space at the bottom of settings, the window is large
+and empty.
 
-### Исправлено
+### Fixed
 
-- Окно настроек само подгоняется под содержимое активной вкладки/раздела, внизу больше нет
-  пустого места. Высоты меряются по `on_children_prepainted`: верхняя часть окна (заголовок,
-  вкладки, баннер обновления, ошибка сохранения) и контент под прокруткой; по изменению замера
-  следующим кадром (`Window::on_next_frame`) окно получает высоту «верх + контент + поля 14+14»
-  в пределах 300…720 без клиентской шапки (шапка 36 прибавляется к окну). Длинное содержимое
-  выше 720 прокручивается, как раньше.
-- Высота пересчитывается при смене вкладки, раздела («Оформление»/«Поведение»/…, «Сайты»/
-  «Папки»/«Проверка»), появлении/скрытии баннера обновления или ошибки сохранения и изменении
-  содержимого (раскрыт профиль, добавлено правило, изменился текст проверки ссылки). Ручной
-  ресайз не сбрасывается, пока высота содержимого не изменилась; сохранение текущей высоты
-  в `settings.json` при закрытии прежнее.
-- Resize ставится отдельным кадром после замера: без этого при смене раздела окно
-  подстраивалось с отставанием на одно переключение (resize из prepaint не будил окно).
+- The settings window now fits itself to the content of the active tab/section, no more
+  empty space at the bottom. Heights are measured in `on_children_prepainted`: the top part of the window (header,
+  tabs, update banner, save error) and the content under the scroll; when the measurement changes,
+  the next frame (`Window::on_next_frame`) gives the window the height "top + content + margins 14+14"
+  within 300…720 without the client header (the header 36 is added to the window). Long content
+  above 720 scrolls, as before.
+- The height is recomputed on tab change, section change ("Appearance"/"Behavior"/…, "Sites"/
+  "Folders"/"Test"), appearance/disappearance of the update banner or save error, and changes in
+  content (profile expanded, rule added, link test text changed). Manual
+  resize is not reset while the content height has not changed; saving the current height
+  in `settings.json` on close is as before.
+- Resize is set on a separate frame after the measurement: without this, on section change the window
+  adjusted with a lag of one switch (resize from prepaint did not wake the window).
 
-### Проверка
+### Verification
 
-- Снимки RU/EN, светлая/тёмная, 100/125/150%: «Оформление» 437, «Правила/Сайты» 483,
-  «Папки» — минимум 300, «Проверка» 406, «Браузеры» — 720 (прокрутка), диалог ⓘ; контент
-  целиком, без обрезки и лишнего низа.
-- Живое окно `--settings`: вкладки и левые списки переключают высоту сразу
-  («Браузеры» 664.8 → «Оформление» 436.8 → «Поведение» 649.6 → «Данные» 412.8 →
-  «Обновления» 300 → «Сайты» 300 → «Папки» 318.4 → «Проверка» 385.6).
-- fmt, тесты (342), clippy `-D warnings` на ПК — зелёные; CI запускается тегом выпуска.
+- Screenshots RU/EN, light/dark, 100/125/150%: "Appearance" 437, "Rules/Sites" 483,
+  "Folders" — minimum 300, "Test" 406, "Browsers" — 720 (scroll), ⓘ dialog; content
+  whole, without clipping and extra bottom.
+- Live window `--settings`: tabs and left lists switch height immediately
+  ("Browsers" 664.8 → "Appearance" 436.8 → "Behavior" 649.6 → "Data" 412.8 →
+  "Updates" 300 → "Sites" 300 → "Folders" 318.4 → "Test" 385.6).
+- fmt, tests (342), clippy `-D warnings` on the PC — green; CI is triggered by the release tag.
 
 ## 1.0.15 — 15.12.2026
 
-По замечанию владельца 15.12.2026: вкладку «Правила» сделать как «Настройки» — слева выбор
-разделов.
+Following the owner's remark on 15.12.2026: make the "Rules" tab like "Settings" — a
+section list on the left.
 
-### Добавлено
+### Added
 
-- Вкладка «Правила»: слева короткий вертикальный список разделов — «Сайты», «Папки», «Проверка»
-  (EN: Sites, Folders, Test), справа контент выбранного раздела со своей прокруткой; вид и
-  поведение пунктов те же, что у левого списка вкладки «Настройки» (112 px, активный — фон
-  `raised`, акцентная полоска 3×16 и точка, hover/фокус/Enter/Space/a11y-Click, отдельные ручки
-  фокуса `rules_section_handles`, поле состояния `rules_section`; переключение сбрасывает
-  прокрутку правой панели к началу, список разделов при прокрутке остаётся на месте).
-  Открывается «Сайты»; «Папки» — карточка правил папок, «Проверка» — проверка ссылки.
-- Сцены снимков `--settings-scene rules-folders` и `rules-check` (в справке и документации).
+- The "Rules" tab: on the left a short vertical section list — "Sites", "Folders", "Test"
+  (the same labels in RU and EN), on the right the content of the selected section with its own scrolling; the look and
+  item behavior are the same as the left list of the "Settings" tab (112 px, active —
+  `raised` background, accent bar 3×16 and dot, hover/focus/Enter/Space/a11y-Click, separate
+  focus handles `rules_section_handles`, state field `rules_section`; switching resets
+  the right panel's scroll to the start, the section list stays in place while scrolling).
+  Opens on "Sites"; "Folders" — the folder rules card, "Test" — the link test.
+- Screenshot scenes `--settings-scene rules-folders` and `rules-check` (in the help and documentation).
 
-### Исправлено
+### Fixed
 
-- Строка правила в узкой правой колонке перестроена в две строки: сверху шаблон и кнопки
-  «Выше»/«Ниже»/«…», снизу статус с целью и переключатель «Включено» (дорожка кита в слоте
-  46 px — без него `Switch` с `w_full` занимал строку целиком и цель пропадала).
-- Проверка ссылки в узкой колонке: поле адреса во всю ширину, кнопка «Открыть» отдельной
-  строкой под ним справа — длинный моно-адрес больше не обрезается началом рядом с кнопкой.
+- The rule row in the narrow right column is rebuilt into two lines: on top the pattern and the
+  "Up"/"Down"/"…" buttons, below the status with the goal and the "Enabled" switch (the kit's track in the
+  46 px slot — without it `Switch` with `w_full` took the whole row and the goal disappeared).
+- Link test in the narrow column: the address field full width, the "Open" button on a separate
+  line below it on the right — a long mono address is no longer cut from the start next to the button.
 
-### Проверка
+### Verification
 
-- Снимки всех трёх разделов RU/EN, светлая/тёмная тема, 100/125/150% — просмотрены глазами;
-  живое окно `--settings`: клики по «Правила» → «Сайты»/«Папки»/«Проверка» переключают раздел
-  и сохраняют левый список на месте (пустое состояние правил папок и проверка влезают).
-- fmt, тесты (342), clippy `-D warnings` на ПК — зелёные; CI запускается тегом выпуска.
+- Screenshots of all three sections RU/EN, light/dark theme, 100/125/150% — reviewed by eye;
+  live window `--settings`: clicks on "Rules" → "Sites"/"Folders"/"Test" switch the section
+  and keep the left list in place (the empty folder-rules state and the test fit).
+- fmt, tests (342), clippy `-D warnings` on the PC — green; CI is triggered by the release tag.
 
 ## 1.0.14 — 15.12.2026
 
-По замечанию владельца 15.12.2026: Switcheroo уходил в фоновую задачу и не открывался.
+Following the owner's remark on 15.12.2026: Switcheroo was going into a background task and not opening.
 
-### Исправлено
+### Fixed
 
-- Зависший фоновый экземпляр `switcheroo.exe`/`switcheroo-gpui.exe` без окна держал мьютекс
-  единственного экземпляра `Local\SwitcherooSingleInstance`: новые запуски молча выходили
-  («already running»), ссылки уходили в невидимый процесс и не открывались. Теперь запуск сам
-  восстанавливается: если мьютекс занят, а окна «Switcheroo» нет (проверка до ~2 с на случай,
-  что другой экземпляр ещё стартует или закрывается), фоновые процессы switcheroo без окна
-  завершаются, и окно открывается; если мьютекс всё же не отпущен — программа стартует без
-  него. Проверено вживую: скрытое окно существующего экземпляра показывается повторным запуском,
-  второй запуск с видимым окном сразу передаёт ссылку, зависший процесс с «потерянным» окном
-  завершается и новый запуск открывает окно.
-- Неудачная попытка захвата мьютекса больше не запоминается навсегда: после выхода прежнего
-  экземпляра захват повторяется (раньше в процессе мог остаться «уже занято»).
-- Поднятие существующего окна теперь показывает скрытое (`SW_SHOW`) и восстанавливает свёрнутое
-  (`SW_RESTORE`), а не только `SetForegroundWindow`.
-- «Перезапустить» после установки обновления: новый exe запускается с меткой
-  `SWITCHEROO_AFTER_UPDATE` и ждёт выхода старого экземпляра до ~5 с, а не выходит «already
-  running» при гонке закрытия старого окна.
-- Кит Anvil (`c5eb47f`): если окно не открылось или у приложения не осталось окон, процесс
-  печатает причину и выходит, не оставаясь фоновым; страховка через 6 с ловит и подвисшее создание
-  окна.
+- A stuck background `switcheroo.exe`/`switcheroo-gpui.exe` instance with no window held the mutex
+  of the single instance `Local\SwitcherooSingleInstance`: new launches silently exited
+  ("already running"), links went to an invisible process and did not open. Now a launch
+  recovers by itself: if the mutex is taken and there is no "Switcheroo" window (a check for up to ~2 s in case
+  another instance is still starting or closing), background switcheroo processes without a window are
+  terminated, and the window opens; if the mutex is still not released — the program starts without
+  it. Verified live: a hidden window of an existing instance is shown by a repeated launch,
+  a second launch with a visible window immediately passes the link, a stuck process with a "lost" window
+  is terminated and the new launch opens the window.
+- A failed mutex acquisition attempt is no longer remembered forever: after the previous
+  instance exits, the acquisition is retried (before, "already taken" could remain in the process).
+- Raising an existing window now shows a hidden one (`SW_SHOW`) and restores a minimized one
+  (`SW_RESTORE`), not just `SetForegroundWindow`.
+- "Restart" after installing an update: the new exe starts with the
+  `SWITCHEROO_AFTER_UPDATE` mark and waits for the old instance to exit for up to ~5 s, instead of exiting "already
+  running" on a race with the old window closing.
+- Anvil kit (`c5eb47f`): if the window did not open or the app has no windows left, the process
+  prints the reason and exits instead of staying in the background; a 6 s safety net also catches a stuck
+  window creation.
 
-### Проверка
+### Verification
 
-- fmt, тесты (342), clippy `-D warnings` на ПК — зелёные; CI запускается тегом выпуска.
-- Живые сценарии восстановления (debug-сборка): скрытое окно поднято, IPC-передача видимому окну
-  за 0.01 с, зависший фоновый экземпляр завершён (2.8 с до окна), гонка после обновления.
+- fmt, tests (342), clippy `-D warnings` on the PC — green; CI is triggered by the release tag.
+- Live recovery scenarios (debug build): the hidden window is raised, IPC transfer to the visible window
+  in 0.01 s, the stuck background instance is terminated (2.8 s to the window), the race after an update.
 
 ## 1.0.13 — 15.12.2026
 
-По замечаниям владельца 15.12.2026 (GPUI-окна и настройки).
+Following the owner's remarks on 15.12.2026 (GPUI windows and settings).
 
-### Добавлено
+### Added
 
-- Своя клиентская шапка обоих окон вместо нативной подписи Windows (кит Anvil
-  `ef49b97`, ревизия `anvil-gpui` поднята): полоса 36 (× зум) на `surface` с
-  нижней кромкой `border`, слева название окна и зона перетаскивания (двойной
-  щелчок разворачивает), справа кнопки «свернуть»/«развернуть»/«закрыть» (у
-  окна выбора только крестик). Крестик больше не прижат к боку окна: отступ
-  12 px от правого края, hover закрытия — красный `#E81123` с белым крестом.
-  Размеры содержимого сохранены: к запрашиваемой высоте окна прибавляется шапка
-  на границах создания/ресайза; в `settings.json` сохранённая высота настроек
-  пишется без неё; позиция окна выбора у курсора и потолок монитора считают
-  полную высоту с шапкой.
-- Окно настроек, вкладка «Настройки»: под-вкладки заменены на короткий
-  вертикальный список разделов слева (112 px; выбранный — фон `raised`,
-  акцентная полоска 3×16 и точка, доступность/фокус/Enter-Space) и контент
-  выбранного раздела справа (≈290 px) со своей прокруткой — список при
-  прокрутке остаётся на месте. Разделы: «Оформление», «Поведение», «Данные»,
-  «Обновления». Узкая колонка: строки настроек вертикальные (подпись сверху,
-  селекты 258), подписи переключателей переносятся целиком, кнопки данных и
-  горячей клавиши — своими строками.
-- Пояснения по ⓘ в настройках открываются компактным модальным диалогом
-  (заголовок — подпись параметра, абзацы `HELP_*` без обрезки, прокрутка телом
-  диалога, «Закрыть», Esc/клик мимо/крестик, фокус возвращается кнопке ⓘ)
-  вместо разворачивания длинного текста под строкой; вёрстка страницы от ⓘ
-  больше не меняется. Демо-сцена `--settings-dialog help`.
+- A custom client header for both windows instead of the native Windows caption (Anvil kit
+  `ef49b97`, `anvil-gpui` revision bumped): a strip 36 (× zoom) on `surface` with a
+  bottom edge `border`, on the left the window title and drag area (double
+  click maximizes), on the right the "minimize"/"maximize"/"close" buttons (the
+  picker window has only the cross). The cross is no longer pressed against the window edge: a margin
+  of 12 px from the right edge, close hover — red `#E81123` with a white cross.
+  Content sizes are preserved: the header is added to the requested window height
+  at creation/resize bounds; in `settings.json` the saved settings height
+  is written without it; the picker position at the cursor and the monitor ceiling count
+  the full height with the header.
+- The settings window, "Settings" tab: sub-tabs are replaced by a short
+  vertical section list on the left (112 px; selected — `raised` background,
+  accent bar 3×16 and dot, accessibility/focus/Enter-Space) and the content
+  of the selected section on the right (≈290 px) with its own scrolling — the list stays
+  in place while scrolling. Sections: "Appearance", "Behavior", "Data",
+  "Updates". Narrow column: settings rows are vertical (label on top,
+  selects 258), switch labels wrap whole, data and
+  hotkey buttons are on their own lines.
+- ⓘ explanations in settings open in a compact modal dialog
+  (title — the parameter label, `HELP_*` paragraphs without truncation, scrolling by the dialog
+  body, "Close", Esc/click outside/cross, focus returns to the ⓘ button)
+  instead of expanding long text under the row; the page layout no longer changes from ⓘ.
+  Demo scene `--settings-dialog help`.
 
-### Исправлено
+### Fixed
 
-- Поле правки адреса в окне выбора: убран слот favicon (16 px) и отступ —
-  поле занимает всю ширину строки между полями окна 14, ровно как содержимое
-  шапки.
-- Журнал открытий в настройках: восстановлена первая строка записи (обёртка
-  полной ширины).
+- The address edit field in the picker: the favicon slot (16 px) and indent are removed —
+  the field takes the full row width between window margins 14, exactly like the header
+  content.
+- The open journal in settings: the first line of an entry is restored (a full-width
+  wrapper).
 
-### Проверка
+### Verification
 
-- Живые окна: клик по ссылке открывает окно выбора; hit-test шапки —
-  `HTCAPTION` (перетаскивание), `HTMINBUTTON`, `HTMAXBUTTON`, `HTCLOSE`;
-  закрытие крестиком закрывает окно; окно настроек — все 4 раздела списка
-  переключаются, контент влезает без обрезки; ⓘ открывает диалог, Esc
-  закрывает.
-- fmt, тесты (342), clippy `-D warnings` на ПК — зелёные; CI запускается тегом
-  выпуска.
+- Live windows: clicking a link opens the picker; header hit-test —
+  `HTCAPTION` (drag), `HTMINBUTTON`, `HTMAXBUTTON`, `HTCLOSE`;
+  closing by the cross closes the window; settings window — all 4 list sections
+  switch, content fits without clipping; ⓘ opens the dialog, Esc
+  closes it.
+- fmt, tests (342), clippy `-D warnings` on the PC — green; CI is triggered by the release
+  tag.
 
 ## 1.0.12 — 15.12.2026
 
-### Исправлено
+### Fixed
 
-- Кнопка закрытия «×» в диалогах (редакторы браузера и правила, «О программе» и др.)
-  была прижата к правому краю панели: поле справа у `Dialog` кита 12 px против 20 слева.
-  Кнопка получила отступ 8 px справа — теперь она в 20 px от кромки, как слева
-  (коммит кита Anvil `4cb1572`, ревизия `anvil-gpui` поднята до неё).
+- The "×" close button in dialogs (browser and rule editors, "About", etc.)
+  was pressed against the right edge of the panel: the right padding of the kit's `Dialog` is 12 px vs 20 on the left.
+  The button got an 8 px margin on the right — now it is 20 px from the edge, like on the left
+  (Anvil kit commit `4cb1572`, `anvil-gpui` revision bumped to it).
 
-### Проверка
+### Verification
 
-- Снимок диалога `--settings-scene browser-editor`: центр «×» сместился с 477 на 467 px
-  (панель до 511 px), правый отступ кнопки 20 логических px. fmt, тесты и clippy на ПК —
-  зелёные; CI запускается тегом выпуска.
+- Screenshot of the `--settings-scene browser-editor` dialog: the "×" center moved from 477 to 467 px
+  (panel extends to 511 px), the button's right margin is 20 logical px. fmt, tests and clippy on the PC —
+  green; CI is triggered by the release tag.
 
 ## 1.0.11 — 15.12.2026
 
-По замечаниям владельца 15.12.2026 (GPUI, окно выбора и настройки).
+Following the owner's remarks on 15.12.2026 (GPUI, picker window and settings).
 
-### Добавлено
+### Added
 
-- Окно выбора браузеров тоже проверяет обновления (если включено «Проверять при запуске»,
-  фоном при открытии — окно показа не ждёт) и показывает плашку обновления первым вверху,
-  над шапкой адреса: те же состояния и кнопки, что в настройках — «Доступно обновление» с
-  «Установить»/«Пропустить эту версию»/«Позже», «Загрузка обновления v… — N%»,
-  «Обновление установлено — …» с «Позже»/«Перезапустить» (запуск нового exe и закрытие
-  окна; при отказе запуска строка ошибки в баннере), ошибка установки с «Скрыть»/«Повторить».
-  Высота окна выбора растёт на зону баннера (потолки 720/монитора — прежние, список не
-  перекрывается). Проверка/её ошибка в окне выбора баннера не дают.
-- Вкладка «Настройки» разгружена на четыре под-вкладки (второй закреплённый ряд вкладок
-  `EvenTabs` над прокруткой): «Оформление» (тема, язык, размер текста, плотность, положение
-  окна), «Поведение» (ссылки, поведение, горячая клавиша), «Данные» (данные, журнал
-  открытий), «Обновления» (обновления, «О программе»). Переключение под-вкладки сбрасывает
-  прокрутку к началу; баннер обновления остаётся наверху над под-вкладками.
-- Строки профилей всех браузеров в настройках стартуют свёрнутыми (включая однопрофильные,
-  например Edge); разворачиваются шевроном в первом слоте рельса или щелчком по значку.
+- The browser picker window also checks for updates (if "Check on startup" is on,
+  in the background on open — the window does not wait to be shown) and shows the update banner first at the top,
+  above the address header: the same states and buttons as in settings — "Update available" with
+  "Install"/"Skip this version"/"Later", "Downloading update v… — N%",
+  "Update installed — …" with "Later"/"Restart" (launching the new exe and closing
+  the window; on launch failure an error line in the banner), install error with "Hide"/"Retry".
+  The picker window height grows by the banner area (ceilings 720/monitor — unchanged, the list is not
+  overlapped). The check/its error in the picker window produce no banner.
+- The "Settings" tab is split into four sub-tabs (a second pinned row of tabs
+  `EvenTabs` above the scroll): "Appearance" (theme, language, text size, density, window
+  position), "Behavior" (links, behavior, hotkey), "Data" (data, open
+  journal), "Updates" (updates, "About"). Switching a sub-tab resets
+  the scroll to the start; the update banner stays at the top above the sub-tabs.
+- Profile rows of all browsers in settings start collapsed (including single-profile ones,
+  e.g. Edge); they expand by the chevron in the first slot of the rail or by clicking the icon.
 
-### Проверка
+### Verification
 
-- На ПК: fmt, тесты (342+), clippy `-D warnings` — зелёные; живое окно настроек — все
-  профили свёрнуты, под-вкладки «Appearance/Behavior/Data/Updates» влезают в 412 px (RU и
-  EN, снимки `--settings-scene program`), переключение работает; живое окно выбора с
-  проверкой обновлений открывается и рисует список без сбоев.
-- Живой показ баннера в окне выбора не проверен: последний выпуск совпадает с версией
-  сборки; проверится на следующем выпуске после 1.0.11. CI запускается тегом выпуска.
+- On the PC: fmt, tests (342+), clippy `-D warnings` — green; live settings window — all
+  profiles are collapsed, sub-tabs "Appearance/Behavior/Data/Updates" fit in 412 px (RU and
+  EN, screenshots `--settings-scene program`), switching works; live picker window with
+  the update check opens and draws the list without failures.
+- Live display of the banner in the picker window was not verified: the latest release matches the build
+  version; it will be verified on the next release after 1.0.11. CI is triggered by the release tag.
 
 ## 1.0.10 — 15.12.2026
 
-### Исправлено
+### Fixed
 
-- В настройках (вкладка «Браузеры») строки профилей однопрофильного браузера (например,
-  Microsoft Edge) были видны всегда и не сворачивались: шеврона у них не было, а
-  раскрытость принудительно включалась при одном профиле. Теперь раскрытость одна на всех
-  (`expanded_browsers`): однопрофильные стартуют раскрытыми и сворачиваются шевроном
-  (появился и у них) или щелчком по значку браузера, как многопрофильные.
+- In settings ("Browsers" tab) the profile rows of a single-profile browser (e.g.
+  Microsoft Edge) were always visible and did not collapse: they had no chevron, and
+  expansion was forced on with a single profile. Now expansion is shared by all
+  (`expanded_browsers`): single-profile ones start expanded and collapse by the chevron
+  (now present for them too) or by clicking the browser icon, like multi-profile ones.
 
-### Проверка
+### Verification
 
-- Вживую на настоящих настройках: шеврон Microsoft Edge свернул строку профиля «Николай»
-  и кнопку «Profiles in browser…», шеврон стал стрелкой вниз; fmt, тесты и clippy на ПК —
-  зелёные.
+- Live on real settings: the Microsoft Edge chevron collapsed the profile row "Nikolai"
+  and the "Profiles in browser…" button, the chevron became a down arrow; fmt, tests and clippy on the PC —
+  green.
 
 ## 1.0.9 — 15.12.2026
 
-### Исправлено
+### Fixed
 
-- Самообновление в GPUI-настройках не перезапускало программу и оставляло старый exe:
-  баннер показывал только состояние «доступно обновление», а после нажатия «Установить»
-  исчезал — состояния загрузки и готовности никак не отображались, кнопки «Перезапустить»
-  не было. Теперь баннер ведёт все состояния (как в egui-версии): загрузка процентами;
-  «Обновление установлено — Перезапустите программу, чтобы перейти на v…» с кнопками
-  «Позже» и «Перезапустить» (primary) — кнопка запускает новый exe с теми же аргументами
-  и закрывает окно, приложение выходит; ошибка установки — «Обновление не удалось» с
-  «Скрыть»/«Повторить»; ошибка запуска нового exe — тост «Не удалось перезапуститься».
-- Старый exe (`*.old-<время>`) и папка `.anvil-update` убираются при любом обычном запуске
-  программы (включая запуск сразу в окно выбора после перезапуска), а не только при
-  открытии окна настроек (демо/снимки файлы рядом с exe не трогают).
-- Добавлены RU/EN-строки баннера: «Загрузка обновления v{}…», «Обновление установлено»,
-  «Перезапустите программу, чтобы перейти на v{}», «Перезапустить», «Не удалось
-  перезапуститься», «Обновление не удалось», «Скрыть», «Повторить».
+- Self-update in GPUI settings did not restart the program and left the old exe:
+  the banner showed only the "update available" state, and after pressing "Install"
+  it disappeared — downloading and ready states were not shown at all, there was no "Restart" button.
+  Now the banner handles all states (like in the egui version): download in percents;
+  "Update installed — Restart the program to move to v…" with buttons
+  "Later" and "Restart" (primary) — the button launches the new exe with the same arguments
+  and closes the window, the application exits; install error — "Update failed" with
+  "Hide"/"Retry"; new exe launch error — the toast "Could not restart".
+- The old exe (`*.old-<time>`) and the `.anvil-update` folder are removed on any ordinary launch
+  of the program (including a launch straight into the picker window after restart), not only when
+  opening the settings window (demo/screenshots do not touch files next to the exe).
+- Added RU/EN banner strings: "Downloading update v{}…", "Update installed",
+  "Restart the program to move to v{}", "Restart", "Could not
+  restart", "Update failed", "Hide", "Retry".
 
-### Проверка
+### Verification
 
-- fmt, тесты и clippy на ПК — зелёные. Живой прогон «Установить → Перезапустить» на этой
-  машине не выполнен: последний выпуск совпадает с версией сборки (обновление не предлагается);
-  путь кнопки повторяет рабочий egui-баннер (`updater.restart()` + закрытие окна).
+- fmt, tests and clippy on the PC — green. A live run of "Install → Restart" on this
+  machine was not performed: the latest release matches the build version (no update is offered);
+  the button path repeats the working egui banner (`updater.restart()` + window close).
 
 ## 1.0.8 — 15.12.2026
 
-По слову владельца 15.12.2026: разворот профилей шевроном в настройках и переход в менеджер
-профилей браузера.
+Per the owner's word on 15.12.2026: expanding profiles by chevron in settings and moving to the browser's
+profile manager.
 
-### Добавлено
+### Added
 
-- В окне настроек (вкладка «Браузеры») у браузера с несколькими профилями — шеврон-кнопка
-  раскрытия профилей в первом слоте рельса строки (`ChevronUp`/`ArrowDown`, подсказка
-  «Профили: {имя}»); слот зарезервирован у всех строк, рельс браузеров шире на слот
-  (`RAIL_BROWSER_W`), щелчок по значку браузера по-прежнему тоже раскрывает/сворачивает.
-- Под списком профилей распознанного браузера (Chrome/Chromium/Brave/Vivaldi, Edge,
-  Firefox/Waterfox/Zen) — кнопка «Профили в браузере…» / «Profiles in browser…»: открывает
-  страницу управления профилями браузера (`chrome://settings/manageProfile`,
-  `edge://settings/profiles`, `about:profiles`); у неизвестного exe не показывается,
-  в демо-режиме недоступна. Тест `profile_manager_url_by_browser_family`.
+- In the settings window ("Browsers" tab), a browser with several profiles gets a chevron button
+  to expand profiles in the first slot of the row's rail (`ChevronUp`/`ArrowDown`, tooltip
+  "Profiles: {name}"); the slot is reserved on all rows, the browsers rail is wider by a slot
+  (`RAIL_BROWSER_W`), clicking the browser icon still also expands/collapses.
+- Under the profile list of a recognized browser (Chrome/Chromium/Brave/Vivaldi, Edge,
+  Firefox/Waterfox/Zen) — the "Profiles in browser…" button: opens
+  the browser's profile management page (`chrome://settings/manageProfile`,
+  `edge://settings/profiles`, `about:profiles`); not shown for an unknown exe,
+  unavailable in demo mode. Test `profile_manager_url_by_browser_family`.
 
-### Проверка
+### Verification
 
-- Вживую на настоящих настройках: шеврон Chrome раскрыл список профилей («Николай», «PR»,
-  «Work») и кнопку «Profiles in browser…»; fmt, тесты и clippy на ПК — зелёные.
-  CI запускается тегом выпуска.
+- Live on real settings: the Chrome chevron expanded the profile list ("Nikolai", "PR",
+  "Work") and the "Profiles in browser…" button; fmt, tests and clippy on the PC — green.
+  CI is triggered by the release tag.
 
 ## 1.0.7 — 15.12.2026
 
-По замечаниям владельца 15.12.2026 (окно выбора и настройки, GPUI).
+Following the owner's remarks on 15.12.2026 (picker window and settings, GPUI).
 
-### Изменено
+### Changed
 
-- Баннер обновления перенесён наверх окна настроек — под ряд вкладок, виден на всех
-  вкладках (раньше был в конце вкладки «Настройки» после группы «Обновления»).
-- Окно выбора: пустой ввод в правке адреса — больше не ошибка «Введите адрес», а
-  очистка адреса: правка закрывается, шапка показывает «Ссылка не выбрана» /
-  «No link selected», клик по браузеру открывает его пустым (без аргумента-ссылки).
-  Непустой негодный текст по-прежнему даёт «Неверный адрес».
-- Окно выбора: из правки адреса явно видно, как выйти — справа в строке подсказки
-  под полем добавлено текстовое действие «Отмена» / «Cancel» (отменяет правку, как
-  `Esc`); `Esc` дополнительно обрабатывается на самом контейнере правки.
+- The update banner is moved to the top of the settings window — under the tab row, visible on all
+  tabs (it used to be at the end of the "Settings" tab after the "Updates" group).
+- Picker window: empty input in address editing is no longer the "Enter address" error but
+  clearing the address: the edit closes, the header shows "No link selected" /
+  "No link selected" (RU and EN), clicking a browser opens it empty (with no link argument).
+  Non-empty invalid text still gives "Invalid address".
+- Picker window: from address editing it is now obvious how to leave — on the right in the hint line
+  under the field added the "Cancel" text action (cancels the edit, like
+  `Esc`); `Esc` is additionally handled on the edit container itself.
 
-### Проверка
+### Verification
 
-- Вживую на демо-окне выбора: `F2` → «Отмена» мышью возвращает обычную шапку; `F2` →
-  стереть адрес → клик по строке браузера запускает (в демо закрывает окно) без
-  ошибки; `Esc` возвращает шапку.
-- fmt, тесты и clippy на ПК — зелёные; CI запускается тегом выпуска.
+- Live on the demo picker window: `F2` → "Cancel" with the mouse returns the normal header; `F2` →
+  erase the address → click a browser row launches (in demo closes the window) without
+  an error; `Esc` returns the header.
+- fmt, tests and clippy on the PC — green; CI is triggered by the release tag.
 
 ## 1.0.6 — 15.12.2026
 
-### Исправлено
+### Fixed
 
-- Запуск exe без аргументов больше не подставляет ссылку из буфера обмена: окно
-  выбора всегда открывается без адреса («Ссылка не выбрана» / «No link selected»).
-  Режим из 1.0.2 показывал в окне чужую ссылку из буфера без спроса (владелец увидел
-  там сторонний адрес). Ссылка из буфера по-прежнему доступна отдельным режимом
-  `--clipboard` (горячая клавиша/явный запуск).
-- Документация (`docs/README.md`, журнал гайдлайна) обновлена.
+- Launching the exe without arguments no longer inserts a link from the clipboard: the picker
+  window always opens without an address ("No link selected").
+  The 1.0.2 mode showed a foreign link from the clipboard in the window without asking (the owner saw
+  a third-party address there). A clipboard link is still available via the separate mode
+  `--clipboard` (hotkey/explicit launch).
+- Documentation (`docs/README.md`, the guideline log) updated.
 
-### Проверка
+### Verification
 
-- fmt, тесты и clippy на ПК — зелёные; CI запускается тегом выпуска.
+- fmt, tests and clippy on the PC — green; CI is triggered by the release tag.
 
 ## 1.0.5 — 15.12.2026
 
-Исправление меню «⋯» в настройках и ложного «другого exe» в регистрации.
+Fixing the "⋯" menu in settings and a false "other exe" in registration.
 
-### Исправлено
+### Fixed
 
-- Меню «⋯» строк браузеров и правил не открывалось: панель меню набора рисуется
-  только по границам триггера, а кнопка «⋯» их не запоминала — щелчок лишь
-  показывал подсказку «Ещё». Теперь обёртка кнопки запоминает границы (у той
-  строки, чьё меню открыто, чтобы соседние не перебивали привязку). «Удалить» из
-  меню открывает прежнее подтверждение.
-- Статус регистрации в настройках показывал «другой exe», когда обработчик
-  указывал на соседний бинарник той же сборки (`switcheroo-gpui.exe` рядом с
-  `switcheroo.exe`): теперь это «текущий exe» — сравнение учитывает оба имени в
-  одном каталоге (тест `progid_matches_sibling_alias_binary`).
+- The "⋯" menu of browser and rule rows did not open: the kit's menu panel is drawn
+  only by the trigger bounds, and the "⋯" button did not remember them — a click merely
+  showed the "More" tooltip. Now the button wrapper remembers the bounds (on that
+  row whose menu is open, so neighboring rows do not override the binding). "Remove" from
+  the menu opens the previous confirmation.
+- The registration status in settings showed "other exe" when the handler
+  pointed to the sibling binary of the same build (`switcheroo-gpui.exe` next to
+  `switcheroo.exe`): now it is "current exe" — the comparison accounts for both names in
+  one directory (test `progid_matches_sibling_alias_binary`).
 
-### Проверка
+### Verification
 
-- Вживую на настоящих настройках: «⋯» первой строки открывает меню с «Remove»,
-  пункт показывает подтверждение удаления; `--doctor` печатает
-  `registration: … matches exe: yes` для release-сборки.
-- Профили в настройках разворачиваются левым щелчком по значку браузера в строке,
-  в окне выбора — шевроном; проверено на живых окнах.
-- fmt, тесты (340) и clippy на ПК — зелёные; CI запускается тегом выпуска.
+- Live on real settings: "⋯" of the first row opens the menu with "Remove",
+  the item shows the deletion confirmation; `--doctor` prints
+  `registration: … matches exe: yes` for a release build.
+- Profiles in settings expand by a left click on the browser icon in the row,
+  in the picker window — by the chevron; verified on live windows.
+- fmt, tests (340) and clippy on the PC — green; CI is triggered by the release tag.
 
 ## 1.0.4 — 15.12.2026
 
-Новые пресеты приложений по протоколу (выбор владельца 15.12.2026).
+New protocol app presets (owner's choice 15.12.2026).
 
-### Добавлено
+### Added
 
-- Список «Цель» редактора правила: к Spotify, Zoom и Telegram добавлены
-  Steam, Twitch и Discord.
+- The "Goal" list of the rule editor: to Spotify, Zoom and Telegram added
+  Steam, Twitch and Discord.
   - Steam: `https://store.steampowered.com` → `steam://openurl/https://store.steampowered.com`
-    (любая страница магазина открывается клиентом).
-  - Twitch: `https://www.twitch.tv/` → `twitch://stream/` (каналы; записи `/v/`
-    и клипы пресет не покрывает — для них своя замена вручную).
+    (any store page opens in the client).
+  - Twitch: `https://www.twitch.tv/` → `twitch://stream/` (channels; recordings `/v/`
+    and clips are not covered by the preset — use a custom replacement manually for them).
   - Discord: `https://discord.com/channels/` → `discord://discord.com/channels/`
-    (сервер и канал остаются как в ссылке).
-- Тест пресетов дополнен этими тремя адресами; порядок пунктов прежних
-  пресетов не менялся.
+    (server and channel stay as in the link).
+- The presets test is extended with these three addresses; the order of the previous
+  preset items did not change.
 
-### Проверка
+### Verification
 
-- Вживую на демо-настройках: каждый из трёх пресетов выбирается, поле протокола
-  и пояснение заполняются, программа жива. Правило подаёт адрес приложению
-  только при зарегистрированном обработчике схемы (проверка в реестре, как у
-  прежних пресетов).
-- fmt, тесты (339) и clippy на ПК — зелёные; CI запускается тегом выпуска.
+- Live on demo settings: each of the three presets is selected, the protocol field
+  and explanation are filled in, the program is alive. A rule feeds the address to the app
+  only when the scheme handler is registered (registry check, as with
+  the previous presets).
+- fmt, tests (339) and clippy on the PC — green; CI is triggered by the release tag.
 
 ## 1.0.3 — 15.12.2026
 
-Исправление падения редактора правила и той же ошибки в окне выбора.
+Fixing a rule editor crash and the same error in the picker window.
 
-### Исправлено
+### Fixed
 
-- Создание правила с целью «Spotify» / «Zoom» / «Telegram» из списка «Цель»
-  роняло программу: при выборе пресета редактор заполнял поля «Протокол»,
-  «Найти», «На что заменить» и «Проверка замены» прямо в обработчике события,
-  а их `on_change` снова обновлял тот же вид — GPUI запрещает вложенное
-  обновление («cannot update SettingsView while it is already being updated»).
-  Теперь поля заполняются отложенно (`Window::defer`), после текущего
-  обновления. Тот же приём — у кнопки «Обзор…» в «Приложении-источнике»
-  правила.
-- Та же ошибка в окне выбора: правка адреса (`F2`) с отменой по `Esc` после
-  изменения текста и очистка поиска по `Esc` роняла программу (вложенное
-  обновление вида из `on_change` поля). Текст поля задаётся отложенно.
-- Редактор правила: подпись «Открывать отдельным окном приложения»
-  переносилась по одной букве (строка без собственной ширины в колонке
-  диалога) — ширина строки задана как у полей диалога.
+- Creating a rule with the goal "Spotify" / "Zoom" / "Telegram" from the "Goal" list
+  crashed the program: when a preset was chosen, the editor filled the fields "Protocol",
+  "Find", "Replace with" and "Replacement test" right in the event handler,
+  and their `on_change` updated the same view again — GPUI forbids nested
+  updates ("cannot update SettingsView while it is already being updated").
+  Now the fields are filled deferred (`Window::defer`), after the current
+  update. The same technique — for the "Browse…" button in the "Source application"
+  of a rule.
+- The same error in the picker window: address editing (`F2`) with cancellation by `Esc` after
+  changing the text, and clearing search by `Esc`, crashed the program (nested
+  view update from the field's `on_change`). The field text is set deferred.
+- Rule editor: the label "Open in a separate application window"
+  wrapped one letter per line (a row without its own width in the dialog
+  column) — the row width is now set like the dialog fields.
 
-### Проверка
+### Verification
 
-- Вживую на демо-настройках: выбор Spotify, Zoom, Telegram и «Свой протокол…»
-  в «Цели» — программа жива, поле протокола заполнено, пояснение показано;
-  `F2` → правка → `Esc` и очистка поиска по `Esc` — без падения.
-- fmt, тесты (339) и clippy на ПК — зелёные; CI запускается тегом выпуска.
+- Live on demo settings: selecting Spotify, Zoom, Telegram and "Custom protocol…"
+  in "Goal" — the program is alive, the protocol field is filled in, the explanation is shown;
+  `F2` → edit → `Esc` and clearing search by `Esc` — no crash.
+- fmt, tests (339) and clippy on the PC — green; CI is triggered by the release tag.
 
 ## 1.0.2 — 15.12.2026
 
-По решениям владельца 15.12.2026.
+Per the owner's decisions 15.12.2026.
 
-### Изменено
+### Changed
 
-- Журнал открытий хранится в папке `Logs` рядом с exe программы (`Logs\journal.jsonl`,
-  ротированная копия — `Logs\journal.1.jsonl`); от портативного пути настроек больше
-  не зависит; папка создаётся при первой записи. Обновлены путь в группе «Журнал
-  открытий» (обе версии интерфейса), текст пояснения по ⓘ и `docs/`.
-- Запуск exe без аргументов открывает окно выбора браузера, а не настройки: если в буфере
-  обмена лежит ссылка http/https — окно выбора для неё (принудительно, правило лишь
-  предвыбирает цель); иначе окно выбора без адреса — в шапке «Ссылка не выбрана» /
-  «No link selected», клик запускает браузер без аргумента-ссылки (стартовая страница;
-  `launch_args` отбрасывает плейсхолдер при пустом адресе). Окно настроек — флаг
-  `--settings` и шестерёнка в шапке окна выбора. Тесты на `launch_args("")` и каталог
-  журнала рядом с exe.
+- The open journal is stored in the `Logs` folder next to the program exe (`Logs\journal.jsonl`,
+  the rotated copy — `Logs\journal.1.jsonl`); no longer depends on the portable settings path;
+  the folder is created on the first write. Updated the path in the "Open
+  journal" group (both UI versions), the ⓘ explanation text and `docs/`.
+- Launching the exe without arguments opens the browser picker window, not settings: if the clipboard
+  holds an http/https link — the picker window for it (forced, a rule only
+  preselects the goal); otherwise the picker window without an address — the header shows "No link selected" /
+  "No link selected" (RU and EN), a click launches the browser with no link argument (start page;
+  `launch_args` drops the placeholder on an empty address). Settings window — the
+  `--settings` flag and the gear in the picker window header. Tests for `launch_args("")` and the journal
+  directory next to the exe.
 
-### Проверка
+### Verification
 
-- fmt, тесты (337) и clippy на ПК — зелёные; вживую: запуск exe без аргументов показывает
-  окно выбора с подписью «No link selected». CI запускается тегом выпуска.
+- fmt, tests (337) and clippy on the PC — green; live: launching the exe without arguments shows
+  the picker window with the "No link selected" caption. CI is triggered by the release tag.
 
 ## 1.0.1 — 15.12.2026
 
-Исправление трёх багов экрана настроек (GPUI).
+Fixing three bugs of the settings screen (GPUI).
 
-### Исправлено
+### Fixed
 
-- Выпадающие списки настроек не выбирались мышью: клик по пункту проходил
-  сквозь панель на элемент под ней (подложка закрывала список на mousedown,
-  и mouseup доставался полю ниже). Панель меню набора теперь перекрывает
-  мышь в интерактивной фазе (`occlude`, коммит кита `765765a`), ревизия
-  `anvil-gpui` в зависимостях поднята до неё; обёртка `Select` больше не
-  клиппит панель (`overflow_hidden` снят).
-- В английском языке подсказка при наведении на значок «i» показывала
-  русскую подпись: имя кнопки собирается с локализованной подписью раздела
-  («Details: …»). Добавлены отсутствовавшие английские переводы вкладки
-  «Программа» («Appearance», «Updates», «About», «Backup», «Check on
-  startup», «Offer pre-releases», «Update available», «Install», «Later»,
-  «Skip this version», «Saved»).
-- Низ экрана настроек не помещался в окно и не прокручивался: внутренняя
-  колонка не имела ограниченной высоты. Теперь она занимает остаток окна
-  (`flex_1` + `min_h(0)`) и содержимое прокручивается до конца.
+- Settings dropdowns could not be selected with the mouse: a click on an item passed
+  through the panel to the element under it (the backdrop closed the list on mousedown,
+  and mouseup reached the field below). The kit's menu panel now occludes
+  the mouse in the interactive phase (`occlude`, kit commit `765765a`), the
+  `anvil-gpui` revision in dependencies is bumped to it; the `Select` wrapper no longer
+  clips the panel (`overflow_hidden` removed).
+- In English, the hover tooltip on the "i" icon showed
+  a Russian label: the button name is composed with the localized section label
+  ("Details: …"). Added the missing English translations of the "Program"
+  tab ("Appearance", "Updates", "About", "Backup", "Check on
+  startup", "Offer pre-releases", "Update available", "Install", "Later",
+  "Skip this version", "Saved").
+- The bottom of the settings screen did not fit in the window and did not scroll: the inner
+  column had no bounded height. Now it takes the remaining window space
+  (`flex_1` + `min_h(0)`) and the content scrolls to the end.
 
-### Проверка
+### Verification
 
-- fmt, тесты (336) и clippy на ПК — зелёные; шаг clippy под Linux через
-  cargo-zigbuild в этом окружении не проходит (нет std для целевой
-  платформы в локальном тулчейне) — к коду не относится. CI не запускался.
-- Вживую на демо-настройках (EN): клик по пункту «Light» выбирает тему,
-  клик мимо закрывает список, колесо прокручивает до низа вкладки,
-  подсказка значка «i» — «Details: Remove tracking parameters».
+- fmt, tests (336) and clippy on the PC — green; the clippy step under Linux via
+  cargo-zigbuild does not pass in this environment (no std for the target
+  platform in the local toolchain) — unrelated to the code. CI was not run.
+- Live on demo settings (EN): a click on the "Light" item selects the theme,
+  a click outside closes the list, the wheel scrolls to the bottom of the tab,
+  the tooltip of the "i" icon is "Details: Remove tracking parameters".
 
 ## 1.0.0 — 15.12.2026
 
-Первая версия на GPUI: основной бинарник `switcheroo` теперь собран на наборе
-`anvil-gpui` (GPUI 0.3.0), а не на egui. Версия 0.9.3 отдельной сборки не имела:
-её изменения (перевод строк на общий словарь) вошли в 1.0.0.
+The first GPUI version: the main binary `switcheroo` is now built on the
+`anvil-gpui` kit (GPUI 0.3.0), not on egui. Version 0.9.3 had no separate build:
+its changes (moving strings to a shared dictionary) went into 1.0.0.
 
-### Интерфейс и бинарники
+### Interface and binaries
 
-- Основной бинарник `switcheroo` — GPUI-версия; `switcheroo-gpui` — алиас того
-  же файла. Старый egui-путь сохранён за фичей `egui-ui` (бинарник
-  `switcheroo-egui`, собирается только с `--features egui-ui`) для паритета
-  тестов и отката; по умолчанию не собирается.
-- Окно выбора (пикер) и экран настроек с диалогами перерисованы на компонентах
-  `anvil-gpui`: те же макеты, темы (светлая/тёмная/высокий контраст),
-  языки RU/EN и числа вида, что у egui-версии.
-- Ядро вынесено в библиотеку (`src/lib.rs`): тесты ядра идут по умолчанию,
-  без egui-фичи; прежний egui-тестовый объём доступен с `--features egui-ui`.
+- The main binary `switcheroo` is the GPUI version; `switcheroo-gpui` is an alias of the
+  same file. The old egui path is kept behind the `egui-ui` feature (binary
+  `switcheroo-egui`, built only with `--features egui-ui`) for test parity
+  and rollback; not built by default.
+- The picker window and the settings screen with dialogs are redrawn on
+  `anvil-gpui` components: the same layouts, themes (light/dark/high contrast),
+  RU/EN languages and the same kinds of numbers as the egui version.
+- The core is moved into a library (`src/lib.rs`): core tests run by default,
+  without the egui feature; the former egui test scope is available with `--features egui-ui`.
 
-### Что перенесено
+### What was carried over
 
-- Пикер: список браузеров и профилей, MRU, поиск, запомненное правило
-  (блок ошибки записи с повтором), позиция окна в режиме Last (пишется также
-  при закрытии крестиком, Alt+F4 и по IPC), справка «Все клавиши»,
-  очистка трекинг-параметров и распаковка обёрток ссылок, правка адреса.
-- Настройки: вкладки «Браузеры», «Правила», «Программа», редакторы браузера
-  и правила, диалог «О программе», горячая клавиша, журнал открытий.
-- ОС-интеграция: регистрация/отмена регистрации обработчиком (`--register`,
-  `--unregister`), диагностика (`--doctor`), буфер обмена (`--clipboard`),
-  настройки из командной строки (`--settings`), окно приложения
-  (`--app`-намерение; отказ приватного запуска объясняется один раз).
-- Обновления: проверка через `anvil-update` — баннер в «Программе» и статус
-  в «О программе», очистка устаревших загрузок при открытии настроек.
-- IPC и маршрутизация: одна копия программы, поллинг входящих ссылок
-  в открытом пикере и настройках; журнал выбора пишет фактический origin
-  (`cli`/`ipc`/`settings`/`clipboard`) и исходный exe цели, протокол-журнал —
-  только proto-адрес без цели.
-- Локальные файлы: отказ на CLI-входе показывает локализованный диалог,
-  относительный путь абсолютизируется от рабочей папки отправителя до IPC.
+- Picker: the browser and profile list, MRU, search, the remembered rule
+  (the write-error block with retry), window position in Last mode (also written
+  on closing by the cross, Alt+F4 and via IPC), the "All keys" help,
+  tracking-parameter cleaning and link-wrapper unwrapping, address editing.
+- Settings: "Browsers", "Rules", "Program" tabs, browser and rule
+  editors, the "About" dialog, hotkey, open journal.
+- OS integration: registration/unregistration as the handler (`--register`,
+  `--unregister`), diagnostics (`--doctor`), clipboard (`--clipboard`),
+  settings from the command line (`--settings`), the application window
+  (`--app` intent; private launch refusal is explained once).
+- Updates: checking via `anvil-update` — the banner in "Program" and the status
+  in "About", cleaning stale downloads when settings open.
+- IPC and routing: one copy of the program, polling incoming links
+  in an open picker and settings; the choice journal writes the actual origin
+  (`cli`/`ipc`/`settings`/`clipboard`) and the target's source exe, the protocol journal —
+  only the proto address without the target.
+- Local files: refusal at CLI entry shows a localized dialog,
+  a relative path is made absolute from the sender's working directory before IPC.
 
-### Видимые изменения и исправления
+### Visible changes and fixes
 
-- Возвращены всплывающие подсказки ⓘ у горячей клавиши.
-- Подпись контейнера в моноширинном шрифте обрезается по рельсу окна.
-- Снимок экрана настроек при масштабе 1.25 больше не урезается по высоте окна.
-- Кнопка «Открыть» в демо-режиме отключена.
-- Строки приложения переведены на общий словарь `Dict` и множественные формы
-  `plural` набора anvil-ui (проверяется тестами словаря).
-- Исправлены находки ревью этапа переноса: флаг окна приложения у запомненного
-  правила, журнал выбора (origin и exe цели), app-намерение только для
-  поддерживаемых браузеров без контейнера, позиция Last при любом закрытии,
-  очистка загрузок обновлений, иконка окна из встроенных байтов,
-  перемаршрутизация из настроек в пустой пикер свежим списком.
+- ⓘ tooltips at the hotkey are restored.
+- The container label in the monospace font is clipped to the window rail.
+- Settings screenshot at 1.25 scale is no longer cut by the window height.
+- The "Open" button is disabled in demo mode.
+- Application strings are moved to the shared `Dict` dictionary and plural forms
+  `plural` of the anvil-ui kit (checked by dictionary tests).
+- Fixed findings from the migration stage review: the application window flag for a remembered
+  rule, the choice journal (origin and target exe), the app intent only for
+  supported browsers without a container, Last position on any close,
+  cleaning of update downloads, the window icon from embedded bytes,
+  re-routing from settings to an empty picker with a fresh list.
 
-### Известные ограничения
+### Known limitations
 
-- Ручная проверка клавиатуры (полный обход Tab по всем действиям) живым
-  вводом не выполнена — сеанс был заблокирован, синтетический ввод отклонялся;
-  фокус и сочетания покрыты автотестами и проверкой дерева доступности.
-- Живая IME-композиция вводом не проверена (покрыта unit-тестами и пробой).
-- Дерево доступности отсутствует при выключенном UIA (ограничение GPUI 0.3);
-  прогон с настоящим диктором не делался.
-- Linux не проверялся: в репозитории нет CI для Linux, проверка — локальная
-  (zig clippy в общем прогоне проверок).
+- Manual keyboard verification (a full Tab walk through all actions) was not
+  performed with live input — the session was locked, synthetic input was rejected;
+  focus and shortcuts are covered by automated tests and an accessibility tree check.
+- Live IME composition was not verified with input (covered by unit tests and a probe).
+- The accessibility tree is absent with UIA off (a GPUI 0.3 limitation);
+  no run with a real screen reader was done.
+- Linux was not verified: the repository has no CI for Linux, verification is local
+  (zig clippy in the general checks run).
