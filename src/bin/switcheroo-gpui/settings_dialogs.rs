@@ -1321,9 +1321,26 @@ impl SettingsView {
         self.measured_wrap_for(cell, cx, child)
     }
 
+    /// Открыт ли хоть один модальный диалог настроек (редакторы, подтверждения,
+    /// «О программе», пояснение по ⓘ): при нём нижняя граница высоты окна 420,
+    /// иначе короткие разделы обрезали бы диалог.
+    fn any_dialog_open(&self) -> bool {
+        self.show_browser_dialog
+            || self.browser_dialog_state.is_open()
+            || self.show_rule_dialog
+            || self.rule_dialog_state.is_open()
+            || self.state.delete_confirm.is_some()
+            || self.state.data_confirm.is_some()
+            || self.state.about_open
+            || self.about_dialog_state.is_open()
+            || self.show_help_dialog
+            || self.help_dialog_state.is_open()
+    }
+
     /// Подогнать высоту окна под текущее содержимое (верхняя часть окна +
-    /// контент под прокруткой, поля 14+14) в пределах 300..720 без шапки.
-    /// Ручной ресайз не сбрасывается, пока эти высоты не изменились.
+    /// контент под прокруткой, поля 14+14) в пределах 300..720 без шапки;
+    /// при открытом диалоге нижняя граница 420. Ручной ресайз не сбрасывается,
+    /// пока эти высоты не изменились.
     fn fit_window_height(&mut self, window: &mut Window) {
         let zoom = self.zoom;
         let top_h = self.measured_top_h.get();
@@ -1331,10 +1348,13 @@ impl SettingsView {
         if top_h <= 1.0 || measured_h <= 1.0 {
             return;
         }
-        let content_base = ((top_h + measured_h) / zoom + 28.0).clamp(
-            crate::config::WINDOW_MIN_HEIGHT,
-            crate::config::WINDOW_MAX_HEIGHT,
-        );
+        let min_h = if self.any_dialog_open() {
+            420.0
+        } else {
+            crate::config::WINDOW_MIN_HEIGHT
+        };
+        let content_base =
+            ((top_h + measured_h) / zoom + 28.0).clamp(min_h, crate::config::WINDOW_MAX_HEIGHT);
         let changed = self
             .fit_applied_h
             .is_none_or(|prev| (prev - content_base).abs() > 0.5);
@@ -1355,6 +1375,16 @@ impl anvil_gpui::gpui::Render for SettingsView {
         let lang = self.state.lang;
         self.zoom = anvil_gpui::bootstrap::KitSettings::of(cx).zoom.factor();
         let zoom = self.zoom;
+        // Открытие/закрытие диалога меняет нижнюю границу высоты окна
+        // (420 с диалогом против 300 без): подгоняем следующим кадром.
+        let dialog_open = self.any_dialog_open();
+        if self.fit_dialog_open != Some(dialog_open) {
+            self.fit_dialog_open = Some(dialog_open);
+            cx.on_next_frame(window, |this, window, cx| {
+                this.fit_window_height(window);
+                cx.notify();
+            });
+        }
         let vh = f32::from(window.viewport_size().height);
         if vh > 0.0 {
             // Сохраняемая высота — по содержимому (как раньше с нативной

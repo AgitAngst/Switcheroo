@@ -108,6 +108,9 @@ pub(crate) struct SettingsView {
     pub(crate) measured_top_h: std::rc::Rc<std::cell::Cell<f32>>,
     /// Последняя применённая высота содержимого без шапки (логические px).
     pub(crate) fit_applied_h: Option<f32>,
+    /// Было ли открыто окно-диалог в прошлом кадре (граница высоты окна
+    /// 420 при диалоге и 300 без него — чтобы диалоги влезали целиком).
+    pub(crate) fit_dialog_open: Option<bool>,
     pub(crate) focus_cache: HashMap<String, FocusHandle>,
     pub(crate) tab_handles: Vec<FocusHandle>,
     /// Ручки фокуса пунктов левого списка разделов третьей вкладки
@@ -271,6 +274,7 @@ impl SettingsView {
             measured_content_h: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             measured_top_h: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             fit_applied_h: None,
+            fit_dialog_open: None,
             focus_cache: HashMap::new(),
             tab_handles,
             section_handles,

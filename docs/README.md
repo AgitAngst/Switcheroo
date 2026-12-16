@@ -1,6 +1,6 @@
 # Switcheroo — documentation
 
-Program version: 1.0.16
+Program version: 1.0.17
 
 [Русская версия](README.ru.md)
 
@@ -146,7 +146,9 @@ Currently (change `browser-intercept`):
   close; settings have minimise, maximise/restore and close. The picker still sizes by the
   formula above; the settings window fits itself to the open tab/section content since
   16.12.2026 (300…720 without the header, plus the 14+14 margins): no empty space at the bottom,
-  long content scrolls, the window re-fits on tab/section change, banner and save error; a manual
+  long content scrolls, the window re-fits on tab/section change, banner and save error; while a
+  modal dialog is open the lower bound is 420 (a short section grows so the dialog fits whole, e.g.
+  “About” in “Updates”, and shrinks back on close); a manual
   resize is kept while the content height has not changed. The 36 header is added on top at
   window creation and resize; the settings file still stores the height without the header.
   Screenshots (`--screenshot`, `--settings-scene`) include the window header.
@@ -371,7 +373,9 @@ is off and empty, its search and list are hidden.
 The settings window stretches only vertically (content 300…720 plus its own 36-point window header
 on top, width always 440) and fits itself to the active tab/section content: on tab, section,
 update-banner or save-error changes the height is recomputed so no empty space remains at the
-bottom; above 720 the body scrolls. A manual resize stays while the content height has not changed;
+bottom; above 720 the body scrolls. While a modal dialog is open the window is at least 420 high
+by content — dialogs (“About”, editors, confirmations, ⓘ) fit whole; after closing, a short
+section shrinks back. A manual resize stays while the content height has not changed;
 the chosen content height is remembered at window close. In the “Data” section of the Settings tab:
 “Export settings” writes a bytewise copy of the active file into the `backups/` subdirectory next to
 it (`settings-YYYYMMDD-HHMMSS.json`) and shows under the buttons the exact path of the created copy
