@@ -304,6 +304,81 @@ fn pick_executable_windows(title: &str, current_command: &str) -> Option<String>
     (!chosen.is_empty()).then_some(chosen)
 }
 
+/// Нативный диалог выбора папки (`SHBrowseForFolderW`): начальная папка —
+/// текущая выбранная, если задана. `Some(путь)` — выбор подтверждён; `None` —
+/// отмена или диалог недоступен. Не-Windows — всегда `None`.
+pub fn pick_folder(title: &str, current: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        pick_folder_windows(title, current)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, current);
+        None
+    }
+}
+
+#[cfg(windows)]
+fn pick_folder_windows(title: &str, current: &str) -> Option<String> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{
+        BFFM_INITIALIZED, BFFM_SETSELECTIONW, BIF_EDITBOX, BIF_NEWDIALOGSTYLE,
+        BIF_RETURNONLYFSDIRS, BROWSEINFOW, SHBrowseForFolderW, SHGetPathFromIDListW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SendMessageW};
+
+    unsafe extern "system" fn browse_callback(
+        hwnd: HWND,
+        umsg: u32,
+        _lparam: LPARAM,
+        lpdata: LPARAM,
+    ) -> i32 {
+        if umsg == BFFM_INITIALIZED {
+            // TRUE (1) — lpdata это указатель на широкую строку выбранной папки.
+            unsafe {
+                SendMessageW(hwnd, BFFM_SETSELECTIONW, 1, lpdata);
+            }
+        }
+        0
+    }
+
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let title_wide = wide(title);
+    let owner_title = wide("Switcheroo");
+    let owner = unsafe { FindWindowW(std::ptr::null(), owner_title.as_ptr()) };
+    let current_wide = if current.trim().is_empty() {
+        Vec::new()
+    } else {
+        wide(current)
+    };
+    let mut bi: BROWSEINFOW = unsafe { std::mem::zeroed() };
+    bi.hwndOwner = owner;
+    bi.pszDisplayName = std::ptr::null_mut();
+    bi.lpszTitle = title_wide.as_ptr();
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
+    if !current_wide.is_empty() {
+        bi.lpfn = Some(browse_callback);
+        bi.lParam = current_wide.as_ptr() as LPARAM;
+    }
+    let mut display = [0u16; 260];
+    bi.pszDisplayName = display.as_mut_ptr();
+    let pidl = unsafe { SHBrowseForFolderW(&bi) };
+    if pidl.is_null() {
+        return None;
+    }
+    let mut buffer = [0u16; 32768];
+    let ok = unsafe { SHGetPathFromIDListW(pidl, buffer.as_mut_ptr()) };
+    unsafe { CoTaskMemFree(pidl as *const std::ffi::c_void) };
+    if ok == 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    let chosen = String::from_utf16_lossy(&buffer[..end]);
+    (!chosen.is_empty()).then_some(chosen)
+}
+
 /// Открыть папку в проводнике Windows; ошибка запуска — строкой вызывающему
 /// (показать рядом с причиной, а не молча в журнал). Не-Windows — ошибка.
 pub fn open_folder(path: &Path) -> Result<(), String> {

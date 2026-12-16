@@ -362,6 +362,30 @@ impl SettingsView {
             }
             col = col.child(row).child(div().h(zp(zoom, 2.0)).flex_none());
         }
+        let other_handler = matches!(
+            self.state.system_diag.http,
+            crate::doctor::DefaultChoiceStatus::Other(_)
+        ) || matches!(
+            self.state.system_diag.https,
+            crate::doctor::DefaultChoiceStatus::Other(_)
+        );
+        if other_handler {
+            col = col.child(
+                self.txt(
+                    palette,
+                    TextRole::new(12.5),
+                    12.5,
+                    palette.weak,
+                    text(
+                        lang,
+                        "Windows выбирает другой обработчик — смените его в «Параметры → Приложения по умолчанию».",
+                    )
+                    .to_string(),
+                )
+                .w_full(),
+            );
+            col = col.child(div().h(zp(zoom, 4.0)).flex_none());
+        }
         match &self.state.register_result.clone() {
             Some(Ok(())) => {
                 col = col.child(
@@ -2869,6 +2893,78 @@ impl SettingsView {
         card = card.child(sel);
         card = card.child(div().h(zp(zoom, 6.0)).flex_none());
         card = card.child(import_btn);
+        card = card.child(div().h(zp(zoom, 8.0)).flex_none());
+        // Папка резервных копий: по умолчанию `backups` рядом с exe, можно
+        // выбрать свою (сохраняется в settings.json).
+        let folder_display = self.state.backups_folder_display();
+        let custom_folder = self
+            .state
+            .config
+            .backups_folder
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        let current_folder = self
+            .state
+            .backups_dir()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let choose_folder = self.text_btn(
+            palette,
+            "data-choose-folder",
+            ElementId::from("settings-data-choose-folder"),
+            text(lang, "Выбрать папку…").to_string(),
+            false,
+            self.state.demo,
+            cx,
+            move |this, _w, cx| {
+                let title = text(this.state.lang, "Выберите папку для резервных копий");
+                if let Some(picked) = crate::browsers::pick_folder(title, &current_folder) {
+                    this.state.set_backups_folder(Some(picked));
+                    cx.notify();
+                }
+            },
+        );
+        card = card.child(self.txt(
+            palette,
+            TextRole::new(12.5),
+            12.5,
+            palette.weak,
+            text(lang, "Папка резервных копий").to_string(),
+        ));
+        card = card.child(div().h(zp(zoom, 2.0)).flex_none());
+        card = card.child(
+            div().w_full().flex().child(
+                self.txt(
+                    palette,
+                    TextRole::mono(12.5),
+                    12.5,
+                    palette.weak,
+                    folder_display,
+                )
+                .w_full()
+                .truncate(),
+            ),
+        );
+        card = card.child(div().h(zp(zoom, 6.0)).flex_none());
+        card = card.child(div().w_full().flex().child(choose_folder));
+        if custom_folder {
+            let reset_folder = self.text_btn(
+                palette,
+                "data-default-folder",
+                ElementId::from("settings-data-default-folder"),
+                text(lang, "По умолчанию").to_string(),
+                false,
+                self.state.demo,
+                cx,
+                |this, _w, cx| {
+                    this.state.set_backups_folder(None);
+                    cx.notify();
+                },
+            );
+            card = card.child(div().h(zp(zoom, 4.0)).flex_none());
+            card = card.child(div().w_full().flex().child(reset_folder));
+        }
         card = card.child(div().h(zp(zoom, 6.0)).flex_none());
         match &self.state.data_result.clone() {
             Some(Err(err)) => {

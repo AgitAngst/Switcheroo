@@ -349,6 +349,19 @@ impl SettingsView {
             })
             .detach();
         }
+        // Возврат фокуса из «Параметров» Windows после смены браузера по
+        // умолчанию или из проводника — перечитываем диагностику обработчика
+        // (иначе «другой обработчик» висел устаревшим), список копий и
+        // запущенные браузеры для проверки ссылки.
+        cx.observe_window_activation(window, |this, _window, cx| {
+            if !this.state.demo {
+                this.state.refresh_system_diag();
+                this.state.refresh_test_running();
+                this.state.refresh_backups();
+                cx.notify();
+            }
+        })
+        .detach();
         if let Some(handle) = view.tab_handles.get(view.state.tab) {
             handle.focus(window, cx);
         }

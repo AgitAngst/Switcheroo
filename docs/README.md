@@ -1,6 +1,6 @@
 # Switcheroo — documentation
 
-Program version: 1.0.17
+Program version: 1.0.18
 
 [Русская версия](README.ru.md)
 
@@ -377,16 +377,22 @@ bottom; above 720 the body scrolls. While a modal dialog is open the window is a
 by content — dialogs (“About”, editors, confirmations, ⓘ) fit whole; after closing, a short
 section shrinks back. A manual resize stays while the content height has not changed;
 the chosen content height is remembered at window close. In the “Data” section of the Settings tab:
-“Export settings” writes a bytewise copy of the active file into the `backups/` subdirectory next to
-it (`settings-YYYYMMDD-HHMMSS.json`) and shows under the buttons the exact path of the created copy
-(“Saved:” and a mono path; a long path is cut to the card width, whole in the tooltip). “Open
-folder” opens the actual `backups` folder of the active file (created if absent; in portable mode —
-next to the exe, otherwise in `%LOCALAPPDATA%\Switcheroo`) — only on press, Explorer does not open
-by itself on export. “Import” first strictly validates the chosen copy and only after confirmation
+“Export settings” writes a bytewise copy of the active file into the backup folder
+(`settings-YYYYMMDD-HHMMSS.json`) and shows under the buttons the exact path of the created copy
+(“Saved:” and a mono path; a long path is cut to the card width, whole in the tooltip/toast).
+By default the backup folder is `backups` next to the program exe (owner decision 16.12.2026, like
+the journal; if the exe folder is unknown — next to the active `settings.json`). Below the backup
+select the card shows “Backup folder” with the path (mono 12.5, ellipsis), a “Choose folder…”
+button (native `SHBrowseForFolderW`, starts at the current backup folder) and, once a custom folder
+is set, a “Default” button returning to `backups` next to the exe; the choice is stored in
+`settings.json` (`backups_folder`; old files without the field use the default). “Open folder”
+opens the actual backup folder (created if absent) — only on press, Explorer does not open by
+itself on export; the copy select, export, import and “Open folder” all use the same folder.
+“Import” first strictly validates the chosen copy and only after confirmation
 replaces the active file with it; “Reset settings” returns defaults. Import copies are chosen only
-from `backups/` (a select next to the button, no file dialog at import); errors of these actions are
-visible as a line in the same section (“Error: …” and detail), long error texts are cut to the card
-width with the same full text in the tooltip.
+from the backup folder (a select next to the button, no file dialog at import); errors of these
+actions are visible as a line in the same section (“Error: …” and detail), long error texts are cut
+to the card width with the same full text in the tooltip.
 
 The “Browsers” tab: row order by “Up”/“Down” buttons (newly discovered entries join at the end),
 the switch on a row can hide a browser from the picker; “Add browser…” opens the custom-entry editor
@@ -411,8 +417,12 @@ it the “Register…” text action registers Switcheroo as the http/https hand
 text. Under the actions — the same diagnostics as `--doctor`, next to each action: registration
 separately (“current exe” / “another exe” with its mono path / “not registered” / “unknown”) and for
 each scheme separately the default choice (“Switcheroo” / another ProgId in mono / “not assigned” /
-“unknown”). After registration and on return of focus from Settings the diagnostics re-read
-immediately. `UserChoice` values the program only reads — never writes.
+“unknown”). After registration and on return of focus from Windows Settings (window activation
+observer re-reads the diagnostics, backup list and running browsers) the diagnostics update
+immediately, so a stale “another handler” no longer sticks after changing the default browser in
+Windows. When http/https still point to another handler, a hint below the diagnostics says to
+change it in Settings → Default apps (`UserChoice` values the program only reads — never writes,
+Windows blocks changing them programmatically).
 
 The “Rules” tab: the pattern is `[=]host[:port][/path]`. Normalisation: the host is lowercased, a
 trailing host dot is dropped; the path is as entered (case-sensitive); the host is taken from an

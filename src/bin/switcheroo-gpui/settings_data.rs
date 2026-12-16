@@ -78,6 +78,10 @@ const STRINGS: &[(&str, &str)] = &[
     ("не назначен", "not assigned"),
     ("другой обработчик", "another handler"),
     (
+        "Windows выбирает другой обработчик — смените его в «Параметры → Приложения по умолчанию».",
+        "Windows still picks another handler — change it in Settings → Default apps.",
+    ),
+    (
         "Браузер будет скрыт из списка до обновления списка.",
         "The browser will stay out of the list until you refresh it.",
     ),
@@ -378,6 +382,13 @@ const STRINGS: &[(&str, &str)] = &[
     ("Настройки импортированы", "Settings imported"),
     ("Настройки сброшены", "Settings reset"),
     ("Резервных копий нет", "No backups"),
+    ("Папка резервных копий", "Backup folder"),
+    ("Путь недоступен", "Path unavailable"),
+    ("Выбрать папку…", "Choose folder…"),
+    (
+        "Выберите папку для резервных копий",
+        "Choose a backup folder",
+    ),
     ("Высокий контраст", "High contrast"),
     ("Размер текста", "Font size"),
     ("Плотность строк", "Row density"),

@@ -282,6 +282,11 @@ pub struct Settings {
     /// файле — пустой список, в файл пустой список не пишется.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_rules: Vec<FileRule>,
+    /// Папка резервных копий настроек, выбранная пользователем; отсутствует
+    /// (или пусто) — папка `backups` рядом с exe программы (решение владельца
+    /// 16.12.2026). В старом файле поля нет — значение по умолчанию.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backups_folder: Option<String>,
 }
 
 fn journal_is_off(enabled: &bool) -> bool {
@@ -337,6 +342,7 @@ impl Default for Settings {
             journal_enabled: false,
             local_files: false,
             file_rules: Vec::new(),
+            backups_folder: None,
         }
     }
 }
@@ -385,13 +391,44 @@ pub fn command_path_exists(command: &str) -> bool {
     !exe.is_empty() && Path::new(&exe).is_file()
 }
 
-/// Каталог резервных копий рядом с активным файлом настроек: рядом с exe
-/// в портативном режиме, в `%LOCALAPPDATA%\Switcheroo` — в обычном.
-pub fn backups_dir(active_path: &Path) -> PathBuf {
+/// Каталог резервных копий: выбранная пользователем папка, иначе `backups`
+/// рядом с exe программы (решение владельца 16.12.2026); без каталога exe —
+/// рядом с активным файлом настроек. Чистая часть [`backups_dir_with`].
+pub fn resolve_backups_dir(
+    exe_dir: Option<&Path>,
+    active_path: &Path,
+    custom: Option<&str>,
+) -> PathBuf {
+    if let Some(custom) = custom.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(custom);
+    }
+    if let Some(dir) = exe_dir {
+        return dir.join("backups");
+    }
     match active_path.parent() {
         Some(parent) => parent.join("backups"),
         None => PathBuf::from("backups"),
     }
+}
+
+/// Каталог резервных копий с учётом сохранённой пользователем папки
+/// (`Settings::backups_folder`): по умолчанию `backups` рядом с exe программы.
+pub fn backups_dir_with(active_path: &Path, custom: Option<&str>) -> PathBuf {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()));
+    resolve_backups_dir(exe_dir.as_deref(), active_path, custom)
+}
+
+/// Каталог резервных копий по умолчанию (без пользовательской папки).
+pub fn backups_dir(active_path: &Path) -> PathBuf {
+    backups_dir_with(active_path, None)
+}
+
+/// Читаемый путь папки резервных копий: сохранённая пользователем или
+/// `backups` рядом с exe (без создания каталога).
+pub fn backups_dir_display(active_path: &Path, custom: Option<&str>) -> String {
+    backups_dir_with(active_path, custom).display().to_string()
 }
 
 /// Метка времени имени копии `YYYYMMDD-HHMMSS` по секундам от Unix-эпохи (UTC).
@@ -444,19 +481,29 @@ fn unique_backup_path(dir: &Path, stamp: &str) -> PathBuf {
     candidate
 }
 
-/// Экспорт: побайтовая копия активного файла в `backups/` рядом с ним.
-pub fn export_settings_copy(active_path: &Path, stamp: &str) -> Result<PathBuf, String> {
-    let dir = backups_dir(active_path);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let target = unique_backup_path(&dir, stamp);
+/// Экспорт: побайтовая копия активного файла в указанную папку копий.
+pub fn export_settings_copy_in(
+    active_path: &Path,
+    dir: &Path,
+    stamp: &str,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let target = unique_backup_path(dir, stamp);
     std::fs::copy(active_path, &target).map_err(|e| e.to_string())?;
     Ok(target)
 }
 
-/// Резервные копии из `backups/` рядом с активным файлом, новые — первыми
-/// (имена с меткой времени сортируются хронологически).
-pub fn list_backups(active_path: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(backups_dir(active_path)) else {
+/// Экспорт по умолчанию: копия в `backups` рядом с exe (или рядом с
+/// активным файлом настроек, если каталог exe неизвестен).
+pub fn export_settings_copy(active_path: &Path, stamp: &str) -> Result<PathBuf, String> {
+    let dir = backups_dir(active_path);
+    export_settings_copy_in(active_path, &dir, stamp)
+}
+
+/// Резервные копии из указанной папки, новые — первыми (имена с меткой
+/// времени сортируются хронологически); только `.json`.
+pub fn list_backups_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut found: Vec<PathBuf> = entries
@@ -470,6 +517,11 @@ pub fn list_backups(active_path: &Path) -> Vec<PathBuf> {
         .collect();
     found.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
     found
+}
+
+/// Резервные копии из папки по умолчанию (`backups` рядом с exe/настройками).
+pub fn list_backups(active_path: &Path) -> Vec<PathBuf> {
+    list_backups_in(&backups_dir(active_path))
 }
 
 /// Строгая проверка файла настроек: разбор полностью, без запасных значений.
@@ -1929,18 +1981,59 @@ mod tests {
     }
 
     #[test]
-    fn backups_dir_follows_portable_and_appdata_active_paths() {
-        // Портативный активный файл рядом с exe — backups там же.
+    fn backups_folder_defaults_none_and_roundtrips() {
+        let old: Settings = serde_json::from_str(r#"{"theme":"dark","language":"en"}"#).unwrap();
+        assert_eq!(old.backups_folder, None);
+        assert_eq!(Settings::default().backups_folder, None);
+        assert!(
+            !serde_json::to_string(&Settings::default())
+                .unwrap()
+                .contains("backups_folder")
+        );
+        let set = Settings {
+            backups_folder: Some(r"D:\MyBackups".to_string()),
+            ..Settings::default()
+        };
+        let text = serde_json::to_string(&set).unwrap();
+        assert!(text.contains(r#""backups_folder":"D:\\MyBackups""#));
+        let loaded: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded.backups_folder.as_deref(), Some(r"D:\MyBackups"));
+    }
+
+    #[test]
+    fn backups_dir_defaults_next_to_exe_and_uses_chosen_folder() {
+        let active = Path::new(r"C:\Users\Example\AppData\Local\Switcheroo\settings.json");
+        // По умолчанию backups рядом с exe (независимо от места settings.json).
         assert_eq!(
-            backups_dir(Path::new(r"E:\Portable\settings.json")),
+            resolve_backups_dir(Some(Path::new(r"E:\Portable")), active, None),
             PathBuf::from(r"E:\Portable\backups")
         );
-        // Обычный активный файл в LOCALAPPDATA — backups рядом с ним.
         assert_eq!(
-            backups_dir(Path::new(
-                r"C:\Users\Example\AppData\Local\Switcheroo\settings.json"
-            )),
+            resolve_backups_dir(
+                Some(Path::new(r"C:\Program Files\Switcheroo")),
+                active,
+                None
+            ),
+            PathBuf::from(r"C:\Program Files\Switcheroo\backups")
+        );
+        // Без каталога exe — рядом с активным файлом настроек.
+        assert_eq!(
+            resolve_backups_dir(None, active, None),
             PathBuf::from(r"C:\Users\Example\AppData\Local\Switcheroo\backups")
+        );
+        // Выбранная пользователем папка сильнее значения по умолчанию.
+        assert_eq!(
+            resolve_backups_dir(
+                Some(Path::new(r"E:\Portable")),
+                active,
+                Some(r"D:\MyBackups")
+            ),
+            PathBuf::from(r"D:\MyBackups")
+        );
+        // Пустая/пробельная строка — как отсутствие выбора.
+        assert_eq!(
+            resolve_backups_dir(Some(Path::new(r"E:\Portable")), active, Some("  ")),
+            PathBuf::from(r"E:\Portable\backups")
         );
     }
 
@@ -2001,19 +2094,20 @@ mod tests {
     fn export_writes_timestamped_copy_with_collision_suffixes() {
         let dir = data_test_dir("export");
         let active = dir.join("settings.json");
+        let backups = dir.join("backups");
         std::fs::write(&active, b"{\"theme\":\"dark\"}").unwrap();
-        let first = export_settings_copy(&active, "20260101-120000").unwrap();
+        let first = export_settings_copy_in(&active, &backups, "20260101-120000").unwrap();
         assert_eq!(
             first.file_name().unwrap().to_str().unwrap(),
             "settings-20260101-120000.json"
         );
         assert_eq!(std::fs::read(&first).unwrap(), b"{\"theme\":\"dark\"}");
-        let second = export_settings_copy(&active, "20260101-120000").unwrap();
+        let second = export_settings_copy_in(&active, &backups, "20260101-120000").unwrap();
         assert_eq!(
             second.file_name().unwrap().to_str().unwrap(),
             "settings-20260101-120000-2.json"
         );
-        let third = export_settings_copy(&active, "20260101-120000").unwrap();
+        let third = export_settings_copy_in(&active, &backups, "20260101-120000").unwrap();
         assert_eq!(
             third.file_name().unwrap().to_str().unwrap(),
             "settings-20260101-120000-3.json"
@@ -2025,7 +2119,8 @@ mod tests {
     fn export_missing_source_is_error_without_copy() {
         let dir = data_test_dir("export-missing");
         let active = dir.join("settings.json");
-        assert!(export_settings_copy(&active, "20260101-120000").is_err());
+        let backups = dir.join("backups");
+        assert!(export_settings_copy_in(&active, &backups, "20260101-120000").is_err());
         assert!(
             !dir.join("backups")
                 .join("settings-20260101-120000.json")
@@ -2038,11 +2133,12 @@ mod tests {
     fn backups_listed_newest_first_json_files_only() {
         let dir = data_test_dir("list");
         let active = dir.join("settings.json");
+        let backups = dir.join("backups");
         std::fs::write(&active, "{}").unwrap();
-        export_settings_copy(&active, "20260101-120000").unwrap();
-        export_settings_copy(&active, "20260102-120000").unwrap();
-        std::fs::write(dir.join("backups").join("notes.txt"), "x").unwrap();
-        let found = list_backups(&active);
+        export_settings_copy_in(&active, &backups, "20260101-120000").unwrap();
+        export_settings_copy_in(&active, &backups, "20260102-120000").unwrap();
+        std::fs::write(backups.join("notes.txt"), "x").unwrap();
+        let found = list_backups_in(&backups);
         let names: Vec<String> = found
             .iter()
             .map(|p| p.file_name().unwrap().to_str().unwrap().to_string())

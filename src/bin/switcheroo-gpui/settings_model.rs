@@ -103,6 +103,13 @@ impl SettingsState {
     pub(crate) fn new_live(config: Settings) -> SettingsState {
         let lang = config.language;
         let last_height = config.settings_window_height();
+        let backup_files = match crate::config::settings_path() {
+            Some(path) => crate::config::list_backups_in(&crate::config::backups_dir_with(
+                &path,
+                config.backups_folder.as_deref(),
+            )),
+            None => Vec::new(),
+        };
         let rows = Self::build_rows(crate::registry::discover(), &config);
         let discovered = Self::discover_rows(&rows, false);
         // Все группы профилей стартуют свёрнутыми (включая однопрофильные):
@@ -128,10 +135,7 @@ impl SettingsState {
             persist: true,
             demo: false,
             register_result: None,
-            backup_files: match crate::config::settings_path() {
-                Some(path) => crate::config::list_backups(&path),
-                None => Vec::new(),
-            },
+            backup_files,
             backup_choice: 0,
             data_result: None,
             save_error: None,
@@ -188,7 +192,7 @@ impl SettingsState {
             demo: true,
             register_result: None,
             backup_files: vec![PathBuf::from(
-                r"C:\Users\Example\AppData\Local\Switcheroo\backups\settings-20260101-120000.json",
+                r"C:\Users\Example\Switcheroo\backups\settings-20260101-120000.json",
             )],
             backup_choice: 0,
             data_result: None,
@@ -320,14 +324,49 @@ impl SettingsState {
         self.save();
     }
 
-    fn refresh_backups(&mut self) {
-        self.backup_files = match crate::config::settings_path() {
-            Some(path) => crate::config::list_backups(&path),
-            None => Vec::new(),
-        };
+    /// Папка резервных копий: выбранная пользователем или `backups` рядом с exe.
+    pub(crate) fn backups_dir(&self) -> Option<std::path::PathBuf> {
+        let active = crate::config::settings_path()?;
+        Some(crate::config::backups_dir_with(
+            &active,
+            self.config.backups_folder.as_deref(),
+        ))
+    }
+
+    /// Показанный пользователю путь папки копий; в демо — выдуманный.
+    pub(crate) fn backups_folder_display(&self) -> String {
+        if self.demo {
+            return r"C:\Users\Example\Switcheroo\backups".to_string();
+        }
+        let active = crate::config::settings_path()
+            .unwrap_or_else(|| std::path::PathBuf::from("settings.json"));
+        crate::config::backups_dir_display(&active, self.config.backups_folder.as_deref())
+    }
+
+    pub(crate) fn refresh_backups(&mut self) {
+        self.backup_files = self
+            .backups_dir()
+            .map(|dir| crate::config::list_backups_in(&dir))
+            .unwrap_or_default();
         if self.backup_choice >= self.backup_files.len() {
             self.backup_choice = 0;
         }
+    }
+
+    /// Сменить папку резервных копий (`None` — вернуть `backups` рядом с exe).
+    pub(crate) fn set_backups_folder(&mut self, folder: Option<String>) {
+        self.config.backups_folder = folder
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.exported_path = None;
+        self.data_result = None;
+        if !self.save()
+            && let Some(err) = self.save_error.clone()
+        {
+            self.data_result = Some(Err(self.data_error(&err)));
+        }
+        self.backup_choice = 0;
+        self.refresh_backups();
     }
 
     /// Применить импортированные/сброшенные настройки к окну; возвращает
@@ -378,7 +417,12 @@ impl SettingsState {
             ));
             return;
         };
-        match crate::config::export_settings_copy(&active, &crate::config::backup_stamp_now()) {
+        let dir = crate::config::backups_dir_with(&active, self.config.backups_folder.as_deref());
+        match crate::config::export_settings_copy_in(
+            &active,
+            &dir,
+            &crate::config::backup_stamp_now(),
+        ) {
             Ok(path) => {
                 self.refresh_backups();
                 if let Some(pos) = self.backup_files.iter().position(|p| p == &path) {
@@ -400,7 +444,7 @@ impl SettingsState {
             ));
             return;
         };
-        let dir = crate::config::backups_dir(&active);
+        let dir = crate::config::backups_dir_with(&active, self.config.backups_folder.as_deref());
         let opened = std::fs::create_dir_all(&dir)
             .map_err(|e| e.to_string())
             .and_then(|()| crate::browsers::open_folder(&dir));
