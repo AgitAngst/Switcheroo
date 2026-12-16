@@ -409,7 +409,7 @@ program neither wrote nor changes.
 
 ## More
 
-- [docs/README.en.md](docs/README.en.md) — the full guide to current behaviour: every
+- [docs/README.md](docs/README.md) — the full guide to current behaviour: every
   behaviour, state, file format and rule in detail.
 - [docs/ui-guideline.md](docs/ui-guideline.md) — the interface guideline: sizes, colours,
   RU/EN texts, screenshots.

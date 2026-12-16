@@ -409,8 +409,8 @@ Brave (включая Beta/Nightly), Vivaldi и Edge. Профиль сохра�
 
 ## Подробнее
 
-- [docs/README.md](docs/README.md) — полная документация текущего поведения: все тексты,
-  состояния, форматы файлов и правила. English: [docs/README.en.md](docs/README.en.md).
+- [docs/README.ru.md](docs/README.ru.md) — полная документация текущего поведения: все тексты,
+  состояния, форматы файлов и правила. English: [docs/README.md](docs/README.md).
 - [docs/ui-guideline.md](docs/ui-guideline.md) — гайдлайн интерфейса: размеры, цвета,
   тексты RU/EN, снимки.
 - [SPEC.md](SPEC.md) — замысел и этапы.
