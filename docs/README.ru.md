@@ -1,10 +1,10 @@
 # Switcheroo — документация
 
-Версия программы: 1.0.18
+Версия программы: 1.1.0
 
 [English version](README.md)
 
-Основной бинарник `switcheroo` — GPUI (ветка `gpui/port`, этап 3 переноса с egui): окно выбора и экран настроек на наборе `anvil-gpui` (GPUI 0.3.0, закреплённый rev Anvil), single-instance/IPC, регистрация обработчика, журнал, MRU/правила/позиция окна, проверка обновлений через `anvil-update` — как раньше у egui-версии. Алиас `switcheroo-gpui` — тот же GPUI-бинарник. Старый egui-путь сохранён за фичей `egui-ui` (бинарник `switcheroo-egui`, `cargo build --features egui-ui`) для паритета тестов и отката; по умолчанию не собирается. Демо/снимки (`--demo`, `--screenshot`, `--settings-scene`) ничего не пишут. Отличия GPUI-версии от egui перечислены в отчётах переноса.
+Основной бинарник `switcheroo` — GPUI (ветка `gpui/port`, этап 3 переноса с egui): окно выбора и экран настроек на наборе `anvil-gpui` (GPUI 0.3.0, закреплённый rev Anvil), single-instance/IPC, регистрация обработчика, журнал, MRU/правила/позиция окна, проверка обновлений через локальный апдейтер (`src/updater`) поверх системного WinHTTP (`src/winhttp.rs`, Schannel — системная проверка сертификатов и прокси) — как раньше у egui-версии, но без `reqwest`/`rustls`/`ureq` в сборке по умолчанию; внешний крейт `anvil-update` остаётся только для egui-отката за фичей `egui-ui`. Алиас `switcheroo-gpui` — тот же GPUI-бинарник. Старый egui-путь сохранён за фичей `egui-ui` (бинарник `switcheroo-egui`, `cargo build --features egui-ui`) для паритета тестов и отката; по умолчанию не собирается. Демо/снимки (`--demo`, `--screenshot`, `--settings-scene`) ничего не пишут. Отличия GPUI-версии от egui перечислены в отчётах переноса.
 
 Это документация того, что есть сейчас. План и этапы — [SPEC.md](../SPEC.md), состояние для следующей
 сессии — [HANDOFF.md](../HANDOFF.md).
@@ -311,8 +311,13 @@ Switcheroo — программа выбора браузера для Windows �
   выбор, как раньше; в правке адреса `Enter` только подтверждает правку.
 - Зависимости набора в манифесте — git-форма на опубликованную ревизию
   `2786f82a60bfc12c9d753f68b27c6d4e6565b538` (ветка `kit/integration`):
-  `anvil-ui`, `anvil-update`, `anvil-d3d`; прямая зависимость `eframe` 0.36.2 остаётся.
-  `Cargo.lock` закреплён на ту же ревизию, локальных patch/путей нет.
+  `anvil-ui`, `anvil-d3d` (egui-путь); прямая зависимость `eframe` 0.36.2 остаётся.
+  `anvil-update` — optional и тянется только egui-откатом `egui-ui`. GPUI-путь использует
+  локальный `src/updater`; сеть (проверка/скачивание обновлений и загрузка favicon) идёт
+  через системный WinHTTP (`src/winhttp.rs`) — без встроенного TLS-стека и без сторонних DLL,
+  кроме рантайма MSVC. SHA-256 и zip для установки обновления — прямые зависимости
+  `sha2`/`zip` (только deflate). `Cargo.lock` закреплён на ту же ревизию, локальных
+  patch/путей нет.
 
 ## Как зарегистрировать в Windows и назначить браузером по умолчанию
 
@@ -981,6 +986,10 @@ cargo test -p switcheroo -j 4
 
 Полная проверка перед сдачей — одна команда `python E:/dev_personal/tools/checks.py all`
 (см. `CLAUDE.md` в корне). Сборки и журналы — только на диске E: (задаётся `CARGO_TARGET_DIR`).
+
+Release-сборка (`cargo build --release --locked --bin switcheroo`): `[profile.release]` в
+`Cargo.toml` настроен на размер (`opt-level = "z"`, fat LTO, один кодоген, `panic = "abort"`,
+strip) — exe версии 1.1.0 весит 8 655 360 байт (~8,25 МиБ) против 28 282 880 байт у 1.0.18.
 
 ## Оглавление
 

@@ -25,6 +25,8 @@ pub mod rules;
 pub mod running;
 pub mod shift_key;
 pub mod source_app;
+pub mod updater;
 pub mod updates_core;
 pub mod url_clean;
 pub mod url_rewrite;
+pub mod winhttp;

@@ -3,6 +3,50 @@
 Every version of the program is described here in a detailed section in the commit
 that bumps the version (owner's rule, 15.12.2026).
 
+## 1.1.0 — 17.12.2026
+
+Release-size optimisation: the Windows exe shrinks from 28,282,880 bytes (1.0.18) to
+8,655,360 bytes (~8.25 MiB). No user-visible behaviour, commands, settings file or window
+layout changes — the same GPUI picker and settings, the same update flow and asset names
+(`switcheroo-<version>-windows-x64.zip` + `SHA256SUMS`).
+
+### Changed
+
+- `[profile.release]` in `Cargo.toml` is tuned for size: `opt-level = "z"`, fat LTO,
+  `codegen-units = 1`, `panic = "abort"`, `strip = true`. This alone took the exe from
+  ~27 MiB to ~10.4 MiB.
+- Network access no longer bundles a TLS stack. Favicon loading and update checks/downloads
+  go through the system WinHTTP/Schannel (`src/winhttp.rs`, new `Win32_Networking_WinHttp`
+  feature of the existing `windows-sys` 0.61): system certificate validation and proxy
+  settings, manual redirects with a cap, body/timeout limits. `ureq` (favicon) and
+  `reqwest`/`rustls` (updater) are gone from the default build graph; on non-Windows the
+  WinHTTP module is an error stub.
+- The GPUI update path is now a local port, `src/updater/` (`mod`/`errors`/`install`/
+  `releases`/`version`), replacing `anvil_update::` in the GPUI files with
+  `crate::updater::`. The external `anvil-update` crate is optional (`default-features =
+  false`) and remains only for the egui fallback behind the `egui-ui` feature. SHA-256
+  verification and zip unpacking for installing an update are now direct dependencies
+  (`sha2` 0.11, `zip` 8.6.0 deflate-only) at the same versions that were previously
+  transitive — no new packages in `Cargo.lock` (808 → 797 packages; the removed ones are
+  `ureq`, `ureq-proto`, `webpki-roots`, the second `resvg`/`usvg` 0.51 copy and its helpers).
+- The direct `resvg` dependency is pinned to 0.49 — the same version GPUI 0.3.0 already
+  uses — so favicon SVG rasterisation shares one `usvg`/`tiny-skia` copy instead of two.
+- The exe imports only system DLLs plus the MSVC runtime; there are no third-party DLLs
+  to ship next to it. The release asset is therefore the single `switcheroo.exe` in the
+  zip root, as before.
+
+### Verification
+
+- 362 tests passed (1 ignored), `fmt` and `clippy -D warnings` green on the PC
+  (`checks.py all`); the Linux/zig clippy step was not run — the
+  `x86_64-unknown-linux-musl` target is not installed on this machine and installing it
+  would put the toolchain on a forbidden disk; the non-Windows code paths are stubs/guards
+  but were not compiled for Linux. CI is triggered by the release tag.
+- Release exe measured at 8,655,360 bytes; `--version`, `--doctor` and `--list-browsers`
+  run; the live ignored updater test against the real GitHub API passed. Installing a
+  downloaded update archive live and favicon fetching on a real site were not driven live
+  (covered by unit tests and the live updater test respectively).
+
 ## 1.0.18 — 16.12.2026
 
 Following the owner's remarks on 16.12.2026: settings backups — next to the exe or with a folder picker;

@@ -6,32 +6,32 @@
 /// Наша версия в тегах GitHub: `vX.Y.Z` (парсер кита ждёт ровно три части).
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub fn updater_config() -> anvil_update::Config {
-    anvil_update::Config::new("switcheroo", CURRENT_VERSION, "AgitAngst/Switcheroo")
+pub fn updater_config() -> crate::updater::Config {
+    crate::updater::Config::new("switcheroo", CURRENT_VERSION, "AgitAngst/Switcheroo")
 }
 
 /// Тихая строка состояния для «О программе» и вкладки: только «проверяю» и
 /// ошибка проверки; доступное обновление показывает баннер. Чистый перевод.
-pub fn check_status_line(state: &anvil_update::State, ru: bool) -> Option<String> {
+pub fn check_status_line(state: &crate::updater::State, ru: bool) -> Option<String> {
     match state {
-        anvil_update::State::Idle | anvil_update::State::UpToDate => None,
-        anvil_update::State::Checking => Some(if ru {
+        crate::updater::State::Idle | crate::updater::State::UpToDate => None,
+        crate::updater::State::Checking => Some(if ru {
             "Проверяю обновления…".into()
         } else {
             "Checking for updates…".into()
         }),
-        anvil_update::State::Failed {
+        crate::updater::State::Failed {
             update: None,
             error,
         } => {
-            let error = anvil_update::errors::describe(error, ru);
+            let error = crate::updater::errors::describe(error, ru);
             Some(if ru {
                 format!("Проверка не удалась: {error}")
             } else {
                 format!("Update check failed: {error}")
             })
         }
-        anvil_update::State::Available(_) => None,
+        crate::updater::State::Available(_) => None,
         _ => None,
     }
 }
@@ -79,25 +79,25 @@ mod tests {
         let config = updater_config();
         assert_eq!(config.repo, "AgitAngst/Switcheroo");
         assert_eq!(config.app, "switcheroo");
-        let version = anvil_update::Version::parse(CURRENT_VERSION).expect("version X.Y.Z");
+        let version = crate::updater::Version::parse(CURRENT_VERSION).expect("version X.Y.Z");
         assert_eq!(
-            anvil_update::asset_name(&config.app, &version),
+            crate::updater::asset_name(&config.app, &version),
             format!("switcheroo-{CURRENT_VERSION}-windows-x64.zip")
         );
     }
 
     #[test]
     fn quiet_line_only_for_checking_and_check_errors() {
-        assert_eq!(check_status_line(&anvil_update::State::Idle, true), None);
+        assert_eq!(check_status_line(&crate::updater::State::Idle, true), None);
         assert_eq!(
-            check_status_line(&anvil_update::State::UpToDate, false),
+            check_status_line(&crate::updater::State::UpToDate, false),
             None
         );
         assert_eq!(
-            check_status_line(&anvil_update::State::Checking, true).as_deref(),
+            check_status_line(&crate::updater::State::Checking, true).as_deref(),
             Some("Проверяю обновления\u{2026}")
         );
-        let failed = anvil_update::State::Failed {
+        let failed = crate::updater::State::Failed {
             update: None,
             error: "GitHub: HTTP 404".into(),
         };

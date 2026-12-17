@@ -194,12 +194,7 @@ pub(crate) fn rasterize_svg(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
         return None;
     }
     let text = std::str::from_utf8(bytes).ok()?;
-    let tree = resvg::usvg::Tree::from_str(
-        text,
-        &resvg::usvg::Options::default(),
-        &resvg::usvg::Resolvers::default(),
-    )
-    .ok()?;
+    let tree = resvg::usvg::Tree::from_str(text, &resvg::usvg::Options::default()).ok()?;
     let size = tree.size();
     let longest = size.width().max(size.height());
     if !longest.is_finite() || longest <= 0.0 {
@@ -258,22 +253,11 @@ pub(crate) fn decode_favicon(bytes: &[u8]) -> Option<Vec<u8>> {
 /// Один кандидат: глобальный бюджет на весь обмен (DNS→тело, редиректы
 /// внутри), ≤3 редиректа, тело ≤256 КБ, только HTTP 200.
 fn fetch_one(fetch_url: &str, budget: Duration) -> Option<Vec<u8>> {
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(budget))
-        .max_redirects(MAX_REDIRECTS)
-        .build()
-        .new_agent();
-    let mut resp = agent.get(fetch_url).call().ok()?;
-    if resp.status().as_u16() != 200 {
+    let resp = crate::winhttp::get(fetch_url, &[], budget, MAX_REDIRECTS, MAX_BYTES).ok()?;
+    if resp.head.status != 200 {
         return None;
     }
-    let body = resp
-        .body_mut()
-        .with_config()
-        .limit(MAX_BYTES as u64)
-        .read_to_vec()
-        .ok()?;
-    decode_favicon(&body)
+    decode_favicon(&resp.body)
 }
 
 /// Кандидаты по порядку до первого декодировавшегося; общий дедлайн

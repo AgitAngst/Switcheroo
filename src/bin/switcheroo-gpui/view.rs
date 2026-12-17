@@ -269,7 +269,7 @@ pub(crate) struct PickerView {
     favicon_key: String,
     favicon_rgba: Option<Vec<u8>>,
     favicon_gen: u64,
-    updater: Option<anvil_update::Updater>,
+    updater: Option<crate::updater::Updater>,
     update_restart_error: Option<String>,
 }
 
@@ -414,7 +414,7 @@ impl PickerView {
             // повторно на каждое создание вида (IPC-пересоздание) её не зовём:
             // она снесла бы папку загрузки идущей установки.
             let updater =
-                anvil_update::Updater::with_repaint(crate::updates_gpui::updater_config(), || {});
+                crate::updater::Updater::with_repaint(crate::updates_gpui::updater_config(), || {});
             if view.state.config.check_updates {
                 updater.check(
                     view.state.config.prerelease,
@@ -494,7 +494,7 @@ impl PickerView {
         let lang = self.state.lang;
         let ru = lang == LangCfg::Ru;
         let info = match updater.state() {
-            anvil_update::State::Available(update) if !updater.dismissed() => {
+            crate::updater::State::Available(update) if !updater.dismissed() => {
                 let version = update.version.to_string();
                 UpdateBannerInfo {
                     line: format!(
@@ -506,7 +506,7 @@ impl PickerView {
                     kind: UpdateBannerKind::Available(version),
                 }
             }
-            anvil_update::State::Downloading {
+            crate::updater::State::Downloading {
                 update,
                 done,
                 total,
@@ -527,7 +527,7 @@ impl PickerView {
                     kind: UpdateBannerKind::Downloading,
                 }
             }
-            anvil_update::State::Ready { update, .. } if !updater.dismissed() => {
+            crate::updater::State::Ready { update, .. } if !updater.dismissed() => {
                 // Ошибка перезапуска в пикере тоста нет — та же строка
                 // «Не удалось перезапуститься: …» становится текстом баннера.
                 let line = match &self.update_restart_error {
@@ -546,7 +546,7 @@ impl PickerView {
                     kind: UpdateBannerKind::Ready,
                 }
             }
-            anvil_update::State::Failed {
+            crate::updater::State::Failed {
                 update: Some(update),
                 error,
             } if !updater.dismissed() => UpdateBannerInfo {
@@ -554,7 +554,7 @@ impl PickerView {
                     "{} v{}: {}",
                     text(lang, "Обновление не удалось"),
                     update.version,
-                    anvil_update::errors::describe(&error, ru)
+                    crate::updater::errors::describe(&error, ru)
                 ),
                 kind: UpdateBannerKind::FailedRetry,
             },
@@ -941,7 +941,7 @@ impl PickerView {
             ClickAction::UpdateRestart => {
                 let lang = self.state.lang;
                 let result = match self.updater.as_ref().map(|u| u.state()) {
-                    Some(anvil_update::State::Ready { exe, .. }) => {
+                    Some(crate::updater::State::Ready { exe, .. }) => {
                         Some(crate::updates_gpui::restart_into(&exe))
                     }
                     _ => None,

@@ -1,14 +1,16 @@
 # Switcheroo — documentation
 
-Program version: 1.0.18
+Program version: 1.1.0
 
 [Русская версия](README.ru.md)
 
 The main `switcheroo` binary is GPUI (branch `gpui/port`, stage 3 of the egui migration):
 the picker window and the settings screen are built on the `anvil-gpui` kit (GPUI 0.3.0,
 pinned Anvil revision), with single-instance/IPC, handler registration, journal,
-MRU/rules/window position, and update checks via `anvil-update` — as before in the egui
-version. The `switcheroo-gpui` alias is the same GPUI binary. The old egui path survives
+MRU/rules/window position, and update checks via the local updater (`src/updater`) over the
+system WinHTTP (`src/winhttp.rs`, Schannel — system certificate checks and proxy) — as before in
+the egui version, but without `reqwest`/`rustls`/`ureq` in the default build; the external
+`anvil-update` crate remains only for the egui fallback behind `egui-ui`. The `switcheroo-gpui` alias is the same GPUI binary. The old egui path survives
 behind the `egui-ui` feature (binary `switcheroo-egui`, `cargo build --features egui-ui`) for
 test parity and rollback; it is not built by default. Demo/screenshots (`--demo`,
 `--screenshot`, `--settings-scene`) write nothing.
@@ -300,8 +302,13 @@ Currently (change `browser-intercept`):
   choice, as before; in address editing `Enter` only confirms the edit.
 - Kit dependencies in the manifest are in git form pinned to the published revision
   `2786f82a60bfc12c9d753f68b27c6d4e6565b538` (branch `kit/integration`):
-  `anvil-ui`, `anvil-update`, `anvil-d3d`; the direct `eframe` 0.36.2 dependency remains.
-  `Cargo.lock` is pinned to the same revision, there are no local patches/paths.
+  `anvil-ui`, `anvil-d3d` (egui path); the direct `eframe` 0.36.2 dependency remains.
+  `anvil-update` is optional and only pulled in by the `egui-ui` fallback. The GPUI path uses
+  the local `src/updater`; network access (update checks/downloads and favicon loading) goes
+  through the system WinHTTP (`src/winhttp.rs`) — no bundled TLS stack and no third-party DLLs
+  beyond the MSVC runtime. SHA-256 and zip for installing an update are direct `sha2`/`zip`
+  (deflate only) dependencies. `Cargo.lock` is pinned to the same revision, there are no local
+  patches/paths.
 
 ## How to register in Windows and become the default browser
 
@@ -904,6 +911,11 @@ cargo test -p switcheroo -j 4
 
 A full check before handover is one command `python E:/dev_personal/tools/checks.py all`
 (see `CLAUDE.md` in the root). Builds and journals — on disk E: only (`CARGO_TARGET_DIR` is set).
+
+Release build (`cargo build --release --locked --bin switcheroo`): the `[profile.release]`
+in `Cargo.toml` is tuned for size (`opt-level = "z"`, fat LTO, one codegen unit,
+`panic = "abort"`, stripped) — the 1.1.0 exe is 8,655,360 bytes (~8.25 MiB), down from
+28,282,880 bytes in 1.0.18.
 
 ## Contents
 

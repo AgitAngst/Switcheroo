@@ -2080,7 +2080,7 @@ impl SettingsView {
             Plain,
         }
         let (line, kind) = match updater.state() {
-            anvil_update::State::Available(update) if !updater.dismissed() => {
+            crate::updater::State::Available(update) if !updater.dismissed() => {
                 let version = update.version.to_string();
                 (
                     format!(
@@ -2092,7 +2092,7 @@ impl SettingsView {
                     BannerKind::Available(version),
                 )
             }
-            anvil_update::State::Downloading {
+            crate::updater::State::Downloading {
                 update,
                 done,
                 total,
@@ -2113,7 +2113,7 @@ impl SettingsView {
                     BannerKind::Downloading,
                 )
             }
-            anvil_update::State::Ready { update, .. } if !updater.dismissed() => (
+            crate::updater::State::Ready { update, .. } if !updater.dismissed() => (
                 format!(
                     "{} — {}",
                     text(lang, "Обновление установлено"),
@@ -2124,7 +2124,7 @@ impl SettingsView {
                 ),
                 BannerKind::Ready,
             ),
-            anvil_update::State::Failed {
+            crate::updater::State::Failed {
                 update: Some(update),
                 error,
             } if !updater.dismissed() => (
@@ -2132,7 +2132,7 @@ impl SettingsView {
                     "{} v{}: {}",
                     text(lang, "Обновление не удалось"),
                     update.version,
-                    anvil_update::errors::describe(&error, ru)
+                    crate::updater::errors::describe(&error, ru)
                 ),
                 BannerKind::FailedRetry,
             ),
@@ -2239,7 +2239,7 @@ impl SettingsView {
                     cx,
                     move |this, window, cx| {
                         let result = match this.updater.as_ref().map(|u| u.state()) {
-                            Some(anvil_update::State::Ready { exe, .. }) => {
+                            Some(crate::updater::State::Ready { exe, .. }) => {
                                 Some(crate::updates_gpui::restart_into(&exe))
                             }
                             _ => None,

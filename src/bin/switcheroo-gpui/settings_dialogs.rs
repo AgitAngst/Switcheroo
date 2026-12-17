@@ -1119,7 +1119,7 @@ impl SettingsView {
             .updater
             .as_ref()
             .and_then(|u| match u.state() {
-                anvil_update::State::Available(update) => Some(format!(
+                crate::updater::State::Available(update) => Some(format!(
                     "{} v{}",
                     text(lang, "Доступно обновление"),
                     update.version

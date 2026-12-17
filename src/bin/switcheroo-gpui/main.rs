@@ -76,6 +76,8 @@ mod shift_key;
 mod single_instance;
 #[path = "../../source_app.rs"]
 mod source_app;
+#[path = "../../updater/mod.rs"]
+mod updater;
 #[path = "../../updates_core.rs"]
 mod updates_gpui;
 #[path = "../../url_clean.rs"]
@@ -83,6 +85,8 @@ mod url_clean;
 #[path = "../../url_rewrite.rs"]
 mod url_rewrite;
 mod view;
+#[path = "../../winhttp.rs"]
+mod winhttp;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -395,7 +399,7 @@ fn run_app(
     let demo_run =
         picker.as_ref().is_some_and(|p| p.demo) || settings_state.as_ref().is_some_and(|s| s.demo);
     if !demo_run {
-        anvil_update::cleanup();
+        crate::updater::cleanup();
     }
     let (config, kit) = if let Some(p) = &picker {
         let plan = p.window_plan();

@@ -1,6 +1,6 @@
 [package]
 name = "switcheroo"
-version = "1.0.18"
+version = "1.1.0"
 edition = "2024"
 description = "Browser chooser for Windows: pick which browser opens a link"
 publish = false
@@ -10,7 +10,7 @@ publish = false
 default = []
 # Старый egui-путь (бинарник switcheroo-egui): больше не основной. Включается
 # только явной фичей для паритета тестов и отката; основной путь — GPUI.
-egui-ui = ["dep:eframe", "dep:anvil-ui", "dep:anvil-d3d"]
+egui-ui = ["dep:eframe", "dep:anvil-ui", "dep:anvil-d3d", "dep:anvil-update", "anvil-update/ui"]
 
 [[bin]]
 name = "switcheroo"
@@ -38,24 +38,22 @@ eframe = { version = "0.36.2", optional = true }
 anvil-ui = { git = "https://github.com/AgitAngst/Anvil", rev = "db9946e2d92cbfaadf61b0cdfe2240e873e851f3", optional = true }
 # Проверка и установка обновлений из GitHub Releases (та же ревизия кита);
 # разрешено владельцем 10.12.2026 (прежняя отсрочка D6 снята его словом).
-anvil-update = { git = "https://github.com/AgitAngst/Anvil", rev = "db9946e2d92cbfaadf61b0cdfe2240e873e851f3" }
+# GPUI-путь использует локальный `src/updater` (WinHTTP); внешний anvil-update — только для egui-отката.
+anvil-update = { git = "https://github.com/AgitAngst/Anvil", rev = "db9946e2d92cbfaadf61b0cdfe2240e873e851f3", default-features = false, optional = true }
 # PNG — снимки `--screenshot` и окно программы; JPEG — фото аватаров профилей Chromium.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 # Настройки (окно без URL): файл %LOCALAPPDATA%\Switcheroo\settings.json.
 # Разрешено владельцем 10.12.2026 вместе с окном настроек.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Favicon сайта рядом с доменом в picker: блокирующий HTTP-клиент с rustls
-# только для GET {origin}/favicon.ico в фоне. Единственная новая зависимость
-# батча — разрешена владельцем 11.12.2026 явно после карточки с ценой
-# (загрузка библиотеки + сетевой запрос при открытии picker).
-ureq = { version = "3", default-features = false, features = ["rustls"] }
-# SVG-фавиконы: растрирование через resvg (re-export usvg + tiny-skia — один
-# прямой крейт вместо трёх). default-features=false: без text/fontdb (текстовая
-# SVG рендерится пустой и отбрасывается), raster-images и svgz — favicon это
-# формы, внешние ресурсы не нужны. Разрешено владельцем 11.12.2026 (пункт
-# FAVICON надёжнее), та же карточка, что у ureq выше.
-resvg = { version = "0.51", default-features = false }
+# Сеть favicon и обновлений — системный WinHTTP (Schannel), без ureq/rustls/reqwest.
+# SHA-256 и zip для установки обновления (раньше транзитивно из anvil-update, теперь
+# прямыми крейтами тех же версий; новых пакетов в замке нет).
+sha2 = "0.11"
+zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
+# SVG-фавиконы: растрирование через resvg (re-export usvg + tiny-skia). Версия 0.49 —
+# та же, что у gpui 0.3.0, чтобы не тащить вторую копию usvg/tiny-skia.
+resvg = { version = "0.49", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # Окно выбора на Direct3D 11 (та же ревизия кита, что anvil-ui); eframe
@@ -80,6 +78,7 @@ winreg = "0.52"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
@@ -99,3 +98,12 @@ windows-sys = { version = "0.61", features = [
 
 [profile.dev]
 debug = "line-tables-only"
+
+# Размер release-бинарника (этап оптимизации размера): LTO, один кодоген,
+# abort вместо unwind (без таблиц .pdata/разворачивания), без отладочных символов.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

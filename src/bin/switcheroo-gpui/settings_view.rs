@@ -148,7 +148,7 @@ pub(crate) struct SettingsView {
     pub(crate) avatars: HashMap<String, Option<RasterIcon>>,
     pub(crate) toasts: Toasts,
     pub(crate) zoom: f32,
-    pub(crate) updater: Option<anvil_update::Updater>,
+    pub(crate) updater: Option<crate::updater::Updater>,
     pub(crate) from_picker: bool,
     pub(crate) applied_lang: LangCfg,
 }
@@ -315,9 +315,9 @@ impl SettingsView {
         view.state.last_height = view.state.config.settings_window_height();
         if !view.state.demo {
             // Следы прошлого самообновления (.old-<метка>) — как у egui при открытии настроек.
-            anvil_update::cleanup();
+            crate::updater::cleanup();
             let updater =
-                anvil_update::Updater::with_repaint(crate::updates_gpui::updater_config(), || {});
+                crate::updater::Updater::with_repaint(crate::updates_gpui::updater_config(), || {});
             if view.state.config.check_updates {
                 updater.check(
                     view.state.config.prerelease,
