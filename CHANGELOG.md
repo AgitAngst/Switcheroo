@@ -47,13 +47,23 @@ commands, the settings file and window layout are unchanged.
   cursor parked in the corner (an earlier after-run differed only by a hover
   tooltip over the remember card). Release exe rebuilt: 8,656,896 bytes
   (+1,536 vs 1.1.0); `--version` prints `switcheroo 1.1.1`.
+- Egui fallback parity restored in this version: the `egui-ui` build has been
+  broken since 1.1.0 (`src/main.rs` never declared the `winhttp` module that
+  `favicon.rs` uses via `crate::winhttp`). The egui binary now connects the
+  existing module directly (`mod winhttp;` with a targeted
+  `#[allow(dead_code)]` for the updater-only items; re-exporting
+  `switcheroo::winhttp` from the library does not work because the module's
+  items are `pub(crate)`). No behaviour, API, dependency or version change.
+  `cargo check`/`test --features egui-ui --locked` are green (508 passed);
+  `cargo fmt --check` is green. The default release binary is unaffected
+  (the fix touches only the egui binary target) and still prints
+  `switcheroo 1.1.1`.
 - Not verified live: typing into the demo picker/settings with synthetic
   keyboard input (focus automation in this session was unreliable; the demo
-  window opens and closes cleanly) and the picker → settings → picker live
-  sequence — both remain the owner's live acceptance. The `egui-ui` test
-  build is broken independently of this change (pre-existing since 1.1.0:
-  `src/main.rs` lacks `mod winhttp;` while `favicon.rs` uses
-  `crate::winhttp`); fixing it needs a Rust change outside this one's scope.
+  window opens and closes cleanly, its UIA tree enumerates 26 buttons with
+  accessible names, but a synthetic Invoke on the header gear did not visibly
+  switch to settings) and the picker → settings → picker live sequence —
+  both remain the owner's live acceptance.
 
 ## 1.1.0 — 17.12.2026
 

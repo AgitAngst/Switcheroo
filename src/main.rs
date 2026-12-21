@@ -59,6 +59,14 @@ mod switcheroo_ui;
 mod updates;
 mod url_clean;
 mod url_rewrite;
+// Тот же файл модуля, что в библиотеке и GPUI-бинарнике: элементы `winhttp`
+// внутрикрейтовые (`pub(crate)`), поэтому переиспользование через библиотеку
+// бинарнику недоступно — модуль подключается напрямую, как остальные общие.
+// `allow(dead_code)`: часть элементов (`Head`/`get_stream`) в egui-пути не
+// используется — там нет локального апдейтера; в библиотеке тот же файл живёт
+// под blanket-allow крейта.
+#[allow(dead_code)]
+mod winhttp;
 
 use std::env;
 use std::process::ExitCode;
