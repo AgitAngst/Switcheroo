@@ -543,7 +543,9 @@ impl PickerState {
             empty_reason,
             tie_targets,
             tie_show_all: false,
-            pinned: false,
+            // Окно создаётся поверх всех (always_on_top в main.rs) — флаг
+            // стартует синхронизированным, первое F1 сразу снимает topmost.
+            pinned: true,
             favicon_seed: false,
             app_preselect,
             app_privacy_declined: None,
@@ -755,7 +757,7 @@ impl PickerState {
             empty_reason,
             tie_targets,
             tie_show_all: false,
-            pinned: false,
+            pinned: true,
             favicon_seed: favicon_flag,
             app_preselect: None,
             app_privacy_declined: None,
@@ -1400,5 +1402,26 @@ impl PickerState {
 
     pub(crate) fn _demo_expanded() -> (HashSet<String>, HashSet<String>) {
         (demo_expanded_browsers(), demo_expanded_profiles())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Окно пикера создаётся поверх всех — флаг закрепления стартует
+    /// синхронизированным, иначе первое F1 было фактическим no-op.
+    #[test]
+    fn demo_picker_starts_pinned_like_its_window() {
+        let s = PickerState::demo(
+            Scene::List,
+            ShotTheme::Dark,
+            LangCfg::Ru,
+            PickerDensity::Compact,
+            1.0,
+            false,
+            false,
+        );
+        assert!(s.pinned);
     }
 }

@@ -1,6 +1,6 @@
 # Switcheroo — documentation
 
-Program version: 1.1.1
+Program version: 1.1.2
 
 [Русская версия](README.ru.md)
 
@@ -42,7 +42,9 @@ Currently (change `browser-intercept`):
   (tooltip and accessible name “Settings”): it opens settings in the same process, and after
   they close the current request goes through the normal route again — usually back to the
   picker with a fresh browser list; the click itself launches no browser and rewrites no
-  settings. The button is available with an empty browser list, on a launch error, and for a
+  settings. Activating the gear from the keyboard (Tab to it, then Space/Enter) opens
+  settings the same way; returning via the “Choose a browser” back arrow restores focus
+  to the picker, so Esc right after returning cancels the showing. The button is available with an empty browser list, on a launch error, and for a
   local file (there the pencil is dimmed, not the gear); after a successful launch in this
   showing (the rule-save refusal block) it is dimmed like the pencil, so the link cannot be
   opened a second time. Settings from the empty state use the same transition.
@@ -96,7 +98,8 @@ Currently (change `browser-intercept`):
   the row; on a row of a browser without a known flag, and on a profile of such a browser, the
   mask is dimmed with the tooltip “Does not open privately: no known private-launch flag” — a
   click goes by the same path and shows the refusal above, launching nothing; `Ctrl+C` silently
-  copies the link, `F1` pins the window on top for the showing.
+  copies the link; `F1` toggles pinning the window on top: the picker window is
+  created on top of other windows, the first `F1` unpins it, the next one pins again.
   Held `Shift` at the moment a link is opened (a click on the link in the source app, a snapshot
   in the starting handler process) shows the picker once over automatic rules: a matched
   “Open immediately” rule does not launch past the window, “Do not open” does not cancel the

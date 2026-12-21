@@ -3,6 +3,72 @@
 Every version of the program is described here in a detailed section in the commit
 that bumps the version (owner's rule, 15.12.2026).
 
+## 1.1.2 — 21.12.2026
+
+Keyboard and screen-transition fixes in the GPUI windows, from the live
+3.2/3.3 verification of 21.12.2026 (demo picker crashes on the settings
+gear, F1 desync, focus loss after returning from settings, and a reported
+Tab crash in an isolated real profile). No behaviour, commands, settings
+file or layout change beyond these fixes; no new dependencies.
+
+### Fixed
+
+- Demo picker → settings via the header gear no longer panics or crashes:
+  activation (Tab to the gear, then Space/Enter — and the same button-click
+  path for the mouse) runs inside the picker's update, and the demo branch
+  of `RootView::open_settings` used to read the picker entity at that
+  moment (“cannot read PickerView while it is already being updated”;
+  fail-fast on Space in the release build). The language/theme/zoom
+  presentation is now snapshotted in `RootView` when a picker is created
+  (`presenter_of`) and `open_settings` never reads the picker. The live
+  branch never read it and is unchanged.
+- Returning from settings to the picker via the “Choose a browser” back
+  arrow restores the picker's initial focus (the picker root in the normal
+  showing): Esc and arrows work immediately after returning, with no extra
+  click; repeated picker → settings → picker cycles keep working.
+- `F1` pinning is synchronised with the real window style from the first
+  press: the picker window is created always-on-top (intended initial
+  behaviour, unchanged), `PickerState` now starts with `pinned = true` to
+  match, and the F1 handler toggles from the actual `WS_EX_TOPMOST` style
+  of the window where it can read it. Previously the first F1 was a no-op
+  (it re-applied the already-set topmost) and unpinning took two presses.
+- The reported Tab crash in the isolated real profile could not be
+  reproduced: on the 1.1.1 release exe and on a debug build, full Tab
+  cycles (60 presses, repeated gear passes) in the isolated profile
+  completed with an empty stderr; Windows Error Reporting shows no crash
+  event for that run's PID, while the BEX64 events of those minutes belong
+  to other processes (the gear-activation attempts). No code change was
+  made for Tab; the panic is not masked anywhere.
+- The GPUI binary test harness is enabled (`test = false` removed from
+  the two GPUI bin targets) so the bin's unit tests run under
+  `cargo test`: regression tests cover the starting `pinned` state, the
+  F1 toggle from the actual topmost value, and the presenter snapshot.
+
+### Verification
+
+- On the PC: `checks.py all` — `fmt`, tests (362 library + 384 in each
+  GPUI bin harness, 1 ignored) and `clippy -D warnings` green; the Linux
+  zig clippy step fails with E0463 (no musl std installed — same as
+  1.1.0/1.1.1; with `zig` added to PATH it reaches the same missing-std
+  error, so Linux paths remain unverified this machine).
+- Live rerun with synthetic SendInput (own window only, foreground PID
+  checked before every input, screenshots and stderr per step) on a debug
+  build of this code copied to scratch (the final release binary is built
+  from main after review): demo — gear via Space and via Enter opens
+  settings with empty stderr, back arrow returns with picker focus, Esc
+  closes; F1 three times toggles `WS_EX_TOPMOST` from the first press
+  (true → false → true → false); search Ctrl+F (Latin, Ctrl+A, Cyrillic,
+  clear, Esc), F2 edit with Esc-cancel and Enter-confirm, settings rule
+  editor type-and-Esc-cancel (rule count unchanged). Isolated real
+  profile (scratch `LOCALAPPDATA`, `check_updates=false`, loopback URL):
+  Tab to the gear, Space into settings, back arrow, Esc closes; the real
+  `settings.json` hash is unchanged. Remaining limit: synthetic *mouse*
+  clicks on the gear did not reach the window in this session (another
+  window kept stealing the foreground between the check and the click, so
+  the click would have landed elsewhere; attempts were stopped rather
+  than clicking foreign windows) — the button's click handler itself is
+  proven by the Space/Enter and UIA paths, which drive the same handler.
+
 ## 1.1.1 — 21.12.2026
 
 Dependency maintenance, no behaviour change: the GPUI kit pin moves from a

@@ -460,6 +460,13 @@ impl PickerView {
         view
     }
 
+    /// Вернуть фокус начальному элементу пикера (вызов из RootView после
+    /// возврата из настроек стрелкой: без этого Esc пикера недостижим,
+    /// фокус остаётся на снятых элементах настроек).
+    pub(crate) fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.initial_focus(window, cx);
+    }
+
     fn initial_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.help_open {
             let idx = if matches!(
@@ -1393,7 +1400,11 @@ impl PickerView {
             return;
         }
         if key == "f1" {
-            let on = !self.state.pinned;
+            // Вести переключение от фактического WS_EX_TOPMOST окна, а не
+            // от флага вслепую: флаг обязан совпадать с созданным окном
+            // (pinned=true при always_on_top), но сверка со стилем чинит
+            // любое расхождение с первого же нажатия.
+            let on = toggled_topmost(window_is_topmost(window), self.state.pinned);
             match anvil_gpui::window::set_always_on_top(window, on) {
                 Ok(()) => self.state.pinned = on,
                 Err(err) => eprintln!("switcheroo-gpui: always on top not applied: {err}"),
@@ -1466,6 +1477,28 @@ impl PickerView {
             cx.stop_propagation();
         }
     }
+}
+
+/// Следующее значение topmost после F1: инверсия фактического стиля окна,
+/// если он известен, иначе флага пикера.
+fn toggled_topmost(actual: Option<bool>, pinned: bool) -> bool {
+    !actual.unwrap_or(pinned)
+}
+
+/// Фактический WS_EX_TOPMOST окна (Windows); вне Windows — неизвестно.
+#[cfg(windows)]
+fn window_is_topmost(window: &Window) -> Option<bool> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, WS_EX_TOPMOST,
+    };
+    let hwnd = anvil_gpui::taskbar::window_handle(window)?;
+    let style = unsafe { GetWindowLongPtrW(hwnd as _, GWL_EXSTYLE) };
+    Some((style as u32 & WS_EX_TOPMOST) != 0)
+}
+
+#[cfg(not(windows))]
+fn window_is_topmost(_window: &Window) -> Option<bool> {
+    None
 }
 
 fn kv_font(el: Div, role: TextRole, size: f32, zoom: f32, color: anvil_gpui::gpui::Rgba) -> Div {
@@ -3077,4 +3110,19 @@ fn error_block(
                 .child(other),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::toggled_topmost;
+
+    /// F1 ведётся от фактического стиля окна: рассинхрон флага не даёт
+    /// первому нажатию быть no-op.
+    #[test]
+    fn f1_toggles_from_actual_topmost() {
+        assert!(!toggled_topmost(Some(true), false));
+        assert!(toggled_topmost(Some(false), true));
+        assert!(!toggled_topmost(None, true));
+        assert!(toggled_topmost(None, false));
+    }
 }

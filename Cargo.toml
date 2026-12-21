@@ -1,6 +1,6 @@
 [package]
 name = "switcheroo"
-version = "1.1.1"
+version = "1.1.2"
 edition = "2024"
 description = "Browser chooser for Windows: pick which browser opens a link"
 publish = false
@@ -15,12 +15,10 @@ egui-ui = ["dep:eframe", "dep:anvil-ui", "dep:anvil-d3d", "dep:anvil-update", "a
 [[bin]]
 name = "switcheroo"
 path = "src/bin/switcheroo-gpui/main.rs"
-test = false
 
 [[bin]]
 name = "switcheroo-gpui"
 path = "src/bin/switcheroo-gpui/main.rs"
-test = false
 
 [[bin]]
 name = "switcheroo-egui"

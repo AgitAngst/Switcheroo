@@ -34,6 +34,10 @@ pub(crate) struct RootView {
     rebuild: Option<(String, Option<String>, bool)>,
     demo: bool,
     demo_settings: bool,
+    /// Снимок презентации пикера (язык, тема, зум) на момент его создания:
+    /// демо-открытие настроек берёт его отсюда, а не читает сущность пикера
+    /// во время её обновления (re-entrant read — паника GPUI).
+    demo_presenter: (crate::config::LangCfg, crate::model::ShotTheme, f32),
     window_handle: Option<anvil_gpui::gpui::WindowHandle<RootView>>,
     initial_dialog: DialogKind,
 }
@@ -52,6 +56,11 @@ impl RootView {
         let settings_self_slot = Rc::new(RefCell::new(None));
         let demo = picker_state.as_ref().is_some_and(|s| s.demo)
             || settings_state.as_ref().is_some_and(|s| s.demo);
+        let demo_presenter = picker_state.as_ref().map(presenter_of).unwrap_or((
+            crate::config::LangCfg::Ru,
+            crate::model::ShotTheme::Dark,
+            1.0,
+        ));
         let rebuild = picker_state
             .as_ref()
             .map(|s| (s.rebuild_url(), s.source_exe.clone(), s.force_picker));
@@ -90,6 +99,7 @@ impl RootView {
             rebuild,
             demo,
             demo_settings,
+            demo_presenter,
             initial_dialog,
         }
     }
@@ -139,6 +149,7 @@ impl RootView {
                 window.remove_window();
             }
             RouteOutcome::Picker(state) => {
+                self.demo_presenter = presenter_of(&state);
                 self.rebuild = Some((
                     message.url.clone(),
                     message.source_exe.clone(),
@@ -165,31 +176,13 @@ impl RootView {
         }
         if self.settings.is_none() {
             let state = if self.demo {
-                let (lang, theme) = self
-                    .picker
-                    .as_ref()
-                    .map(|p| {
-                        let s = p.read(cx);
-                        (
-                            s.state.lang,
-                            match s.state.config.theme {
-                                crate::config::ThemeCfg::System => crate::model::ShotTheme::Dark,
-                                crate::config::ThemeCfg::Light => crate::model::ShotTheme::Light,
-                                crate::config::ThemeCfg::Dark => crate::model::ShotTheme::Dark,
-                                crate::config::ThemeCfg::HighContrastSystem => {
-                                    crate::model::ShotTheme::Hc
-                                }
-                            },
-                        )
-                    })
-                    .unwrap_or((crate::config::LangCfg::Ru, crate::model::ShotTheme::Dark));
+                // Пикер здесь НЕ читаем: открытие настроек идёт из update
+                // пикера (клавиша/клик на шестерёнке) — чтение сущности во
+                // время её обновления паникует в GPUI. Презентация взята
+                // из снимка на момент создания пикера (presenter_of).
+                let (lang, theme, zoom) = self.demo_presenter;
                 let mut st = SettingsState::demo(0, lang, theme.theme_cfg(), None, false);
-                st.zoom_override = Some(
-                    self.picker
-                        .as_ref()
-                        .map(|p| p.read(cx).state.zoom)
-                        .unwrap_or(1.0),
-                );
+                st.zoom_override = Some(zoom);
                 st
             } else {
                 SettingsState::new_live(Settings::load())
@@ -254,6 +247,11 @@ impl RootView {
             ));
         }
         self.mode = Mode::Picker;
+        // Фокус остался на снятых элементах настроек — вернуть начальному
+        // фокусу пикера, иначе Esc/стрелки после возврата мертвы.
+        if let Some(picker) = &self.picker {
+            picker.update(cx, |view, cx| view.restore_focus(window, cx));
+        }
         cx.notify();
     }
 
@@ -279,6 +277,7 @@ impl RootView {
                 window.remove_window();
             }
             RouteOutcome::Picker(state) => {
+                self.demo_presenter = presenter_of(&state);
                 self.rebuild = Some((url, source, force));
                 self.picker = Some(
                     cx.new(|cx| PickerView::new(*state, self.picker_slot.clone(), window, cx)),
@@ -288,6 +287,18 @@ impl RootView {
             }
         }
     }
+}
+
+/// Презентация пикера для снимка в RootView: язык, тема и зум показа —
+/// то, что демо-открытие настроек раньше читало из сущности пикера.
+fn presenter_of(state: &PickerState) -> (crate::config::LangCfg, crate::model::ShotTheme, f32) {
+    let theme = match state.config.theme {
+        crate::config::ThemeCfg::System => crate::model::ShotTheme::Dark,
+        crate::config::ThemeCfg::Light => crate::model::ShotTheme::Light,
+        crate::config::ThemeCfg::Dark => crate::model::ShotTheme::Dark,
+        crate::config::ThemeCfg::HighContrastSystem => crate::model::ShotTheme::Hc,
+    };
+    (state.lang, theme, state.zoom)
 }
 
 impl Render for RootView {
@@ -303,5 +314,32 @@ impl Render for RootView {
             },
         };
         div().relative().size_full().child(child)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::PickerDensity;
+    use crate::model::{PickerState, Scene, ShotTheme};
+
+    /// Снимок презентации снимается из состояния показа в момент создания
+    /// пикера — демо-открытие настроек сущность пикера не читает (иначе
+    /// re-entrant read при активации шестерёнки с клавиатуры).
+    #[test]
+    fn presenter_snapshot_matches_demo_picker_state() {
+        let s = PickerState::demo(
+            Scene::List,
+            ShotTheme::Light,
+            crate::config::LangCfg::En,
+            PickerDensity::Compact,
+            1.25,
+            false,
+            false,
+        );
+        let (lang, theme, zoom) = presenter_of(&s);
+        assert_eq!(lang, crate::config::LangCfg::En);
+        assert_eq!(theme, ShotTheme::Light);
+        assert_eq!(zoom, 1.25);
     }
 }
