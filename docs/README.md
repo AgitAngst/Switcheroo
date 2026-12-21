@@ -774,7 +774,9 @@ For browsers with several profiles, in the picker under the browser row expand p
 `profiles.ini` and, when a profile entry carries a `StoreID`, from the new profile manager's
 `Profile Groups\<StoreID>.sqlite` database (`Profiles` table) — the two lists are merged
 without duplicates by profile path and the name comes from the database; the database is
-read read-only through the Windows system SQLite, and when it is unavailable the previous
+read read-only through the Windows system SQLite (at most 8 databases and 16 open attempts
+per discovery, at most 128 viewed rows per database; paths with NUL or invalid UTF-8 are
+rejected), and when it is unavailable the previous
 `profiles.ini`-only list is kept). The browser row launches the default profile (native, or the one chosen by radio
 button in the “Browsers” tab), a sub-row launches its own profile: Chromium gets
 `--profile-directory=<folder name>`, Firefox — `--profile <profile path>`. In settings each profile
