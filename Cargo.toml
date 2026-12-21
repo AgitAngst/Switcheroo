@@ -1,6 +1,6 @@
 [package]
 name = "switcheroo"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2024"
 description = "Browser chooser for Windows: pick which browser opens a link"
 publish = false
@@ -29,7 +29,7 @@ required-features = ["egui-ui"]
 
 [dependencies]
 # Набор anvil-gpui: закреплённый rev даёт весь автомат (GPUI 0.3.0, компоненты, bootstrap).
-anvil-gpui = { git = "https://github.com/AgitAngst/Anvil", rev = "c5eb47fbb2ef5727f889f956325fd1f7e9f3c7d1" }
+anvil-gpui = { git = "https://github.com/AgitAngst/Anvil", tag = "gpui-kit-v0.2.0" }
 # Окно выбора: тот же набор, что у других программ владельца (eframe 0.36.2
 # из воркспейса Anvil), и сам набор anvil-ui — темы, акцент BLUE, шрифты.
 # Ревизия db9946e (ветка kit/i18n-dict, 15.12.2026) — словарь Dict и plural

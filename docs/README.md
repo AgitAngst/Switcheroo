@@ -1,6 +1,6 @@
 # Switcheroo — documentation
 
-Program version: 1.1.0
+Program version: 1.1.1
 
 [Русская версия](README.ru.md)
 
@@ -860,7 +860,7 @@ supported.
   waits up to ~2 s for a window/mutex release, then ends such background `switcheroo.exe`/
   `switcheroo-gpui.exe` processes (except itself) and starts; if the mutex is still not released — it
   opens the window without it. “Restart” after an update launches the new exe flagged
-  `SWITCHEROO_AFTER_UPDATE` and waits up to ~5 s for the old instance to exit. The Anvil kit (`c5eb47f`):
+  `SWITCHEROO_AFTER_UPDATE` and waits up to ~5 s for the old instance to exit. The Anvil kit (`gpui-kit-v0.2.0`):
   if the window did not open or the app is left with no windows, the process prints the reason and
   exits instead of hanging in the background. Headless commands (`--version`, `--list-browsers`,
   `--register`, `--unregister`, `--screenshot`) are not blocked. The exception to the transition with

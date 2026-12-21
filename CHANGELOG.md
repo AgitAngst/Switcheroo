@@ -3,6 +3,58 @@
 Every version of the program is described here in a detailed section in the commit
 that bumps the version (owner's rule, 15.12.2026).
 
+## 1.1.1 — 21.12.2026
+
+Dependency maintenance, no behaviour change: the GPUI kit pin moves from a
+pre-release revision to the first published GPUI kit line. Windows behaviour,
+commands, the settings file and window layout are unchanged.
+
+### Changed
+
+- `anvil-gpui` 0.1.1 (`rev = c5eb47f…`, 15.12.2026) → 0.2.0
+  (`tag = "gpui-kit-v0.2.0"`, commit `5b856fe…`) — the first public GPUI kit
+  release of Anvil (21.12.2026), pinned in the `tag` form upstream documents
+  for consumers. `Cargo.lock` changes in exactly this one entry: a plain
+  `cargo update -p anvil-gpui` also re-unified `windows-sys` versions across
+  unrelated packages, so the lock was edited minimally instead and verified
+  with `cargo tree --locked` (the crate's dependency list is unchanged:
+  `gpui`/`gpui_platform` remain `=0.3.0` inside the kit).
+- The library delta between the pins is small and additive: `bootstrap.rs`
+  drops two `let _ =` in the window-failed-to-open path (signatures and the
+  quit-instead-of-hanging behaviour are the same), and `input.rs` adds an
+  opt-in password mode for `TextInput` plus IME/clipboard corrections in that
+  path. No public item was removed or renamed; Switcheroo has no password
+  fields and adopts none of the new API. No new dependencies and no new
+  `anvil-gpui` features (`serde`/`wallpaper` stay off).
+- The egui fallback pins are deliberately unchanged: `anvil-ui`, `anvil-d3d`
+  and `anvil-update` stay on `db9946e…` (the published `kit/i18n-dict` tip).
+  Neither `gpui-kit-v0.2.0` nor `kit-v1.1.0` carries `lang::Dict`/`plural` or
+  the `*_ext` modules the egui code uses, so moving them would break the
+  fallback build; upstream's own guide says egui clients may stay on their
+  `kit-v*` line. The GPUI update path likewise stays on the local
+  `src/updater` (WinHTTP) from 1.1.0 — the tag's optional external
+  `anvil-update` is not adopted.
+
+### Verification
+
+- 362 tests passed (1 ignored), `fmt` and `clippy -D warnings` green on the
+  PC (`checks.py all`); the Linux/zig clippy step failed with E0463 — the
+  `x86_64-unknown-linux-musl` std is not installed on this machine (same as
+  1.1.0; installing it would use a forbidden disk). The kit's own input tests
+  on the new pin passed (25: IME repeat/commit, Ctrl+X/C/V, password paths).
+- All 40 screenshots (10 scenes × light/dark × RU/EN, picker and settings)
+  are byte-identical before and after the pin change, taken with the physical
+  cursor parked in the corner (an earlier after-run differed only by a hover
+  tooltip over the remember card). Release exe rebuilt: 8,656,896 bytes
+  (+1,536 vs 1.1.0); `--version` prints `switcheroo 1.1.1`.
+- Not verified live: typing into the demo picker/settings with synthetic
+  keyboard input (focus automation in this session was unreliable; the demo
+  window opens and closes cleanly) and the picker → settings → picker live
+  sequence — both remain the owner's live acceptance. The `egui-ui` test
+  build is broken independently of this change (pre-existing since 1.1.0:
+  `src/main.rs` lacks `mod winhttp;` while `favicon.rs` uses
+  `crate::winhttp`); fixing it needs a Rust change outside this one's scope.
+
 ## 1.1.0 — 17.12.2026
 
 Release-size optimisation: the Windows exe shrinks from 28,282,880 bytes (1.0.18) to
