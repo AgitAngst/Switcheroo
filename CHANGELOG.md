@@ -3,6 +3,68 @@
 Every version of the program is described here in a detailed section in the commit
 that bumps the version (owner's rule, 15.12.2026).
 
+## 1.1.3 — 21.12.2026
+
+Firefox profile discovery fix: profiles created in the new Firefox profile
+manager (Profile Groups) that are missing from `profiles.ini` are now
+visible in Switcheroo. No behaviour, commands, settings-file or layout
+change beyond this discovery; no new dependencies.
+
+### Fixed
+
+- Firefox/Zen/Waterfox discovery (`discover_firefox` in `src/profiles.rs`,
+  shared by the GPUI and egui builds) now also reads the Profile Groups
+  SQLite database for the `StoreID` carried by a `profiles.ini` entry
+  (`<Firefox root>\Profile Groups\<StoreID>.sqlite`, table
+  `Profiles(path, name)`; paths relative to the Firefox root) and merges
+  its rows with the `profiles.ini` list without duplicates by normalised
+  profile path. A profile present only in the database appears in the
+  picker and in settings; a shared profile keeps its existing identity
+  (id), so saved defaults, rules, remembered choices and hidden-profile
+  settings keep pointing at the same profile, its display name is taken
+  from the database when non-empty, and its native-default selection,
+  containers and `--profile <path>` launch arguments work as before.
+- The database is read read-only through the Windows system
+  `winsqlite3.dll`, loaded only from System32 (no new crates, no bundled
+  SQLite, no hand-written parser): opening uses a `mode=ro` URI with a
+  short busy timeout, so the file is never created and profiles/settings
+  are never modified; a WAL database is read without checkpointing (with
+  an `immutable=1` fallback that ignores the WAL when the plain read-only
+  open fails). Database size, row count and path/name lengths are capped.
+  When the DLL or the database is unavailable, busy or corrupt, discovery
+  silently falls back to the previous `profiles.ini`-only list.
+- `StoreID` and database paths are validated before use: only
+  `[A-Za-z0-9_-]` store ids (≤ 64 chars) open a database file, and only
+  relative paths that stay inside the Firefox root are merged —
+  absolute, drive/UNC and `..`-escaping paths are discarded. With several
+  `Install*` sections, only the databases of the profiles selected for
+  the current installation are read.
+
+### Verification
+
+- On the PC: unit tests on invented data — `StoreID` parsing/validation,
+  merge deduplication and database-name uptake, unsafe-path rejection,
+  and the native-default preservation; a real SQLite database created in
+  a temporary folder by the same system `winsqlite3` verifies the merged
+  discovery end to end (shared profile not duplicated, database-only
+  profile listed with its containers, launch resolved to
+  `--profile <path>`), plus missing/corrupt-database fallbacks.
+  On the PC: `checks.py all` — `fmt`, tests (368 library + 390 in each
+  GPUI bin harness, 2 ignored) and `clippy -D warnings` green; the Linux
+  zig clippy step fails with E0463 (no musl std installed — same as
+  1.1.0–1.1.2), so non-Windows paths remain unverified on this machine.
+  The egui fallback binary also compiles with the shared discovery
+  (`cargo check --features egui-ui`).
+- Live call on the development PC without launching a browser: the fixed
+  discovery returns 3 Firefox profiles (2 from `profiles.ini` plus 1 only
+  in the Profile Groups database) and every profile resolves to
+  `--profile <path>` arguments (verified by an ignored live test that
+  prints counts only — no profile names or paths are logged).
+- Limits: on non-Windows builds discovery stays `profiles.ini`-only; a
+  profile recorded only in an uncheckpointed WAL whose `-shm` is not
+  readable can be missed by the `immutable` fallback (the plain
+  read-only open is tried first).
+
 ## 1.1.2 — 21.12.2026
 
 Keyboard and screen-transition fixes in the GPUI windows, from the live

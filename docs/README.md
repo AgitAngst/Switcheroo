@@ -1,6 +1,6 @@
 # Switcheroo — documentation
 
-Program version: 1.1.2
+Program version: 1.1.3
 
 [Русская версия](README.ru.md)
 
@@ -771,7 +771,11 @@ In settings for updates are stored: the check enabled state, pre-releases and th
 For browsers with several profiles, in the picker under the browser row expand profile sub-rows
 (Chromium: Chrome/Edge/Brave/Vivaldi/Chromium from their `User Data` — the list is taken from
 `Local State`, the name from it or from `Preferences`; Firefox, Zen and Waterfox — from
-`profiles.ini`). The browser row launches the default profile (native, or the one chosen by radio
+`profiles.ini` and, when a profile entry carries a `StoreID`, from the new profile manager's
+`Profile Groups\<StoreID>.sqlite` database (`Profiles` table) — the two lists are merged
+without duplicates by profile path and the name comes from the database; the database is
+read read-only through the Windows system SQLite, and when it is unavailable the previous
+`profiles.ini`-only list is kept). The browser row launches the default profile (native, or the one chosen by radio
 button in the “Browsers” tab), a sub-row launches its own profile: Chromium gets
 `--profile-directory=<folder name>`, Firefox — `--profile <profile path>`. In settings each profile
 can be hidden from the picker and appointed the main one; all profile groups in settings start

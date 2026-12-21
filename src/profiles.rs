@@ -389,6 +389,8 @@ pub struct RawFirefoxProfile {
     /// Нормализованная идентичность (путь в нижнем регистре со слэшами).
     pub id: String,
     pub default_flag: bool,
+    /// `StoreID` из `profiles.ini` (менеджер Profile Groups), если был.
+    pub store_id: Option<String>,
 }
 
 /// Разбор profiles.ini: профили и сырой Default установки (относительный путь как в файле).
@@ -444,6 +446,7 @@ pub fn parse_profiles_ini(
             id: normalize_path(&path),
             path,
             default_flag: get("default").as_deref() == Some("1"),
+            store_id: get("storeid").filter(|s| !s.trim().is_empty()),
         });
     }
     (profiles, install_default, install_count)
@@ -529,6 +532,505 @@ pub fn container_color_hex(name: &str) -> Option<(u8, u8, u8)> {
     }
 }
 
+/// Одна строка таблицы `Profiles` базы Profile Groups.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FirefoxDbProfile {
+    /// Путь как в базе (у Firefox — относительный от корня).
+    pub path: String,
+    pub name: String,
+}
+
+/// Допустим ли `StoreID` для имени файла базы: непустой, ≤ 64 символов,
+/// только ASCII-буквы/цифры/`-`/`_`. Разделители пути, точки и прочее —
+/// отказ: такой `StoreID` базу не открывает.
+pub fn valid_store_id(store_id: &str) -> bool {
+    let s = store_id.trim();
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Путь базы Profile Groups для допустимого `StoreID`; иначе `None`.
+pub fn profile_group_db_path(root: &Path, store_id: &str) -> Option<PathBuf> {
+    let s = store_id.trim();
+    if !valid_store_id(s) {
+        return None;
+    }
+    Some(root.join("Profile Groups").join(format!("{s}.sqlite")))
+}
+
+/// Относительный путь строки базы → абсолютный внутри `root`.
+/// Абсолютные (диск/UNC/ведущий разделитель), пустые, с `:` в компоненте
+/// и выходящие за корень через `..` отклоняются.
+pub fn firefox_db_abs_path(root: &Path, raw: &str) -> Option<PathBuf> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.len() > 2048 || raw.contains('\0') {
+        return None;
+    }
+    if raw.starts_with(['\\', '/']) {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' {
+        return None;
+    }
+    let normalized: String = raw
+        .chars()
+        .map(|c| if c == '/' { '\\' } else { c })
+        .collect();
+    let mut parts: Vec<&str> = Vec::new();
+    for comp in normalized.split('\\') {
+        match comp {
+            "" | "." => continue,
+            ".." => {
+                parts.pop()?;
+            }
+            _ => {
+                if comp.contains(':') || comp.contains('\0') {
+                    return None;
+                }
+                parts.push(comp);
+            }
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let mut abs = root.to_path_buf();
+    for part in parts {
+        abs.push(part);
+    }
+    Some(abs)
+}
+
+/// Объединить профили `profiles.ini` со строками базы Profile Groups без
+/// дублей по нормализованному пути (идентичности). Порядок `profiles.ini`
+/// и его `default_flag` сохраняются; непустое имя из базы заменяет имя,
+/// новые профили добавляются в конец; небезопасные пути базы пропускаются.
+pub fn merge_firefox_profiles(
+    ini_profiles: Vec<RawFirefoxProfile>,
+    db_rows: &[FirefoxDbProfile],
+    root: &Path,
+) -> Vec<RawFirefoxProfile> {
+    let mut merged: Vec<RawFirefoxProfile> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for profile in ini_profiles {
+        if let Some(&i) = index.get(&profile.id) {
+            if merged[i].name.trim().is_empty() && !profile.name.trim().is_empty() {
+                merged[i].name = profile.name.clone();
+            }
+            if merged[i].store_id.is_none() {
+                merged[i].store_id = profile.store_id.clone();
+            }
+        } else {
+            index.insert(profile.id.clone(), merged.len());
+            merged.push(profile);
+        }
+    }
+    let mut db_seen: HashSet<String> = HashSet::new();
+    for row in db_rows {
+        let Some(abs) = firefox_db_abs_path(root, &row.path) else {
+            continue;
+        };
+        let path = abs.display().to_string();
+        let id = normalize_path(&path);
+        if !db_seen.insert(id.clone()) {
+            continue;
+        }
+        let db_name = row.name.trim().to_string();
+        if let Some(&i) = index.get(&id) {
+            if !db_name.is_empty() {
+                merged[i].name = db_name;
+            }
+        } else {
+            index.insert(id.clone(), merged.len());
+            merged.push(RawFirefoxProfile {
+                name: db_name,
+                path,
+                id,
+                default_flag: false,
+                store_id: None,
+            });
+        }
+    }
+    merged
+}
+
+/// Строки базы Profile Groups для `store_id` (только чтение). На
+/// не-Windows и при недоступности системного SQLite — `None`.
+fn read_profile_group_rows(root: &Path, store_id: &str) -> Option<Vec<FirefoxDbProfile>> {
+    let db_path = profile_group_db_path(root, store_id)?;
+    read_profile_group_file(&db_path)
+}
+
+#[cfg(windows)]
+fn read_profile_group_file(db_path: &Path) -> Option<Vec<FirefoxDbProfile>> {
+    winsqlite3::read_rows(db_path)
+}
+
+#[cfg(not(windows))]
+fn read_profile_group_file(_db_path: &Path) -> Option<Vec<FirefoxDbProfile>> {
+    None
+}
+
+/// Чтение базы Profile Groups системным `winsqlite3.dll` из System32.
+/// Только чтение (`mode=ro`); недоступность DLL/базы — `None` наверху,
+/// обнаружение остаётся на `profiles.ini`.
+#[cfg(windows)]
+mod winsqlite3 {
+    use super::FirefoxDbProfile;
+    use std::ffi::{CStr, CString};
+    use std::os::raw::{c_char, c_int, c_void};
+    use std::path::Path;
+
+    const SQLITE_OK: c_int = 0;
+    const SQLITE_ROW: c_int = 100;
+    const SQLITE_DONE: c_int = 101;
+    const SQLITE_OPEN_READONLY: c_int = 0x0000_0001;
+    const SQLITE_OPEN_READWRITE: c_int = 0x0000_0002;
+    const SQLITE_OPEN_CREATE: c_int = 0x0000_0004;
+    const SQLITE_OPEN_URI: c_int = 0x0000_0040;
+    const SQLITE_TEXT: c_int = 3;
+    const SQLITE_NULL: c_int = 5;
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+    const MAX_DB_BYTES: u64 = 32 * 1024 * 1024;
+    const MAX_ROWS: usize = 128;
+    const BUSY_TIMEOUT_MS: c_int = 250;
+
+    enum SqliteDb {}
+    enum SqliteStmt {}
+
+    type OpenV2Fn =
+        unsafe extern "system" fn(*const c_char, *mut *mut SqliteDb, c_int, *const c_char) -> c_int;
+    type CloseFn = unsafe extern "system" fn(*mut SqliteDb) -> c_int;
+    type PrepareV2Fn = unsafe extern "system" fn(
+        *mut SqliteDb,
+        *const c_char,
+        c_int,
+        *mut *mut SqliteStmt,
+        *mut *const c_char,
+    ) -> c_int;
+    type StepFn = unsafe extern "system" fn(*mut SqliteStmt) -> c_int;
+    type FinalizeFn = unsafe extern "system" fn(*mut SqliteStmt) -> c_int;
+    type ColumnTextFn = unsafe extern "system" fn(*mut SqliteStmt, c_int) -> *const u8;
+    type ColumnTypeFn = unsafe extern "system" fn(*mut SqliteStmt, c_int) -> c_int;
+    type BusyTimeoutFn = unsafe extern "system" fn(*mut SqliteDb, c_int) -> c_int;
+    type ExecFn = unsafe extern "system" fn(
+        *mut SqliteDb,
+        *const c_char,
+        Option<
+            unsafe extern "system" fn(
+                *mut c_void,
+                c_int,
+                *mut *mut c_char,
+                *mut *mut c_char,
+            ) -> c_int,
+        >,
+        *mut c_void,
+        *mut *mut c_char,
+    ) -> c_int;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetSystemDirectoryW(buffer: *mut u16, length: u32) -> u32;
+        fn LoadLibraryExW(filename: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+        fn FreeLibrary(module: *mut c_void) -> c_int;
+    }
+
+    struct Api {
+        module: *mut c_void,
+        open_v2: OpenV2Fn,
+        close: CloseFn,
+        prepare_v2: PrepareV2Fn,
+        step: StepFn,
+        finalize: FinalizeFn,
+        column_text: ColumnTextFn,
+        column_type: ColumnTypeFn,
+        busy_timeout: BusyTimeoutFn,
+        exec: ExecFn,
+    }
+
+    impl Drop for Api {
+        fn drop(&mut self) {
+            if !self.module.is_null() {
+                // SAFETY: module загружен LoadLibraryExW выше в load().
+                unsafe {
+                    let _ = FreeLibrary(self.module);
+                }
+            }
+        }
+    }
+
+    impl Api {
+        fn load() -> Option<Api> {
+            use std::os::windows::ffi::{OsStrExt, OsStringExt};
+            let mut buffer = vec![0u16; 1024];
+            // SAFETY: buffer валиден на buffer.len() элементов.
+            let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+            if len == 0 || len as usize >= buffer.len() {
+                return None;
+            }
+            buffer.truncate(len as usize);
+            let system_dir = std::ffi::OsString::from_wide(&buffer);
+            let dll_path = Path::new(&system_dir).join("winsqlite3.dll");
+            let mut wide: Vec<u16> = dll_path.as_os_str().encode_wide().collect();
+            wide.push(0);
+            // SAFETY: wide заканчивается NUL; флаг — только System32.
+            let module = unsafe {
+                LoadLibraryExW(
+                    wide.as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )
+            };
+            if module.is_null() {
+                return None;
+            }
+            let sym = |name: &str| -> Option<*mut c_void> {
+                let cname = CString::new(name).ok()?;
+                // SAFETY: module валиден, имя — NUL-терминированная строка.
+                let addr = unsafe { GetProcAddress(module, cname.as_ptr()) };
+                if addr.is_null() { None } else { Some(addr) }
+            };
+            let build = |sym: Option<*mut c_void>| sym.map(|a| a as usize);
+            let (
+                Some(open),
+                Some(close),
+                Some(prepare),
+                Some(step),
+                Some(finalize),
+                Some(col_text),
+                Some(col_type),
+                Some(busy),
+                Some(exec),
+            ) = (
+                build(sym("sqlite3_open_v2")),
+                build(sym("sqlite3_close")),
+                build(sym("sqlite3_prepare_v2")),
+                build(sym("sqlite3_step")),
+                build(sym("sqlite3_finalize")),
+                build(sym("sqlite3_column_text")),
+                build(sym("sqlite3_column_type")),
+                build(sym("sqlite3_busy_timeout")),
+                build(sym("sqlite3_exec")),
+            )
+            else {
+                // SAFETY: module загружен выше.
+                unsafe {
+                    let _ = FreeLibrary(module);
+                }
+                return None;
+            };
+            Some(Api {
+                module,
+                // SAFETY: адреса проверены на ненулевые и принадлежат module.
+                open_v2: unsafe { std::mem::transmute::<usize, OpenV2Fn>(open) },
+                close: unsafe { std::mem::transmute::<usize, CloseFn>(close) },
+                prepare_v2: unsafe { std::mem::transmute::<usize, PrepareV2Fn>(prepare) },
+                step: unsafe { std::mem::transmute::<usize, StepFn>(step) },
+                finalize: unsafe { std::mem::transmute::<usize, FinalizeFn>(finalize) },
+                column_text: unsafe { std::mem::transmute::<usize, ColumnTextFn>(col_text) },
+                column_type: unsafe { std::mem::transmute::<usize, ColumnTypeFn>(col_type) },
+                busy_timeout: unsafe { std::mem::transmute::<usize, BusyTimeoutFn>(busy) },
+                exec: unsafe { std::mem::transmute::<usize, ExecFn>(exec) },
+            })
+        }
+    }
+
+    struct DbGuard<'a> {
+        api: &'a Api,
+        db: *mut SqliteDb,
+    }
+
+    impl Drop for DbGuard<'_> {
+        fn drop(&mut self) {
+            if !self.db.is_null() {
+                // SAFETY: db открыт open_v2, закрывается один раз.
+                unsafe {
+                    let _ = (self.api.close)(self.db);
+                }
+            }
+        }
+    }
+
+    struct StmtGuard<'a> {
+        api: &'a Api,
+        stmt: *mut SqliteStmt,
+    }
+
+    impl Drop for StmtGuard<'_> {
+        fn drop(&mut self) {
+            if !self.stmt.is_null() {
+                // SAFETY: stmt подготовлен prepare_v2, финализуется один раз.
+                unsafe {
+                    let _ = (self.api.finalize)(self.stmt);
+                }
+            }
+        }
+    }
+
+    fn file_uri(db_path: &Path, immutable: bool) -> Option<CString> {
+        let display = db_path.display().to_string().replace('\\', "/");
+        let mut encoded = String::new();
+        for &b in display.as_bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b':' | b'/') {
+                encoded.push(b as char);
+            } else {
+                encoded.push_str(&format!("%{b:02X}"));
+            }
+        }
+        let suffix = if immutable {
+            "?mode=ro&immutable=1"
+        } else {
+            "?mode=ro"
+        };
+        CString::new(format!("file:{encoded}{suffix}")).ok()
+    }
+
+    fn column_string(api: &Api, stmt: *mut SqliteStmt, col: c_int) -> Option<String> {
+        let ty = unsafe { (api.column_type)(stmt, col) };
+        if ty == SQLITE_NULL {
+            return None;
+        }
+        if ty != SQLITE_TEXT {
+            return None;
+        }
+        // SAFETY: stmt жив, колонка в пределах SELECT, текст NUL-терминирован.
+        let ptr = unsafe { (api.column_text)(stmt, col) };
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: ptr указывает на валидную NUL-терминированную строку.
+        let text = unsafe { CStr::from_ptr(ptr.cast::<c_char>()) };
+        Some(text.to_string_lossy().into_owned())
+    }
+
+    fn sanitize_name(raw: &str) -> String {
+        raw.chars()
+            .filter(|c| !c.is_control())
+            .take(256)
+            .collect::<String>()
+            .trim()
+            .to_string()
+    }
+
+    fn attempt(api: &Api, db_path: &Path, immutable: bool) -> Option<Vec<FirefoxDbProfile>> {
+        let uri = file_uri(db_path, immutable)?;
+        let mut db: *mut SqliteDb = std::ptr::null_mut();
+        // SAFETY: uri — валидный CString; db запишется open_v2.
+        let rc = unsafe {
+            (api.open_v2)(
+                uri.as_ptr(),
+                &mut db,
+                SQLITE_OPEN_READONLY | SQLITE_OPEN_URI,
+                std::ptr::null(),
+            )
+        };
+        if rc != SQLITE_OK || db.is_null() {
+            return None;
+        }
+        let db_guard = DbGuard { api, db };
+        // SAFETY: db_guard держит db открытой.
+        unsafe {
+            let _ = (api.busy_timeout)(db, BUSY_TIMEOUT_MS);
+        }
+        let sql = CString::new("SELECT path, name FROM Profiles").ok()?;
+        let mut stmt: *mut SqliteStmt = std::ptr::null_mut();
+        // SAFETY: sql валиден; stmt запишется prepare_v2.
+        let rc = unsafe { (api.prepare_v2)(db, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) };
+        if rc != SQLITE_OK || stmt.is_null() {
+            return None;
+        }
+        let _stmt_guard = StmtGuard { api, stmt };
+        let _ = &db_guard;
+        let mut rows: Vec<FirefoxDbProfile> = Vec::new();
+        loop {
+            // SAFETY: stmt_guard держит stmt подготовленным.
+            let rc = unsafe { (api.step)(stmt) };
+            match rc {
+                SQLITE_ROW => {
+                    if rows.len() >= MAX_ROWS {
+                        return None;
+                    }
+                    let Some(path) = column_string(api, stmt, 0) else {
+                        continue;
+                    };
+                    let path = path.trim().to_string();
+                    if path.is_empty() || path.len() > 2048 {
+                        continue;
+                    }
+                    let name =
+                        column_string(api, stmt, 1).map_or_else(String::new, |n| sanitize_name(&n));
+                    rows.push(FirefoxDbProfile { path, name });
+                }
+                SQLITE_DONE => break,
+                _ => return None,
+            }
+        }
+        Some(rows)
+    }
+
+    pub fn read_rows(db_path: &Path) -> Option<Vec<FirefoxDbProfile>> {
+        let meta = std::fs::metadata(db_path).ok()?;
+        if !meta.is_file() || meta.len() > MAX_DB_BYTES {
+            return None;
+        }
+        let api = Api::load()?;
+        attempt(&api, db_path, false).or_else(|| attempt(&api, db_path, true))
+    }
+
+    /// Тестовый помощник: создать настоящую базу с таблицей `Profiles`.
+    #[cfg(test)]
+    pub fn create_fixture_db(db_path: &Path, rows: &[(&str, &str)]) -> bool {
+        let Some(api) = Api::load() else {
+            return false;
+        };
+        let Some(cpath) = CString::new(db_path.display().to_string()).ok() else {
+            return false;
+        };
+        let mut db: *mut SqliteDb = std::ptr::null_mut();
+        // SAFETY: cpath валиден.
+        let rc = unsafe {
+            (api.open_v2)(
+                cpath.as_ptr(),
+                &mut db,
+                SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE,
+                std::ptr::null(),
+            )
+        };
+        if rc != SQLITE_OK || db.is_null() {
+            return false;
+        }
+        let db_guard = DbGuard { api: &api, db };
+        let _ = &db_guard;
+        let esc = |s: &str| s.replace('\'', "''");
+        let mut sql = String::from("CREATE TABLE Profiles(path TEXT, name TEXT);");
+        for (p, n) in rows {
+            sql.push_str(&format!(
+                "INSERT INTO Profiles(path, name) VALUES('{}', '{}');",
+                esc(p),
+                esc(n)
+            ));
+        }
+        let Ok(csql) = CString::new(sql) else {
+            return false;
+        };
+        // SAFETY: db открыта, csql валиден.
+        let rc = unsafe {
+            (api.exec)(
+                db,
+                csql.as_ptr(),
+                None,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        rc == SQLITE_OK
+    }
+}
+
 fn discover_firefox(root: &Path, exe_dir_normalized: &str) -> Discovered {
     // Waterfox встречается в двух раскладках (Waterfox\Waterfox и просто
     // Waterfox\): profiles.ini ищем в корне, иначе — уровнем выше.
@@ -570,6 +1072,25 @@ fn discover_firefox(root: &Path, exe_dir_normalized: &str) -> Discovered {
             profiles = matched;
         }
     }
+    // Базы Profile Groups читаем только для StoreID оставшихся после
+    // отбора установки профилей; объединение — без дублей по пути.
+    let mut store_ids: Vec<String> = Vec::new();
+    for p in &profiles {
+        if let Some(sid) = p.store_id.as_deref()
+            && valid_store_id(sid)
+            && !store_ids.iter().any(|s| s == sid.trim())
+        {
+            store_ids.push(sid.trim().to_string());
+        }
+    }
+    let mut db_rows: Vec<FirefoxDbProfile> = Vec::new();
+    for sid in &store_ids {
+        if let Some(rows) = read_profile_group_rows(root, sid) {
+            db_rows.extend(rows);
+        }
+    }
+    let profiles = merge_firefox_profiles(profiles, &db_rows, root);
+    let mut profiles = profiles;
     profiles.retain(|p| Path::new(&p.path).is_dir());
     if profiles.len() > 1 {
         let install_id = install_default.as_ref().map(|raw| {
@@ -1229,6 +1750,231 @@ mod tests {
         assert_eq!(install_default.as_deref(), Some("Profiles/xyz.default"));
         assert_eq!(installs, 1);
         assert!(profiles[0].default_flag);
+    }
+
+    #[test]
+    fn profiles_ini_parses_storeid() {
+        let text =
+            "[Profile0]\nName=Main\nIsRelative=1\nPath=Profiles/a.default\nStoreID=ABC12345\n";
+        let (profiles, _, _) = parse_profiles_ini(text, Path::new(r"C:\FF"));
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].store_id.as_deref(), Some("ABC12345"));
+    }
+
+    #[test]
+    fn store_id_validation_and_db_path() {
+        assert!(valid_store_id("ABC12345"));
+        assert!(valid_store_id("a-b_c-1"));
+        assert!(!valid_store_id(""));
+        assert!(!valid_store_id("  "));
+        assert!(!valid_store_id("../evil"));
+        assert!(!valid_store_id(r"a\b"));
+        assert!(!valid_store_id("a/b"));
+        assert!(!valid_store_id("a.sqlite"));
+        assert!(!valid_store_id("a:b"));
+        assert!(!valid_store_id(&"x".repeat(65)));
+        let root = Path::new(r"C:\FF");
+        assert_eq!(
+            profile_group_db_path(root, "ABC12345"),
+            Some(root.join("Profile Groups").join("ABC12345.sqlite"))
+        );
+        assert_eq!(profile_group_db_path(root, "../evil"), None);
+    }
+
+    #[test]
+    fn merge_firefox_profiles_dedupes_and_takes_db_name() {
+        let root = Path::new(r"C:\FF");
+        let ini = vec![
+            RawFirefoxProfile {
+                name: "Ini One".into(),
+                path: r"C:\FF\Profiles\one.default".into(),
+                id: normalize_path(r"C:\FF\Profiles\one.default"),
+                default_flag: true,
+                store_id: Some("ABC12345".into()),
+            },
+            RawFirefoxProfile {
+                name: String::new(),
+                path: r"C:\FF\Profiles\two.default".into(),
+                id: normalize_path(r"C:\FF\Profiles\two.default"),
+                default_flag: false,
+                store_id: None,
+            },
+        ];
+        let db_rows = vec![
+            FirefoxDbProfile {
+                path: "Profiles/one.default".into(),
+                name: "Db One".into(),
+            },
+            FirefoxDbProfile {
+                path: "Profiles/three.default".into(),
+                name: "Db Three".into(),
+            },
+            FirefoxDbProfile {
+                path: "Profiles/three.default".into(),
+                name: "Db Three Again".into(),
+            },
+        ];
+        let merged = merge_firefox_profiles(ini, &db_rows, root);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].name, "Db One");
+        assert!(merged[0].default_flag);
+        assert_eq!(merged[0].store_id.as_deref(), Some("ABC12345"));
+        assert_eq!(merged[1].name, "");
+        assert_eq!(merged[2].name, "Db Three");
+        assert!(
+            merged[2]
+                .path
+                .replace('/', "\\")
+                .ends_with(r"Profiles\three.default")
+        );
+        assert!(!merged[2].default_flag);
+    }
+
+    #[test]
+    fn firefox_db_abs_path_rejects_unsafe_paths() {
+        let root = Path::new(r"C:\FF");
+        assert_eq!(
+            firefox_db_abs_path(root, "Profiles/a.default"),
+            Some(root.join("Profiles").join("a.default"))
+        );
+        assert_eq!(
+            firefox_db_abs_path(root, "Profiles/sub/../a.default"),
+            Some(root.join("Profiles").join("a.default"))
+        );
+        assert_eq!(firefox_db_abs_path(root, "../evil"), None);
+        assert_eq!(firefox_db_abs_path(root, "Profiles/../../evil"), None);
+        assert_eq!(firefox_db_abs_path(root, ""), None);
+        assert_eq!(firefox_db_abs_path(root, "   "), None);
+        assert_eq!(firefox_db_abs_path(root, r"C:\evil"), None);
+        assert_eq!(firefox_db_abs_path(root, r"\evil"), None);
+        assert_eq!(firefox_db_abs_path(root, r"\\server\share\x"), None);
+        assert_eq!(firefox_db_abs_path(root, "."), None);
+        assert_eq!(firefox_db_abs_path(root, ".."), None);
+        assert_eq!(firefox_db_abs_path(root, "Profiles/a:b"), None);
+    }
+
+    #[cfg(windows)]
+    fn temp_firefox_root(tag: &str) -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "switcheroo-fftest-{}-{tag}-{nonce}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp root");
+        dir
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn discover_firefox_merges_real_sqlite_profile_groups() {
+        let root = temp_firefox_root("merge");
+        let profiles_dir = root.join("Profiles");
+        let one = profiles_dir.join("one.default");
+        let two = profiles_dir.join("two.default");
+        std::fs::create_dir_all(&one).expect("one dir");
+        std::fs::create_dir_all(&two).expect("two dir");
+        std::fs::write(
+            two.join("containers.json"),
+            r#"{"identities":[{"userContextId":7,"name":"DbOnlyBox","public":true}]}"#,
+        )
+        .expect("containers");
+        let ini = "[Profile0]\nName=Ini One\nIsRelative=1\nPath=Profiles/one.default\nStoreID=ABC12345\n\n[Install1]\nDefault=Profiles/one.default\n";
+        std::fs::write(root.join("profiles.ini"), ini).expect("ini");
+        let groups = root.join("Profile Groups");
+        std::fs::create_dir_all(&groups).expect("groups dir");
+        let db_path = groups.join("ABC12345.sqlite");
+        let created = winsqlite3::create_fixture_db(
+            &db_path,
+            &[
+                ("Profiles/one.default", "Db One"),
+                ("Profiles/two.default", "Db Only"),
+                ("../evil.default", "Evil"),
+            ],
+        );
+        assert!(created, "fixture sqlite db created by winsqlite3");
+        let disc = discover_firefox(&root, "");
+        assert!(!Path::new(&db_path.with_extension("sqlite-wal")).exists() || db_path.is_file());
+        assert_eq!(disc.profiles.len(), 2, "{disc:?}");
+        assert_eq!(disc.profiles[0].name, "Db One");
+        assert!(disc.profiles[0].native_default);
+        assert_eq!(disc.profiles[1].name, "Db Only");
+        assert_eq!(disc.containers_of(&disc.profiles[1].id).len(), 1);
+        let args = profile_launch_args(Family::Firefox, &disc.profiles[1]);
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], "--profile");
+        assert!(Path::new(&args[1]).is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn discover_firefox_falls_back_when_sqlite_missing_or_corrupt() {
+        // Отсутствующая база: файл не создаётся, остаётся ini.
+        let root = temp_firefox_root("missing");
+        let one = root.join("Profiles").join("one.default");
+        std::fs::create_dir_all(&one).expect("one dir");
+        std::fs::write(
+            root.join("profiles.ini"),
+            "[Profile0]\nName=Solo\nIsRelative=1\nPath=Profiles/one.default\nStoreID=ABC12345\n",
+        )
+        .expect("ini");
+        let disc = discover_firefox(&root, "");
+        assert_eq!(disc.profiles.len(), 1);
+        assert!(disc.single_profile.is_some());
+        assert!(!root.join("Profile Groups").join("ABC12345.sqlite").exists());
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Битая база: прежний список из ini + general ini случай.
+        let root = temp_firefox_root("corrupt");
+        let one = root.join("Profiles").join("one.default");
+        std::fs::create_dir_all(&one).expect("one dir");
+        std::fs::write(
+            root.join("profiles.ini"),
+            "[Profile0]\nName=Solo\nIsRelative=1\nPath=Profiles/one.default\nStoreID=ABC12345\n",
+        )
+        .expect("ini");
+        let groups = root.join("Profile Groups");
+        std::fs::create_dir_all(&groups).expect("groups");
+        std::fs::write(
+            groups.join("ABC12345.sqlite"),
+            b"not a sqlite database at all, garbage garbage",
+        )
+        .expect("garbage db");
+        let disc = discover_firefox(&root, "");
+        assert_eq!(disc.profiles.len(), 1);
+        assert_eq!(disc.profiles[0].name, "Solo");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Живой вызов на машине владельца: число профилей без имён/путей.
+    #[test]
+    #[ignore = "live: needs this PC Firefox profile data"]
+    fn live_firefox_discovery_on_this_pc() {
+        let browser = Browser {
+            name: "Firefox".into(),
+            exe: r"C:\Program Files\Mozilla Firefox\firefox.exe".into(),
+            arg_template: vec![],
+            is_default: false,
+            exists: true,
+        };
+        let disc = discover(&browser);
+        println!("firefox profiles discovered: {}", disc.profiles.len());
+        assert_eq!(disc.profiles.len(), 3);
+        for profile in &disc.profiles {
+            let args = profile_launch_args(Family::Firefox, profile);
+            assert_eq!(args.len(), 2);
+            assert_eq!(args[0], "--profile");
+            assert!(Path::new(&args[1]).is_dir());
+            println!(
+                "profile args ok: flag={} value_chars={}",
+                args[0],
+                args[1].len()
+            );
+        }
     }
 
     #[test]
