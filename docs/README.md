@@ -1,8 +1,13 @@
 # Switcheroo — documentation
 
-Program version: 1.1.3
+Program version: 1.2.0
 
 [Русская версия](README.ru.md)
+
+In the GPUI picker, an external-link symbol holds the place of a missing site
+icon. Local files have a file symbol. Hover over a profile for its full identifier.
+In **Browsers**, the second line shows the status or executable filename.
+Hover over the browser text for its full path, or over a rule target for details.
 
 The main `switcheroo` binary is GPUI (branch `gpui/port`, stage 3 of the egui migration):
 the picker window and the settings screen are built on the `anvil-gpui` kit (GPUI 0.3.0,

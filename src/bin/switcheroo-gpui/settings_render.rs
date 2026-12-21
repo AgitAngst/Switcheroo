@@ -210,6 +210,7 @@ impl SettingsView {
         let zoom = self.zoom;
         div()
             .w_full()
+            .py(zp(zoom, 6.0))
             .flex()
             .flex_col()
             .child(
@@ -229,7 +230,7 @@ impl SettingsView {
     ) -> StatusSecondLine {
         match status {
             Some((label, tone)) => {
-                StatusSecondLine::new(palette, tone, label.to_string()).separator(true)
+                StatusSecondLine::new(palette, tone, label.to_string()).separator(false)
             }
             None => StatusSecondLine::new(palette, Tone::Neutral, String::new()),
         }

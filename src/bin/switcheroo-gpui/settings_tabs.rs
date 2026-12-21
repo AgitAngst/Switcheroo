@@ -165,7 +165,7 @@ impl SettingsView {
                 if idx > 0 {
                     card = card.child(self.divider(palette));
                 }
-                card = card.child(div().h(zp(zoom, 9.0)).flex_none());
+                card = card.child(div().h(zp(zoom, 5.0)).flex_none());
                 card = card.child(self.browser_row(palette, idx, cx));
                 // Профили/контейнеры выбранного браузера.
                 let norm = normalize_exe(&self.state.rows[idx].browser.exe.clone());
@@ -179,8 +179,8 @@ impl SettingsView {
                         card = card.child(self.profile_rows(palette, idx, &norm, &disc, cx));
                     }
                 }
+                card = card.child(div().h(zp(zoom, 5.0)).flex_none());
             }
-            card = card.child(div().h(zp(zoom, 8.0)).flex_none());
         }
         col = col.child(card);
         col = col.child(div().h(zp(zoom, 10.0)).flex_none());
@@ -455,9 +455,7 @@ impl SettingsView {
                 Some((label, tone))
             }
         };
-        // Третья строка пути при нехватке ширины (приближение по символам).
-        let status_chars = status.map(|(l, _)| l.chars().count()).unwrap_or(0);
-        let third = status.is_some() && status_chars > 12;
+        let filename = browser.exe.rsplit(['\\', '/']).next().unwrap_or_default();
         let text_col = {
             let mut c = div().flex_1().min_w(zp(zoom, 0.0)).flex().flex_col();
             c = c.child(
@@ -474,48 +472,25 @@ impl SettingsView {
                 )
                 .truncate(),
             );
-            if third {
-                if let Some((label, tone)) = status {
-                    c = c.child(
-                        self.status_dot_text(palette, Some((label, tone)), zoom)
-                            .into_any_element(),
-                    );
-                }
+            if status.is_some() {
+                c = c.child(self.status_dot_text(palette, status, zoom));
+            } else {
                 c = c.child(
                     self.txt(
                         palette,
                         TextRole::mono(12.5),
                         12.5,
                         if hidden { palette.faint } else { palette.weak },
-                        browser.exe.clone(),
+                        filename.to_owned(),
                     )
                     .truncate(),
                 );
-            } else {
-                let mut line2 = div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(zp(zoom, 6.0));
-                if let Some((label, tone)) = status {
-                    line2 = line2.child(self.status_dot_text(palette, Some((label, tone)), zoom));
-                }
-                line2 = line2.child(
-                    self.txt(
-                        palette,
-                        TextRole::mono(12.5),
-                        12.5,
-                        if hidden { palette.faint } else { palette.weak },
-                        browser.exe.clone(),
-                    )
-                    .flex_1()
-                    .min_w(zp(zoom, 0.0))
-                    .truncate(),
-                );
-                c = c.child(line2);
             }
-            c
+            crate::view::attach_tooltip(
+                c.id(ElementId::from(format!("browser-text-{idx}"))),
+                format!("{}\n{}", browser.name, browser.exe),
+                palette,
+            )
         };
         let up_btn = self.icon_btn(
             palette,
@@ -1076,10 +1051,8 @@ impl SettingsView {
                         if idx > 0 {
                             fcard = fcard.child(self.divider(palette));
                         }
-                        fcard = fcard.child(div().h(zp(zoom, 9.0)).flex_none());
-                        fcard = fcard.child(self.file_rule_row(palette, idx, cx));
+                        fcard = fcard.child(self.file_rule_row(palette, idx, cx).py(zp(zoom, 6.0)));
                     }
-                    fcard = fcard.child(div().h(zp(zoom, 8.0)).flex_none());
                 }
                 col = col.child(fcard);
             }
@@ -1111,10 +1084,8 @@ impl SettingsView {
                         if idx > 0 {
                             card = card.child(self.divider(palette));
                         }
-                        card = card.child(div().h(zp(zoom, 9.0)).flex_none());
-                        card = card.child(self.rule_row(palette, idx, cx));
+                        card = card.child(self.rule_row(palette, idx, cx).py(zp(zoom, 6.0)));
                     }
-                    card = card.child(div().h(zp(zoom, 8.0)).flex_none());
                 }
                 col = col.child(card);
                 col = col.child(div().h(zp(zoom, 10.0)).flex_none());
@@ -1197,7 +1168,7 @@ impl SettingsView {
             line2 =
                 line2.child(self.status_dot_text(palette, Some((badge_label, badge_tone)), zoom));
         }
-        line2 = line2.child(
+        line2 = line2.child(crate::view::attach_tooltip(
             self.txt(
                 palette,
                 TextRole::new(13.0),
@@ -1207,8 +1178,11 @@ impl SettingsView {
             )
             .flex_1()
             .min_w(zp(zoom, 0.0))
-            .truncate(),
-        );
+            .truncate()
+            .id(ElementId::from(format!("rule-target-{idx}"))),
+            hover,
+            palette,
+        ));
         let up_btn = self.icon_btn(
             palette,
             &format!("rule-{idx}-up"),
@@ -1304,6 +1278,7 @@ impl SettingsView {
             }
         }
         let dim = !rule.enabled;
+        let hint = format!("{}\n{second}", rule.folder);
         let mut text_c = div().flex_1().min_w(zp(zoom, 0.0)).flex().flex_col();
         text_c = text_c.child(
             self.txt(
@@ -1354,7 +1329,11 @@ impl SettingsView {
             .flex_row()
             .items_center()
             .gap(zp(zoom, 8.0))
-            .child(text_c)
+            .child(crate::view::attach_tooltip(
+                text_c.id(ElementId::from(format!("folder-target-{idx}"))),
+                hint,
+                palette,
+            ))
             .child(
                 div()
                     .flex_none()
@@ -1627,10 +1606,10 @@ impl SettingsView {
             SectionList::Program => self.section_handles[idx].clone(),
             SectionList::Rules => self.rules_section_handles[idx].clone(),
         };
-        let (text_color, dot_color, role) = if selected {
-            (palette.text, palette.accent, TextRole::semibold(12.5))
+        let (text_color, role) = if selected {
+            (palette.text, TextRole::semibold(12.5))
         } else {
-            (palette.weak, palette.faint, TextRole::new(12.5))
+            (palette.weak, TextRole::new(12.5))
         };
         let hover_bg = if selected {
             palette.raised
@@ -1648,7 +1627,7 @@ impl SettingsView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(zp(zoom, 5.0))
+            .gap(zp(zoom, 8.0))
             .px(zp(zoom, 6.0))
             .rounded(zp(zoom, 7.0))
             .cursor_pointer()
@@ -1670,14 +1649,6 @@ impl SettingsView {
                             a: 0.0,
                         }
                     })),
-            )
-            .child(
-                div()
-                    .w(zp(zoom, 6.0))
-                    .h(zp(zoom, 6.0))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(color_of(dot_color)),
             )
             .child(
                 self.txt(palette, role, 12.5, text_color, label.to_string())

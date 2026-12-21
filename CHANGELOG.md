@@ -3,6 +3,29 @@
 Every version of the program is described here in a detailed section in the commit
 that bumps the version (owner's rule, 15.12.2026).
 
+## 1.2.0 — 21.12.2026
+
+### Picker
+
+- Show an external-link glyph while a site icon is unavailable and a file
+  glyph for local files. Keep the address in place as the icon loads.
+- Align the number, private launch and expand actions of nested profiles
+  and containers with their browser. Measure status labels before fitting
+  profile paths so long paths cannot cover the private launch action.
+  The row tooltip retains the full profile identifier.
+
+### Settings
+
+- Show the browser status or executable filename under its name. Hover
+  over the text to see the complete path, including when a status is shown.
+- Add tooltips for site and folder rule destinations. Space browser and
+  rule rows evenly on both sides of dividers.
+- Separate appearance controls from dividers and remove redundant dots
+  from section navigation. Selection keeps its accent bar and heavier text.
+
+These changes apply to the GPUI interface. Existing settings, browser
+launch behavior, keyboard shortcuts and the optional egui build are unchanged.
+
 ## 1.1.3 — 21.12.2026
 
 Firefox profile discovery fix: profiles created in the new Firefox profile

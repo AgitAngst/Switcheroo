@@ -45,6 +45,33 @@ fn zp(zoom: f32, value: f32) -> Pixels {
     px(value * zoom)
 }
 
+fn sub_indent(kind: ChoiceKind, icon_slot: f32) -> f32 {
+    match kind {
+        ChoiceKind::Profile => 8.0,
+        ChoiceKind::Container => 16.0 + icon_slot,
+        ChoiceKind::Browser => 0.0,
+    }
+}
+
+fn mono_budget(text_width: f32, statuses: f32, advance: f32) -> usize {
+    use anvil_gpui::rows_ext::{DETAIL_MONO_GAP, DETAIL_MONO_MAX_W};
+    let available = (text_width - statuses).min(DETAIL_MONO_MAX_W) - DETAIL_MONO_GAP;
+    (available / advance.max(1.0)).floor() as usize
+}
+
+fn measured_width(window: &Window, text: &str, role: TextRole) -> f32 {
+    let run = anvil_gpui::gpui::TextRun {
+        len: text.len(),
+        font: role.font(),
+        ..Default::default()
+    };
+    let line =
+        window
+            .text_system()
+            .shape_line(text.to_owned().into(), role.size_px(), &[run], None);
+    f32::from(line.width)
+}
+
 /// Действие клика/активации — одно ядро для мыши, a11y и клавиатуры.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ClickAction {
@@ -132,7 +159,7 @@ impl Render for TooltipView {
     }
 }
 
-fn attach_tooltip(el: Stateful<Div>, hint: String, palette: Palette) -> Stateful<Div> {
+pub(crate) fn attach_tooltip(el: Stateful<Div>, hint: String, palette: Palette) -> Stateful<Div> {
     el.tooltip(move |_window, cx| {
         let text = hint.clone();
         AnyView::from(cx.new(|_| TooltipView {
@@ -1776,6 +1803,7 @@ impl PickerView {
         model: &RowModel,
         palette: Palette,
         zoom: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> ListRow {
         use anvil_gpui::rows_ext::RowDensity as KitDensity;
@@ -1826,20 +1854,27 @@ impl PickerView {
             row = row.detail(text.clone(), *tone);
         }
         if let Some(mono) = &model.mono {
-            // Монохвост второй строки (F2): DETAIL_MONO_MAX_W в наборе 150px,
-            // но при длинных статусах слева хвост уезжает под рельс. Режем
-            // сами с бюджетом по символам: полная строка — в подсказке строки.
-            let details_chars: usize = model.details.iter().map(|(t, _)| t.chars().count()).sum();
-            // Бюджет с запасом до рельса: со статусами вторая строка короче,
-            // при длинных статусах моно не показываем вовсе (полная — в подсказке).
-            let budget = if details_chars == 0 {
-                30
-            } else if details_chars > 24 {
-                0
-            } else {
-                16usize.saturating_sub(details_chars / 6)
-            };
-            let shown = if budget == 0 {
+            use anvil_gpui::rows_ext::{ICON_PAD_X, ICON_TEXT_GAP, rail_text_right_inset};
+            use anvil_gpui::typography::MONO;
+            // В наборе колонки действий и вторая строка остаются в пикселях
+            // при зуме. Вычитаем также кромку группы и запас на округление.
+            let indent = sub_indent(self.state.choices[idx].kind, density.icon_slot);
+            let width = (self.state.width_base() - 28.0 - density.icon_slot - indent) * zoom
+                - ICON_PAD_X
+                - ICON_TEXT_GAP
+                - rail_text_right_inset()
+                - 6.0;
+            let statuses = model
+                .details
+                .iter()
+                .enumerate()
+                .map(|(i, (label, _))| {
+                    let dot_and_gap = if i == 0 { 11.0 } else { 21.0 };
+                    dot_and_gap + measured_width(window, label, TextRole::new(12.5))
+                })
+                .sum();
+            let budget = mono_budget(width, statuses, measured_width(window, "0", MONO));
+            let shown = if budget < 4 {
                 String::new()
             } else if mono.chars().count() > budget {
                 let cut: String = mono.chars().take(budget.saturating_sub(1)).collect();
@@ -1847,7 +1882,10 @@ impl PickerView {
             } else {
                 mono.clone()
             };
-            row = row.detail_mono(shown);
+            if !shown.is_empty() && measured_width(window, &shown, MONO) <= width - statuses - 12.0
+            {
+                row = row.detail_mono(shown);
+            }
         }
         if model.has_expand {
             row = row
@@ -1874,7 +1912,7 @@ impl PickerView {
         row
     }
 
-    fn render_header_favicon(&self, zoom: f32) -> impl IntoElement + use<> {
+    fn render_header_favicon(&self, zoom: f32, palette: Palette) -> impl IntoElement + use<> {
         let slot = div()
             .w(zp(zoom, 16.0))
             .h(zp(zoom, 16.0))
@@ -1891,7 +1929,12 @@ impl PickerView {
                     .object_fit(ObjectFit::Contain),
             )
         } else {
-            slot
+            let icon = if self.state.file_link.is_some() {
+                Icon::File
+            } else {
+                Icon::External
+            };
+            slot.child(icon.element(zp(zoom, 16.0), col(palette.weak)))
         }
     }
 
@@ -2286,6 +2329,7 @@ impl Render for PickerView {
                         .truncate()
                         .whitespace_nowrap()
                         .font(TextRole::semibold(18.0).font())
+                        .line_height(zp(zoom, 22.0))
                         .text_size(zp(zoom, 18.0))
                         .text_color(col(palette.text))
                         .child(host),
@@ -2299,6 +2343,7 @@ impl Render for PickerView {
                         .truncate()
                         .whitespace_nowrap()
                         .font(TextRole::mono(12.5).font())
+                        .line_height(zp(zoom, 16.0))
                         .text_size(zp(zoom, 12.5))
                         .text_color(col(palette.weak))
                         .child(path),
@@ -2327,7 +2372,7 @@ impl Render for PickerView {
                 .flex()
                 .flex_row()
                 .items_center()
-                .child(self.render_header_favicon(zoom))
+                .child(self.render_header_favicon(zoom, palette))
                 .child(div().w(zp(zoom, 10.0)).flex_none())
                 .child(text_col)
                 .child(div().w(zp(zoom, 6.0)).flex_none())
@@ -2405,7 +2450,7 @@ impl Render for PickerView {
                 .flex()
                 .flex_col()
                 .child(title_row)
-                .child(div().h(zp(zoom, 4.0)).flex_none())
+                .child(div().h(zp(zoom, 8.0)).flex_none())
                 .child(slot);
             parts.push(header.into_any_element());
 
@@ -2641,7 +2686,7 @@ impl Render for PickerView {
                             }
                         }
                         let model = self.row_model(*idx, *digit, lang);
-                        let row = self.build_list_row(&model, palette, zoom, cx);
+                        let row = self.build_list_row(&model, palette, zoom, window, cx);
                         list_children.push(row_wrap(row).into_any_element());
                         first = false;
                     }
@@ -2650,7 +2695,7 @@ impl Render for PickerView {
                             list_children.push(divider(&palette));
                         }
                         let model = self.row_model(*idx, *digit, lang);
-                        let row = self.build_list_row(&model, palette, zoom, cx);
+                        let row = self.build_list_row(&model, palette, zoom, window, cx);
                         list_children.push(row_wrap(row).into_any_element());
                         list_children.push(divider(&palette));
                         let mut panel = div()
@@ -2658,7 +2703,6 @@ impl Render for PickerView {
                             .flex_none()
                             .flex()
                             .flex_col()
-                            .px(zp(zoom, 10.0))
                             .pt(zp(zoom, PANEL_PAD))
                             .pb(zp(zoom, PANEL_PAD));
                         for (i, (sub_idx, sub_digit)) in subs.iter().enumerate() {
@@ -2666,15 +2710,15 @@ impl Render for PickerView {
                                 panel = panel.child(div().h(zp(zoom, LIST_GAP_INNER)).flex_none());
                             }
                             let sub_model = self.row_model(*sub_idx, *sub_digit, lang);
-                            let sub_row = self.build_list_row(&sub_model, palette, zoom, cx);
+                            let sub_row =
+                                self.build_list_row(&sub_model, palette, zoom, window, cx);
                             // Сдвиг подстрок как в egui: профиль +8, контейнер
                             // ещё на слот значка + 8. rows_ext отступа не имеет —
                             // паддинг обёртки (рельс справа не сдвигается).
-                            let indent = match self.state.choices[*sub_idx].kind {
-                                ChoiceKind::Profile => 8.0,
-                                ChoiceKind::Container => 8.0 + self.state.density().icon_slot + 8.0,
-                                ChoiceKind::Browser => 0.0,
-                            };
+                            let indent = sub_indent(
+                                self.state.choices[*sub_idx].kind,
+                                self.state.density().icon_slot,
+                            );
                             panel = panel.child(
                                 div()
                                     .w_full()
@@ -3114,6 +3158,14 @@ fn error_block(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn profile_path_respects_status_width_and_limit() {
+        assert_eq!(super::mono_budget(220.0, 240.0, 8.0), 0);
+        assert_eq!(super::mono_budget(220.0, 208.0, 8.0), 0);
+        assert_eq!(super::mono_budget(220.0, 160.0, 8.0), 6);
+        assert_eq!(super::mono_budget(420.0, 0.0, 8.0), 17);
+    }
+
     use super::toggled_topmost;
 
     /// F1 ведётся от фактического стиля окна: рассинхрон флага не даёт
