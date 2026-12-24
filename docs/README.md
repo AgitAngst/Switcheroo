@@ -1,6 +1,6 @@
 # Switcheroo — documentation
 
-Program version: 1.2.0
+Program version: 1.2.1
 
 [Русская версия](README.ru.md)
 
@@ -784,7 +784,10 @@ per discovery, at most 128 viewed rows per database; paths with NUL or invalid U
 rejected), and when it is unavailable the previous
 `profiles.ini`-only list is kept). The browser row launches the default profile (native, or the one chosen by radio
 button in the “Browsers” tab), a sub-row launches its own profile: Chromium gets
-`--profile-directory=<folder name>`, Firefox — `--profile <profile path>`. In settings each profile
+`--profile-directory=<folder name>`, Firefox — `--profile <profile path>`.
+With Firefox's standard Windows command, Switcheroo keeps `-osint -url` for ordinary links.
+For a specified profile or private window it omits `-osint` and passes the link once,
+after `-url` or `-private-window`. In settings each profile
 can be hidden from the picker and appointed the main one; all profile groups in settings start
 collapsed (including single-profile ones) and expand by the chevron in the first slot of the browser
 row's rail or by clicking its icon; in the picker groups also always start collapsed; under the

@@ -558,14 +558,37 @@ pub fn launch_choice(
         .map(|a| expand_env(a, env))
         .collect();
     let effective = transformed_url.unwrap_or(url);
-    let mut args = launch_args(&template, effective);
-    if !extra_args.is_empty() {
-        let at = extra_args_insert_index(&template, args.len());
-        for (i, extra) in extra_args.iter().enumerate() {
-            args.insert(at + i, extra.clone());
-        }
-    }
+    let args = choice_args(&exe, &template, extra_args, effective);
     Command::new(exe).args(args).spawn()
+}
+
+fn choice_args(exe: &str, template: &[String], extra_args: &[String], url: &str) -> Vec<String> {
+    // Firefox отвергает дополнительные ключи в системной команде -osint
+    // ещё до открытия профиля. В приватном режиме адрес принимает сам
+    // -private-window. Для обычной ссылки сохраняем системную проверку.
+    if !extra_args.is_empty()
+        && exe_stem(exe) == "firefox"
+        && let [osint, switch, placeholder] = template
+        && osint.eq_ignore_ascii_case("-osint")
+        && switch.eq_ignore_ascii_case("-url")
+        && matches!(placeholder.as_str(), "%1" | "%s")
+    {
+        let mut args = extra_args.to_vec();
+        if !url.is_empty() {
+            if !args.last().is_some_and(|arg| arg == "-private-window") {
+                args.push("-url".into());
+            }
+            args.push(url.into());
+        }
+        return args;
+    }
+
+    let mut args = launch_args(template, url);
+    if !extra_args.is_empty() {
+        let at = extra_args_insert_index(template, args.len());
+        args.splice(at..at, extra_args.iter().cloned());
+    }
+    args
 }
 
 /// Аргументы запуска отдельным окном приложения Chromium (`--app=URL`):
@@ -710,6 +733,37 @@ mod tests {
     fn placeholder_inside_token_is_replaced() {
         let args = launch_args(&["--url=%1".to_string()], "https://example.com/");
         assert_eq!(args, ["--url=https://example.com/"]);
+    }
+
+    #[test]
+    fn firefox_profile_launch_uses_direct_command() {
+        let exe = r"C:\Example\Firefox.EXE";
+        let template = ["-osint".into(), "-url".into(), "%1".into()];
+        let path = r"C:\Example\Test Profile";
+        let url = "https://example.org/?x=1&y=2";
+        let mut extra = vec!["--profile".into(), path.into()];
+        assert_eq!(
+            choice_args(exe, &template, &extra, url),
+            ["--profile", path, "-url", url]
+        );
+        assert_eq!(choice_args(exe, &template, &extra, ""), extra);
+        assert_eq!(
+            choice_args(exe, &template, &[], url),
+            ["-osint", "-url", url]
+        );
+        assert_eq!(
+            choice_args("other.exe", &template, &extra, url),
+            ["-osint", "--profile", path, "-url", url]
+        );
+        extra.push("-private-window".into());
+        assert_eq!(
+            choice_args(exe, &template, &extra, url),
+            ["--profile", path, "-private-window", url]
+        );
+        assert_eq!(
+            choice_args(exe, &template, &extra[2..], url),
+            ["-private-window", url]
+        );
     }
 
     #[test]

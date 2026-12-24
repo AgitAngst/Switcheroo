@@ -3,6 +3,20 @@
 Every version of the program is described here in a detailed section in the commit
 that bumps the version (owner's rule, 15.12.2026).
 
+## 1.2.1 — 24.12.2026
+
+### Firefox launch on Windows
+
+- Fix a silent exit when clicking Firefox with a default profile set in
+  Switcheroo, picking a profile directly or following a profile rule.
+  Firefox rejected the combination of `-osint` and `--profile` before
+  opening a window. Pass the profile path and URL as separate arguments.
+- Pass private links directly to `-private-window`, including when a
+  profile is selected. Keep the standard Windows `-osint -url` command
+  for ordinary links without a profile override.
+- Add regression tests for profile paths containing spaces, private windows,
+  empty addresses, ordinary Firefox links and other executables.
+
 ## 1.2.0 — 21.12.2026
 
 ### Picker
