@@ -1,8 +1,13 @@
 # Switcheroo — documentation
 
-Program version: 1.2.1
+Program version: 1.3.0
 
 [Русская версия](README.ru.md)
+
+In the picker, **Example Browser · Work** means Switcheroo passes the Work
+profile at launch. If the browser chooses its own profile, the picker leaves
+the name out. The selected number key is highlighted. Use the arrow keys to
+move between browsers, profiles and containers.
 
 In the GPUI picker, an external-link symbol holds the place of a missing site
 icon. Local files have a file symbol. Hover over a profile for its full identifier.
@@ -36,25 +41,24 @@ Currently (change `browser-intercept`):
   itself and known third-party choosers (`BrowserChooser`, `BrowserPicker` — by exe name) are
   excluded from the list.
 - Picker window: at the top, the site icon (favicon, loaded in the background from the link's
-  origin and cached for the run; if it does not load, the slot is simply empty), the link host
+  origin and cached for the run; an external-link symbol appears until it loads), the link host
   and path, then the list; the caption is “Choose a browser” — with a known entry source,
-  “Choose a browser — from the {file name} app” (the full path is the tooltip; the source is
+  “Choose a browser — from {file name}” (the full path is the tooltip; the source is
   determined from the Windows foreground window at entry, before Switcheroo takes focus; it
   is an estimate — see “Rules”). In a browser row: the name on top, statuses and profile count
   below (“Path not found” / “Default” / “Running”), the order digit on the right, the private
   launch button and the profiles chevron (the exe path lives only in settings). In the header,
-  right after the address-edit pencil at the far right edge, is a compact gear button
-  (tooltip and accessible name “Settings”): it opens settings in the same process, and after
-  they close the current request goes through the normal route again — usually back to the
-  picker with a fresh browser list; the click itself launches no browser and rewrites no
-  settings. Activating the gear from the keyboard (Tab to it, then Space/Enter) opens
-  settings the same way; returning via the “Choose a browser” back arrow restores focus
-  to the picker, so Esc right after returning cancels the showing. The button is available with an empty browser list, on a launch error, and for a
+  the pencil edits the address, the pin toggles “Keep on top” / “Unpin window”
+  (`F1`) and the gear opens “Settings”. The settings header shows the version.
+  If you entered from the picker, use “Back to picker” or Esc outside a dialog,
+  menu or shortcut capture to return to the original request. The picker shows the
+  updated browsers and profiles without opening the link automatically.
+  The gear is available with an empty browser list, on a launch error, and for a
   local file (there the pencil is dimmed, not the gear); after a successful launch in this
   showing (the rule-save refusal block) it is dimmed like the pencil, so the link cannot be
   opened a second time. Settings from the empty state use the same transition.
   Clicking a row or pressing Enter opens the link in the chosen browser; arrows move the
-  selection, Tab leads to row buttons and “All keys”; Esc and closing the window cancel —
+  selection, Tab leads to row buttons and “All shortcuts”; Esc and closing the window cancel —
   nothing opens.
   The address can be fixed without closing the window: the pencil by the address in the header
   or `F2` opens a full-address field instead of the title (while editing, the favicon is hidden
@@ -107,8 +111,8 @@ Currently (change `browser-intercept`):
   created on top of other windows, the first `F1` unpins it, the next one pins again.
   Held `Shift` at the moment a link is opened (a click on the link in the source app, a snapshot
   in the starting handler process) shows the picker once over automatic rules: a matched
-  “Open immediately” rule does not launch past the window, “Do not open” does not cancel the
-  window, and the rule's target is preselected in the window — as with the “Show picker”
+  “Open directly” rule does not launch past the window, “Do not open” does not cancel the
+  window, and the rule's target is preselected in the window — as with the “Show the picker”
   action; the rule itself is unchanged, and the next open without Shift follows the normal
   route. With no matched rule the window shows anyway — and `Shift` outranks the fallback
   direct launch of the “If there is no rule” setting: the window opens preselecting the
@@ -116,7 +120,7 @@ Currently (change `browser-intercept`):
   gesture applies to a link arriving at an already running instance over the channel: the
   `force_picker` flag is taken by the sending process at open time and carried into the open
   picker (there the rule only preselects, never launches directly) or into the settings window
-  (after they close, the address goes by the route with that flag and entry source). Inside an
+  (the new link is processed with that flag and entry source). Inside an
   already open picker `Shift` does nothing and is not intercepted: `Shift+Tab` and typing in
   search work as before. At the “Open” test button in the “Rules” tab, `Shift` at click time is
   the same gesture.
@@ -133,10 +137,10 @@ Currently (change `browser-intercept`):
   the window's list (hidden, or its profile not found) does not appear as a separate choice:
   its parent browser is visible if the browser is in the list. With the setting off — the old
   behaviour: the first rule in order wins. A running browser is marked “Running” (one process
-  snapshot at showing, by exe name). Ctrl+F or Ctrl+K shows a search field under the link: a
+  snapshot at showing, by exe name). “Search”, Ctrl+F or Ctrl+K shows a search field under the link: a
   typed query filters visible rows by browser name, exe path, profile name and folder, and
   container name (case-insensitive), arrows and Enter work on the filtered list; while the field
-  has focus, digits and letters go into the query text instead of launching; if the “All keys”
+  has focus, digits and letters go into the query text instead of launching; if the “All shortcuts”
   panel is closed, the first Esc clears the search, the second cancels the window. An empty
   result reads “Nothing found”. The field adds 13 px to the window height while visible. Texts
   are Russian and English, theme light or dark: from the program settings, system ones only until
@@ -172,25 +176,28 @@ Currently (change `browser-intercept`):
   ordinary link and is cleaned by the general rules. In the picker after cleaning, under the
   header, an indicator row reads “Cleaned parameters: …” with an “Original” action: it launches
   and copies the original link whole (back — “Cleaned”); the full original link is also in the
-  header tooltip. A direct launch by an “Open immediately” rule goes immediately with the
+  header tooltip. A direct launch by an “Open directly” rule goes immediately with the
   cleaned address, with no window and no indicator. Cleaning applies at every entry: command
   argument, the settings test button, and addresses over the internal channel (IPC) — both to an
   open picker and to the settings window.
-- The “Remember for this site” card (visible when the link host has two or more labels; not for
+- The “Remember this site” card (visible when the link host has two or more labels; not for
   `localhost`): a ticked link, after a successful open, saves a “host → chosen browser” rule —
   next time the site opens immediately, without the picker. Esc and a failed launch save
-  nothing. A ticked card shows a preview line “Will create a rule: {host} → {browser}” inside
-  itself. If an already enabled rule for this link, at its source, really is stronger than the
+  nothing. The preview reads “host → browser · profile · container” with only the
+  parts the rule saves. For a local file the folder replaces the host.
+  Hover for the preview text or click ⓘ for details without toggling the switch.
+  If an already enabled rule for this link, at its source, really is stronger than the
   remembered one (e.g. an exact host `=…`, a pattern with this link's port/path, or a matched
   source condition; disabled rules do not compete), under the preview there is a warning
-  “Will not apply — rule {pattern} → {browser}”: the remembered rule is created, but the previous
+  “Will not apply — rule {pattern} → {target}”. Hover over the card to read the full
+  warning. The remembered rule is created, but the previous
   one, unmoved and undeleted, still works. If the browser opened but writing the rule to disk
   failed, the window does not close: under the card a block “Browser opened, but the rule was not
   saved” with the error text and the “Retry saving” (write only — the browser does not open a
   second time) and “Close” buttons; Esc and the cross in this state also launch nothing again.
   A refusal to write the recent choice (MRU) does not affect this: it is optional, shows no
   error and does not block saving the rule. At the bottom, one footer line “Enter Open ·
-  Esc Close” and an “All keys” button: it opens the panel with the full action list (including
+  Esc Close” and an “All shortcuts” button: it opens the panel with the full action list (including
   Alt+digits, Ctrl+F/K, Ctrl+C, F2, F1, Tab); at a low window only the list scrolls, the header
   and the cross stay in place; Tab/arrows move focus across items. Esc closes the panel and
   returns focus to the button without cancelling the picker, and the keyboard inside the panel
@@ -201,7 +208,7 @@ Currently (change `browser-intercept`):
   (the full text, with the original wrapper and launch mode, in the header-row tooltip); rules,
   the recent choice (MRU), remembering and the favicon are computed by the real address. Launch:
   a corporate link opens through the original Safe Links by default; directly — with the
-  “Will open through Safe Links” switch to the right of the “Choose a browser” caption (or
+  “Opens via Safe Links” switch to the right of the “Choose a browser” caption (or
   `Ctrl+O`) in this showing, or with the “Safe Links directly” setting. Facebook opens straight
   to the real address; the original wrapper there is also toggled by the same switch. `Ctrl+C`
   copies the shown real address. The “Unwrap redirects” setting (Settings tab → “Links” group,
@@ -210,14 +217,14 @@ Currently (change `browser-intercept`):
   only, nesting up to three layers; lookalike domains, double encoding and other schemes are
   not unwrapped. Ordinary links' parameters are not cleaned thereby.
 - If a browser did not launch, the error is visible in the window: the heading “Could not open
-  the link”, the error text, and the “Retry” and “Pick another” buttons.
+  the link”, the error text, and the “Retry” and “Choose another” buttons.
 - The picker's empty states differ by cause. No installed browsers — “No browsers found” and
   advice to install a browser. Browsers installed but all hidden or removed in settings —
   “All browsers are hidden or removed” and advice to show a browser in settings or refresh the
-  list there. In both cases, under the text, an “Open settings” button: settings open in the
+  list there. In both cases, under the text, an “Open Settings” button: settings open in the
   same process (an already running instance does not block the transition and forwards the link
-  nowhere), and after they close the original link goes through the normal route again — with a
-  fresh browser list; the transition itself launches nothing. In the header of the same empty
+  nowhere). Use “Back to picker” or `Esc` to see the original link with a refreshed
+  browser list. In the header of the same empty
   window is the same gear button (see above), the transition the same. Separately from them —
   an empty search result with live browsers: “Nothing found”.
 - With no arguments (owner decision 15.12.2026) the picker window opens, not settings: a picker
@@ -238,11 +245,11 @@ Currently (change `browser-intercept`):
   address, an empty clipboard and a missing text format are a refusal with exit code 1 and an
   English `switcheroo: clipboard: …` line in the journal; no window opens and a link is never
   silently cut out of text. An accepted link goes by the general route with a forced picker and
-  no entry source: rules launch and cancel nothing themselves (“Open immediately” and “Do not
+  no entry source: rules launch and cancel nothing themselves (“Open directly” and “Do not
   open” do not fire) — a matched general rule only preselects its target in the window, like the
-  “Show picker” action. To an already open picker or settings window the link is forwarded over
-  the same named channel (IPC) and replaces the address whole; after an empty picker and
-  settings a repeated route does not lose the clipboard link. A positional address next to the
+  “Show the picker” action. To an already open picker or settings window the link is forwarded over
+  the same named channel (IPC) and replaces the address. Returning from settings
+  keeps the clipboard link in the picker. A positional address next to the
   flag is ignored. There is no constant clipboard reading: it is read only at launch with
   `--clipboard` (the hotkey press or a manual run). Non-Windows — refusal with the same journal
   line.
@@ -298,12 +305,12 @@ Currently (change `browser-intercept`):
   palette; in the eframe path the former `clear_color(visuals, MAGENTA)`.
 - Elements of both windows are assembled from the `anvil-ui` kit extensions: picker rows with
   the rail (digit, private-launch mask, chevron) and header buttons — `rows_ext`; the picker
-  footer, the “All keys” panel and error blocks — `hints_ext`; group cards, frames, dividers and
+  footer, the “All shortcuts” panel and error blocks — `hints_ext`; group cards, frames, dividers and
   settings status rows — `surfaces_ext`; settings tabs, text actions and fields, status rows —
   `controls_ext`; settings dialogs (browser and rule editors, data-reset confirmation, “About”) —
   `dialogs_ext`; the picker search field with its clear cross — `fields_ext`; the remember card —
   `switcheroo_ui::remember_card`. Ours is the content (texts, tiles, previews) and outward actions.
-- Keyboard: `Enter`/`Space` with focus on a cross (search clear, “All keys” panel close) or on
+- Keyboard: `Enter`/`Space` with focus on a cross (search clear, “All shortcuts” panel close) or on
   the remember card activates that widget: the global `Enter` launches no browser, the card
   switches once, the search clears by the cross once (the value is emptied by `fields_ext`, the
   picker only returns focus to the field). In the search field `Enter` launches the filtered
@@ -409,15 +416,16 @@ from the backup folder (a select next to the button, no file dialog at import); 
 actions are visible as a line in the same section (“Error: …” and detail), long error texts are cut
 to the card width with the same full text in the tooltip.
 
-The “Browsers” tab: row order by “Up”/“Down” buttons (newly discovered entries join at the end),
-the switch on a row can hide a browser from the picker; “Add browser…” opens the custom-entry editor
+The “Browsers” tab: use “More” → “Move up” / “Move down” to reorder rows (newly discovered entries join at the end).
+Arrow keys skip unavailable actions. The browser name includes its assigned profile
+and container. Use the switch to hide the browser from the picker. “Add a browser…” opens the custom-entry editor
 (Name, Command — a path as text with a “Browse…” button right of the label: on Windows it opens the
 native exe-choice dialog, cancelling the dialog changes no editor field; Arguments — a template with
 `%1`; without `%1` the link is appended as the last argument, as for discovered ones). In the command,
 quotes around a spaced path, a spaced path without quotes and `%VAR%` variables are understood
 (expanded at launch and check), as well as a whole pasted command with the exe in quotes — trailing
 arguments of such a string move to the start of “Arguments”. Editor errors are under the field: an
-empty command (“Specify a command”) and an exe already in the list (“Such an entry already exists”)
+empty command (“Specify a command”) and an exe already in the list (“This entry already exists”)
 block saving; a file missing on disk is only a non-blocking warning-tone “Path not found” (saving is
 allowed: the path may appear later, and in the list such a browser is marked the same). “Refresh
 list” re-reads the registry, keeping order and hidden state by exe. In the “…” menu of every row
@@ -447,7 +455,7 @@ fragment). What the pattern host part means:
 - `youtube.com` and `*.youtube.com` — this domain and all subdomains;
 - `ru.youtube.com` — this host and its subdomains (a bare pattern of three or more labels);
 - `=ru.youtube.com` — only this host, no subdomains (`=` allowed only as a single leading prefix;
-  the editor hint is “Only this host”);
+  the editor hint is “This host only”);
 - `*.com` — zone: any host ending in `.com`;
 - `*.co.uk` — domain suffix: `co.uk` and all subdomains;
 - a host mask with `*` and `?` outside a leading `*.` — comparison with the host whole, inside a
@@ -485,15 +493,23 @@ separators do not distinguish), a single-file-name condition — by file name in
 unknown source (no foreground window, the process did not open, the foreground window is Switcheroo
 itself, non-Windows) never matches a condition: the next general rule or the picker works. Old
 settings.json files without the field read as rules without a condition; rules remembered from the
-picker get no condition. Rule order changes with the “Up”/“Down” buttons on the rule row and is saved
-immediately. Under the pattern field in the rule editor is a live hint (“Only this host”, “Domain and
+picker get no condition. Use “More” → “Move up” / “Move down” to reorder rules.
+Changes are saved immediately. To edit a rule, click its text or use `Tab`
+to focus the text and press `Enter`. The action and
+destination above the buttons preview what Save will store. Cancel discards the draft.
+Choosing “Default” keeps the rule linked to the browser's current settings:
+changing its default profile also changes the destination of that rule.
+Explicit targets can show “Profile not found” or “Container not found”.
+Editing the pattern or source preserves these targets. With a dropdown open,
+`Esc` closes the list first; press it again to discard the draft.
+Under the pattern field in the rule editor is a live hint (“This host only”, “Domain and
 all subdomains”, “Any host in the .com zone” or “Host mask”, plus a specified “port …” and
 “path …”). Rule-editor errors: “Specify a pattern”, “Invalid pattern”, “Specify a browser”. A
 normalised duplicate — the same rule at another entry (host case and trailing dot do not distinguish;
 `*.youtube.com` equals `youtube.com`, an exact host does not; the port is significant —
 `youtube.com:8443` is not a duplicate of the bare `youtube.com`, and the path is significant whole
 and case-sensitive; another profile of the same pattern is not a duplicate; another source condition
-of the same pattern and profile is not a duplicate either — such rules coexist) — the error “Such an
+of the same pattern and profile is not a duplicate either — such rules coexist) — the error “This
 entry already exists” under the pattern field, saving unavailable; editing the rule itself with the
 same pattern is allowed. Existing saved patterns: rules saved by the shipped editor of previous
 versions contain no port or path (the editor cut the port on save and rejected the path), so they
@@ -503,21 +519,20 @@ only this port — a narrowing, the rule does not widen; a pattern with a path (
 never to fire (an unparsable pattern was skipped), now fires only on this path — such a “dead” rule
 comes alive on its path, worth checking after updating. Any rule can be checked in the “Rules” tab
 in the link-check field: enter an address with the needed source, port and path — the result line
-shows which rule and browser will fire (or the picker). Between the editor's pattern and browser is
-the “Source app” field (the secondary “Browse…” button opens the native exe-choice dialog, text entry
-is equal): empty — the hint “Any app”, a path or file name — the hint “Only from the {file name} app”;
-the rule row shows the condition as a second line “· from the {file name} app” (the full path in the
-tooltip). In the rule editor there is also a “Action” drop-down: “Open immediately” (open in the rule's
-browser with no picker — the old behaviour), “Show picker” (the picker with the rule's browser,
+shows the matched rule and browser or the picker. The “Source app” field follows
+“Action”. Use “Browse…” to pick an executable or enter a path or filename.
+The hint changes from “Any app” to “Only from {file name}”. The row shows
+“· from {file name}” beside the action; the tooltip shows the full path.
+The “Action” dropdown offers “Open directly” (open in the rule's
+browser with no picker — the old behaviour), “Show the picker” (the picker with the rule's browser,
 profile or container preselected; an unavailable choice falls back to the browser row) or “Do not
 open” (a match ends the launch with no window and no opening). Old settings without a rule action read
-as “Open immediately”. Under the list — the “Open as a separate app window” switch with the note
-“Without browser panels (--app=link); the profile is preserved. Only for Chrome, Chromium, Brave,
-Vivaldi and Edge.”: a ticked option launches the rule target as a Chromium app window without panels
+as “Open directly”. Under the source field, “Open in a separate app window”
+launches the rule target as a Chromium app window without panels
 (`--app=URL`, the address exactly once as this argument's value, the chosen profile passed as usual).
 The switch is available only to known supported browsers and not with the “Do not open” action; for
-other browsers and custom entries it is off and not saved. With the “Open immediately” action the app
-window opens with no picker; with “Show picker” (and with `Shift` over a direct rule) the picker
+other browsers and custom entries it is off and not saved. With the “Open directly” action the app
+window opens with no picker; with “Show the picker” (and with `Shift` over a direct rule) the picker
 preselects the target, and confirming it opens a separate app window, while any other choice is an
 ordinary launch of that choice; privacy does not combine with the app window until a joint launch is
 confirmed: the first private attempt on a matched choice (`Alt`+digit, mask) shows the reason and
@@ -537,15 +552,14 @@ editor's “Target” select: “Browser” (the old target), the presets “Spo
 `tg://`, `steam://`, `twitch://`, `discord://` — the scheme in lowercase, then `:` and an optional
 `//`; anything else is rejected with the “Invalid protocol” error). Choosing a preset fills the
 prefix, the replacement fields and the live-test example; everything is editable by hand. Under the
-app window — the “Address replacement after the rule” section: “Find” and “Replace with” fields (an
+app window — the “Address rewrite after the rule” section: “Find” and “Replace with” fields (an
 empty “Find” — no replacement, an empty replacement with a non-empty find — deletion) and a
-“Replacement check” with an example-address field: the result, “not found” or the refusal reason are
+“Rewrite test” with an example-address field: the result, “not found” or the refusal reason are
 visible as you edit. Order is strict: a known wrapper is unwrapped, tracking parameters are cleaned,
 the rule is chosen by the prepared address and its original host — and only then is the stage applied
 exactly once; the result is not re-routed (a new host chooses no other rule, there is nothing to loop
-routing with). Replacement is literal over the whole address (all occurrences); there are no regular
-expressions — the `regex` crate is not among the program's allowed dependencies, no new dependencies
-were added. An address after replacement longer than 8192 bytes, with spaces/control characters or
+routing with). All occurrences of the text are replaced. Regular expressions are unsupported.
+An address after replacement longer than 8192 bytes, with spaces/control characters or
 backslashes, is not launched: the route goes to the picker, the original address is not silently
 opened. Presets turn a web address into an app address by the suggested replacement: Spotify
 `https://open.spotify.com/` → `spotify:`, Zoom `https://zoom.us/` → `zoomus://zoom.us/`, Telegram
@@ -581,7 +595,7 @@ an app). In link testing the protocol outcome is “Will open: the … app — r
 address with the “(after the rule)” suffix and the lines “Replacement by rule “…” → “…” : {address}” /
 “not found” / the reason and “Protocol app: {address}”. The link-check group on the tab shows the
 outcome for the address under the field: “Will open: …” — the chosen browser and rule, the picker
-(including when the rule's browser is unavailable; for “Show picker” — with the target preselected;
+(including when the rule's browser is unavailable; for “Show the picker” — with the target preselected;
 for a supported app-window combination — with the “as a separate app window” or “then as a separate app
 window” suffix) or for “Do not open” — “Will not open — rule …”; at equal top specificity with
 different targets and the tie setting on — “Will open: picker — several rules matched ({patterns})”;
@@ -607,7 +621,7 @@ opens nothing — launch is only by the “Open” button in the field. “Open�
 opens the address by the same route as a launch with a link, with the tester's source instead of the
 foreground window and a Shift snapshot at click time (a bare host/path is understood as `https://…`;
 an empty address — “Enter an address”, an unparsable one — “Invalid address”, the button disabled
-thereby). A match is checked before the picker: matched with the “Open immediately” action and the exe
+thereby). A match is checked before the picker: matched with the “Open directly” action and the exe
 exists — the link opens immediately; exception — held `Shift` at link opening: it one-time raises any
 matched action (including “Do not open”) to the picker with the rule target preselected, without
 changing the rule itself (see above and “Limitations” about the key snapshot); otherwise the picker is
@@ -719,13 +733,14 @@ validation stays strict http(s), as for links; the favicon is not loaded (a file
 the recent choice by file (MRU) is neither written nor read. Direct launch with no window is only by a
 matched folder rule with no held `Shift` at open time; `Shift`, an unavailable rule target and a launch
 error open the picker (with the rule target preselected where visible). The remember card for a file is
-“Remember for this folder” with a folder preview: ticked and successfully written, it writes a folder
+“Remember this folder” with a folder preview: ticked and successfully written, it writes a folder
 rule for the file (acting on the folder itself and subfolders; the deepest folder wins, at equal depth
 the first in the list; comparison is case-insensitive by separator boundary), not a domain rule; there is
-no warning about a winning domain rule for a folder. The folder-rules list is in the “Rules” tab in the
-“Folder rules” group (folder, target browser and profile, enabled switch, removal with confirmation);
-a folder cannot be created there — only from the picker, and changing the target is by removal and
-re-remembering. To a second instance the file is forwarded by the same IPC channel (absolute forms
+no warning about a winning domain rule for a folder. Under “Rules” → “Folders”,
+the first line shows the path, switch and delete button. The next line shows
+the browser, any assigned profile and container, and “and subfolders”.
+To change a destination, delete the rule, confirm, and remember the folder again in the picker.
+To a second instance the file is forwarded by the same IPC channel (absolute forms
 only: a relative path the sender resolves from its own directory before forwarding), the receiver repeats
 the gate by its own settings and rejects the file whole, without replacing the shown link and draft. The
 link tester in settings and clipboard mode stay http(s)-only: a file form there is “Invalid address”/
@@ -735,10 +750,10 @@ button path exists — only an explicit invocation by command argument.
 The “Rules” tab is arranged like “Settings” (15.12.2026): on the left a short vertical section list
 “Sites”, “Folders”, “Test” (opens “Sites”), on the right — the chosen section's content with its own
 scroll (the section list stays in place). “Sites” — the “Site rules” group, the rules card and
-“Add rule…”; “Folders” — the “Folder rules” group; “Test” — the “Link test” group (the address field
-full width, the “Open” button in its own row under it). In the narrow right column a rule row is
-two-line: the pattern and “Up”/“Down”/“…” on top, the status with the target and the switch below; a
-folder-rule row — the previous two-line with the switch and removal. Screenshot scenes:
+“Add a rule…”; “Folders” — the “Folder rules” group; “Test” — the “Test link” group (the address field
+full width, the “Open” button in its own row under it). Site rules show the pattern,
+switch and “More” menu above the destination, action and optional source.
+“Do not open” has no launch target. Folder rules have a switch and a delete button. Screenshot scenes:
 `--settings-scene rules`, `rules-folders`, `rules-check`.
 
 In the Settings tab in the “Behavior” group after “Links” — the “If there is no rule” row with a
@@ -782,8 +797,9 @@ without duplicates by profile path and the name comes from the database; the dat
 read read-only through the Windows system SQLite (at most 8 databases and 16 open attempts
 per discovery, at most 128 viewed rows per database; paths with NUL or invalid UTF-8 are
 rejected), and when it is unavailable the previous
-`profiles.ini`-only list is kept). The browser row launches the default profile (native, or the one chosen by radio
-button in the “Browsers” tab), a sub-row launches its own profile: Chromium gets
+`profiles.ini`-only list is kept). The browser row shows the profile selected in “Browsers”.
+Without an assigned profile, the browser decides which one to use. Choose a sub-row
+to launch a specific profile. Chromium gets
 `--profile-directory=<folder name>`, Firefox — `--profile <profile path>`.
 With Firefox's standard Windows command, Switcheroo keeps `-osint -url` for ordinary links.
 For a specified profile or private window it omits `-osint` and passes the link once,
@@ -791,9 +807,10 @@ after `-url` or `-private-window`. In settings each profile
 can be hidden from the picker and appointed the main one; all profile groups in settings start
 collapsed (including single-profile ones) and expand by the chevron in the first slot of the browser
 row's rail or by clicking its icon; in the picker groups also always start collapsed; under the
-profile list — the “Profiles in browser…” / “Profiles in browser…” button, opening the browser's
+profile list — the “Profiles in browser…” button, opening the browser's
 profile-management page (`chrome://settings/manageProfile`, `edge://settings/profiles`,
-`about:profiles`). A single-profile browser has no sub-rows, and custom entries have no profiles.
+`about:profiles`). A single Firefox profile can have container rows directly under the browser.
+Custom entries have no profiles.
 For Chromium profiles with an account photo on disk the sub-row and the settings row show the real
 profile picture (24 px); for Firefox profiles there is no picture — only the name; for containers
 with a set colour — a dot of the container colour.
@@ -802,8 +819,8 @@ Under a Firefox profile its containers are shown: a container is launched by a l
 `ext+container:name=…&url=…` — such an address is handled by the **“Open external links in a
 container”** extension (it, not Firefox itself, opens external links into containers: containers in
 the browser without it work, an ordinary launch into a profile too, but a link into a container
-cannot be opened without it). On a container row in the picker, as a second line, stands “Extension
-needed”, and the exact tooltip — in the tooltip on the row name; the same tooltip stands in the
+cannot be opened without it). Container rows show “Extension required” in the picker.
+Hover over the name to read the instructions. The same instructions appear in the
 tooltips on the full name and full id of a container row in the settings “Browsers” tab. Privately
 into a container cannot be opened: a private window does not support containers — on container rows
 the mask is dimmed, and a click on it (like Alt+digit) shows the message “Private container
@@ -813,9 +830,10 @@ table above): a private launch of a browser row, profile or container of such a 
 at all — the message “Private launch unavailable: no known private-launch flag for this browser; the
 link was not opened. Open the link by choosing the row normally.”; the link is not opened thereby, MRU
 and a rule are not written, and an explicit ordinary choice of the same choice by row opens in an
-ordinary session. A rule and remembering from the picker store the chosen profile and container; a
-rule row in the “Rules” tab shows “Browser · Profile” (and the container, if set). Opera is not
-supported.
+ordinary session. The “Rules” tab shows the saved destination as “Browser · Profile”
+with the container if set. In the editor, an explicit Firefox profile remains
+selected even when it is the only one. Choosing “Default” lets the rule follow
+the browser settings again. Opera is not supported.
 
 ## Commands
 
@@ -830,7 +848,19 @@ supported.
 | `switcheroo --clipboard` | Takes exactly one link from the clipboard and shows the picker for it (forced) |
 | `switcheroo --list-browsers` | The found-browsers list with no window: name, exe, argument template, `default`/`available`/`missing` marks |
 | `switcheroo --doctor` | Headless diagnostics: version, exe path, settings.json path and whether it exists, whether the file parses (error kind only), whether the ProgId command exists and whether its path matches the current exe, the ProgId from UserChoice (http/https, read-only), the found-browsers count and rule/custom-entry/profile counters. Exit code 1 — only on a settings.json read/parse error |
-| `switcheroo --screenshot <file|folder> [--theme light\|dark\|hc] [--lang ru\|en] [--scene list\|collapsed\|empty\|empty-hidden\|search-empty\|error\|settings\|search\|help\|help-small\|help-min\|save-error\|remember-warning\|url-edit\|cleaned\|wrapped\|local-file] [--tab browsers\|rules\|program] [--dialog editor\|rule\|about] [--scroll-bottom] [--remember] [--save-error] [--favicon] [--scale 1.0\|1.25\|1.5] [--density large\|compact]` | Window screenshots on fictional data (for layout checks; a folder — all four theme/language combinations; the `settings` scene — the settings window with the initial `--tab` tab, `browsers` by default; the `empty` scene — no installed browsers, `empty-hidden` — all hidden or removed, `search-empty` — search with no results and live browsers; the `search` scene — the picker with active search; `help` — the picker with the “All keys” panel open; `help-small` — the same window 240 high with the list scrolled to the last item; `help-min` — the minimum 180 window with the scrolled list; `--dialog` opens the browser editor, rule editor or “About” over it; `--scroll-bottom` — the settings scene scrolled to the tab bottom (the “System settings” group in frame); `--remember` — a picker screenshot with the remember tick and the rule preview line; the `save-error` scene — the picker with the “Browser opened, but the rule was not saved” block, `remember-warning` — the remember card with the winning-rule warning, `url-edit` — the picker with the address-edit field and a confirmation error, `cleaned` — the picker with the tracking-cleaning indicator row under the header, `wrapped` — the picker with a corporate Safe Links wrapper (real address in the header, “Will open through Safe Links” launch mode), `local-file` — the local-file picker (file name and folder in the header, the “Remember for this folder” card, no edit pencil and no cleaning/wrapper indicators); `--save-error` with the `settings` scene — the save-refusal line under the tabs; `--favicon` — a picker screenshot with a fictional site icon by the host; `--theme hc` — high contrast from the machine's system colours, files suffixed `-hc-`; `--scale` — screenshot text scale, a proportionally larger PNG with the same layout; 1.0 by default; the screenshot window, as in the former eframe, is limited by the full size of the largest monitor in points (at 2560×1440 and 125% DPI — 1152 points = 1440 px), so scenes above the ceiling give a PNG of the former height; `--density` — picker row density (large — a 560 window and 80/56 rows), composes with `--scale`) |
+| `switcheroo --demo --scene <name>` | Interactive picker with fictional data. `--remember` shows the preview; `--favicon` uses a sample icon. Row density: `--density compact` or `--density large`. |
+| `switcheroo --demo --settings-scene <name>` | Interactive settings with fictional data. No changes to the user's settings. |
+| `switcheroo --screenshot <path> --scene <name>` | Save one PNG of the picker. For settings, use `--settings-scene` instead of `--scene`. A directory path produces `<name>.png` inside it. |
+
+Choose `--lang ru` or `--lang en`, `--theme light`, `dark` or `hc`, and `--scale 1.0`, `1.25` or `1.5`.
+Use separate file names for each combination.
+
+- Picker: `list`, `collapsed`, `empty`, `empty-hidden`, `search`, `search-empty`, `error`,
+  `help`, `help-small`, `help-min`, `save-error`, `remember-warning`, `url-edit`, `cleaned`,
+  `wrapped`, `tie`, `local-file`, `long-link`.
+- Settings: `browsers`, `rules`, `rules-folders`, `rules-check`, `program`, `browser-editor`,
+  `rule-editor`, `delete-browser`, `delete-rule`, `import-confirm`, `reset-confirm`,
+  `clear-journal-confirm`, `about`, `help`, `save-error`, `journal-empty`.
 
 ## Limitations
 
@@ -842,7 +872,7 @@ supported.
 - Tracking-parameter cleaning (when on in settings) does not touch only links with a recognised
   signature (`signature`/`sig`/`X-Amz-*`, `AWSAccessKeyId`, `GoogleAccessId`, `hmac` in the query) —
   such an address opens as-is; an unrecognised signature is cleaned by the general rules, like an
-  ordinary link. A direct launch by an “Open immediately” rule with cleaning on goes with no picker:
+  ordinary link. A direct launch by an “Open directly” rule with cleaning on goes with no picker:
   a corporate wrapper launches as the original bytewise, and the cleaned real address is available
   only by choice in the picker (the indicator with the original — there).
 - Wrapper recognition is only the listed Outlook Safe Links and Facebook above (https, exactly one
@@ -880,11 +910,10 @@ supported.
   `SWITCHEROO_AFTER_UPDATE` and waits up to ~5 s for the old instance to exit. The Anvil kit (`gpui-kit-v0.2.0`):
   if the window did not open or the app is left with no windows, the process prints the reason and
   exits instead of hanging in the background. Headless commands (`--version`, `--list-browsers`,
-  `--register`, `--unregister`, `--screenshot`) are not blocked. The exception to the transition with
-  no second process is the empty picker with no available browsers: its “Open settings” button opens
-  settings in the same process, after they close the link goes again by the normal route, and an address
-  sent over the channel already into the settings window wins over the saved one (the last one defines
-  the state, as everywhere). A channel message carries the address with context (entry source and
+  `--register`, `--unregister`, `--screenshot`) are not blocked. Settings open in the same window.
+  Returning to the picker preserves the original request without launching it again.
+  A new address sent over the channel replaces that request and goes through normal routing.
+  A channel message carries the address with context (entry source and
   `force_picker` — a snapshot of the sender's held Shift, off by default; with it any matched rule's
   action one-time turns into the picker with the target preselected): format v2 — JSON in one message,
   former single-address messages read as contextless; context is not lost on address replacement at
@@ -926,10 +955,13 @@ cargo build -j 4
 cargo test -p switcheroo -j 4
 ```
 
-A full check before handover is one command `python E:/dev_personal/tools/checks.py all`
-(see `CLAUDE.md` in the root). Builds and journals — on disk E: only (`CARGO_TARGET_DIR` is set).
+The local `checks.py` helper accepts `-j 4 all` for a full check (see `CLAUDE.md`).
+For Linux Clippy from Windows, put the directory containing
+`zig.exe` on `PATH` and set `RUST_FONTCONFIG_DLOPEN=1` in the checking shell.
+This lets the font backend load Fontconfig at runtime without a cross-compilation
+`pkg-config` setup. The check does not run the Linux application.
 
-Release build (`cargo build --release --locked --bin switcheroo`): the `[profile.release]`
+Release build (`cargo build --release --locked -j 4 -p switcheroo`): the `[profile.release]`
 in `Cargo.toml` is tuned for size (`opt-level = "z"`, fat LTO, one codegen unit,
 `panic = "abort"`, stripped) — the 1.1.0 exe is 8,655,360 bytes (~8.25 MiB), down from
 28,282,880 bytes in 1.0.18.

@@ -7,7 +7,7 @@
 Switcheroo is a Windows program. Make it the handler for HTTP and HTTPS links, and when a
 link is opened from mail, a messenger or any other app, a compact window appears listing
 your browsers, profiles and Firefox containers. Clicking, `Enter` or a digit key opens the
-link; `Esc` cancels without opening anything; and if a rule says “Open immediately”, no
+link; `Esc` cancels without opening anything; and if a rule says “Open directly”, no
 window appears at all — the link goes straight to the right browser and profile.
 
 ![The Switcheroo picker: link host and path, browsers, profiles, containers and the remember card](docs/images/picker-remember-en.png)
@@ -30,7 +30,7 @@ window appears at all — the link goes straight to the right browser and profil
 1. You click a link such as `https://example.com/report` in a letter or messenger.
 2. Windows starts Switcheroo. It shows a window: the site icon, the host and path, and the list
    of installed browsers with statuses, profiles and containers.
-3. If you like, tick the “Remember for this site” card first, while the window is open: after a
+3. If you like, tick the “Remember this site” card first, while the window is open: after a
    successful open, a “host → browser” rule is saved, and the next visit to `example.com`
    opens immediately, without a window.
 4. You pick a row by click, `Enter` on the selected row, or the digit shown on the row.
@@ -49,8 +49,9 @@ window appears at all — the link goes straight to the right browser and profil
   the tooltip.
 - Real browser icons from their executables, statuses “Default”, “Running” and “Path not
   found”, profile counts, choice digits.
-- Profiles of Chromium browsers and Firefox: the browser row launches the default profile,
-  a sub-row launches its own profile; Firefox containers are separate rows.
+- A collapsed browser row names the profile Switcheroo will pass to the browser.
+  Expand it to pick another profile or Firefox container. **Remember this site**
+  previews the saved destination; ⓘ explains its scope.
 - Private launch with the mask button and `Alt`+digit — for browsers with a known flag.
 - Search across browsers, profiles and containers, in-place address editing, copy-link,
   pin-on-top.
@@ -80,7 +81,7 @@ window appears at all — the link goes straight to the right browser and profil
 - A link from the clipboard on a hotkey: exactly one link, strict validation, no constant
   clipboard polling.
 - Local `.html`/`.htm` files and `file://` — only when explicitly enabled and explicitly
-  invoked; the “Remember for this folder” card creates a folder rule covering the folder and
+  invoked; the “Remember this folder” card creates a folder rule covering the folder and
   its subfolders.
 
 ### Browsers and data
@@ -180,17 +181,18 @@ preview. Strength order:
 4. on a full pattern tie, a rule with a matching source-app condition beats a general one;
 5. on a further tie, the earlier rule in the list.
 
-Disabled rules do not participate. Order is changed with the “Up”/“Down” buttons on the rule
-row and saved immediately.
+Disabled rules do not participate. Choose **More → Move up** or **Move down**
+on a site rule or browser to change its order immediately. Click a rule's text to edit
+it. The preview above **Save** follows the selected profile and action.
 
 **When the strongest rules disagree.** When rules with different targets share the top
 specificity and the “Ask when several rules tie” setting is on (it is by default), the picker
 shows only the tied choices and launches none of them. “Show all” expands the full list.
 Turning the setting off restores the old order: the first rule wins.
 
-**Rule actions:** “Open immediately” — no picker; “Show picker” — the picker with the target
+**Rule actions:** “Open directly” — no picker; “Show the picker” — the picker with the target
 preselected; “Do not open” — launching ends, nothing opens. Settings files without an action
-read as “Open immediately”.
+read as “Open directly”.
 
 **Source condition.** In the editor you can name a source app — a full path or a file name.
 The rule fires only when the foreground window's exe matched; an unknown source never matches
@@ -215,9 +217,9 @@ address by the same route as a live link.
 
 A few typical setups:
 
-- `=intranet.example.com` → work browser, “Only this host” — internal pages never land in a
+- `=intranet.example.com` → work browser, “This host only” — internal pages never land in a
   personal browser by accident.
-- `video.example.com` → personal profile, “Open immediately” — video opens without a window.
+- `video.example.com` → personal profile, “Open directly” — video opens without a window.
 - `localhost:*`, `127.0.0.1` → dev browser; port `:*` covers any dev server.
 - `example.com/docs/*` → a docs-reading browser, the rest of the site by the general rule.
 - A rule for `open.spotify.com/` → target “Spotify” with replacement to `spotify:` — the link
@@ -225,19 +227,19 @@ A few typical setups:
 
 ![Rules tab: patterns, targets and enabled switches](docs/images/settings-rules-en.png)
 
-*Site rules: pattern, target and enabled state; order changes with the arrows on each row.*
+*Site rules show the pattern, destination, action and enabled state.*
 
 ### Profiles, containers and private launch
 
 For Chromium browsers (Chrome, Edge, Brave, Vivaldi, Chromium) profiles come from `User Data`;
-for Firefox, Zen and Waterfox from `profiles.ini`. The browser row launches the default
-profile (native or the one chosen in settings), a profile sub-row launches its own: Chromium
+for Firefox, Zen and Waterfox from `profiles.ini` and the Profile Groups database.
+The browser row names the profile Switcheroo will pass at launch. If the browser
+chooses its own profile, the profile name is omitted. Choose a profile row to open it directly. Chromium
 gets `--profile-directory=<folder>`, Firefox gets `--profile <path>`. Profile groups start
 collapsed.
 
 Under a Firefox profile you see its containers. The “Open external links in a container”
-extension opens a link into a container; without it, containers work in the browser but an
-external link cannot be opened into one — the picker honestly marks the row “Extension needed”.
+extension opens external links in a container. The picker labels these rows “Extension required”.
 
 Private launch uses a known browser flag: `--incognito` (Chrome, Brave, Vivaldi), `-inprivate`
 (Edge), `-private-window` (Firefox, Zen), `--private` (Opera). A private container launch and
@@ -252,7 +254,7 @@ not combine with private launch.
 ### After the rule: address replacement and protocol apps
 
 A rule target can be an app preset — “Spotify”, “Zoom”, “Telegram”, “Steam”, “Twitch”,
-“Discord” — or your own protocol, instead of “Browser”. The “Address replacement after the
+“Discord” — or your own protocol, instead of “Browser”. The “Address rewrite after the
 rule” section sets “Find” and “Replace with”; an empty find means no replacement, an empty
 replacement means deletion. Replacement is literal, over the whole address, with no regular
 expressions, applied exactly once: the result is not re-routed.
@@ -269,14 +271,17 @@ For a protocol app, Windows additionally verifies that the scheme handler is reg
 
 *Browsers: order in the picker window, profiles and visibility of each entry.*
 
+If you opened settings from the picker, use **Back to picker** or `Esc` to return
+to the same request with your saved changes.
+
 - The list is built from the Windows registry (`Clients\StartMenuInternet` in HKCU and HKLM,
   including WOW6432Node); duplicates are merged, the default browser comes first. Switcheroo
   itself and known third-party choosers (`BrowserChooser`, `BrowserPicker` by exe name) are
   excluded.
-- “Up”/“Down” buttons change the order. The switch on a row hides the browser from the picker;
+- Choose “More” (⋯) → “Move up” or “Move down” to reorder browsers. The switch hides the browser from the picker;
   “…” → “Remove” deletes a discovered entry entirely; “Refresh list” brings it back from the
   registry at the end, without duplicates.
-- “Add browser…” is your own entry: name, command with a “Browse…” button, arguments with
+- “Add a browser…” is your own entry: name, command with a “Browse…” button, arguments with
   `%1`. Quotes around paths with spaces, unquoted paths and `%VAR%` variables are understood.
   If `%1` is absent, the link is appended as the last argument.
 - Hiding and removing differ: a hidden browser shows in settings but not in the picker; a
@@ -297,12 +302,12 @@ For a protocol app, Windows additionally verifies that the scheme handler is reg
 | `Ctrl`+`O` | original or direct, for a known wrapper |
 | `F2` | edit the address |
 | `F1` | pin/unpin the window on top |
-| `Tab` | move to row buttons and “All keys” |
+| `Tab` | move to row buttons and “All shortcuts” |
 | `Esc` | close search, panel or window without opening |
 
-![The “All keys” panel](docs/images/picker-help-en.png)
+![The “All shortcuts” panel](docs/images/picker-help-en.png)
 
-*The “All keys” panel with the full action list.*
+*The “All shortcuts” panel with the full action list.*
 
 - Address editing: the pencil or `F2`. `Enter` only confirms the edit, `Esc` cancels it;
   validation is strict — an explicit http/https scheme and a non-empty host. After

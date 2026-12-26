@@ -14,20 +14,19 @@ use crate::data::demo_browsers;
 use crate::model::Prepared;
 use crate::rules::{Rule, normalize_pattern_text};
 use crate::settings_data::{
-    BrowserEditor, DataConfirm, DeleteKind, RowAction, RuleEditor, TestDetailInputs,
-    TestExplanation, TestUrlError, build_test_details, demo_config, editor_rule_action,
-    editor_rule_stage, fill1, fill2, join_args, normalize_test_url, rule_editor_app_window,
-    rule_editor_profile_ref, stored_clipboard_hotkey, target_kind_for_protocol, test_summary, text,
+    BrowserEditor, DataConfirm, DeleteKind, MISSING_CHOICE, RowAction, RuleEditor,
+    TestDetailInputs, TestExplanation, TestUrlError, build_test_details, demo_config,
+    editor_rule_action, editor_rule_stage, fill1, fill2, join_args, normalize_test_url,
+    rule_editor_app_window, rule_editor_profile_ref, stored_clipboard_hotkey,
+    target_kind_for_protocol, test_summary, text,
 };
 
 pub(crate) const WIDTH: f32 = 440.0;
 pub(crate) const HEIGHT: f32 = 420.0;
 pub(crate) const DIALOG_CONTENT_W: f32 = 350.0;
 pub(crate) const ROW_H: f32 = 40.0;
-pub(crate) const RAIL_WIDE_W: f32 = 144.0;
-/// Рельс строки браузера: к четырём слотам `RAIL_WIDE_W` добавлен слот
-/// шеврона профилей (30 + зазор 8).
-pub(crate) const RAIL_BROWSER_W: f32 = RAIL_WIDE_W + 30.0 + RAIL_GAP;
+/// Шеврон профилей, выключатель и меню, включая промежутки.
+pub(crate) const RAIL_BROWSER_W: f32 = 30.0 + 46.0 + 30.0 + 2.0 * RAIL_GAP;
 pub(crate) const RAIL_PROFILE_W: f32 = 66.0;
 pub(crate) const RAIL_GAP: f32 = 8.0;
 
@@ -179,7 +178,7 @@ impl SettingsState {
             tab,
             program_section: 0,
             rules_section: 0,
-            test_url: "https://ru.youtube.com/watch".to_string(),
+            test_url: "https://work.example.com/report".to_string(),
             test_source_exe: String::new(),
             test_running_names: HashSet::new(),
             test_details_open: false,
@@ -704,6 +703,22 @@ impl SettingsState {
         self.target_label(&rule.target, rule.profile.as_ref())
     }
 
+    /// Одно описание для строки и предварительного результата в редакторе.
+    /// У запрета в файле остаётся браузер, но он не запускается.
+    pub(crate) fn rule_summary(&self, rule: &Rule) -> (&'static str, Option<String>) {
+        use crate::rules::RuleAction;
+        let action = match rule.action {
+            RuleAction::Open => text(self.lang, "Открыть сразу"),
+            RuleAction::ShowPicker => text(self.lang, "Показать выбор"),
+            RuleAction::DoNothing => return (text(self.lang, "Не открывать"), None),
+        };
+        let mut label = self.rule_target_label(rule);
+        if rule.app_window && rule.protocol.is_none() {
+            label.push_str(&format!(" · {}", text(self.lang, "окно приложения")));
+        }
+        (action, Some(label))
+    }
+
     pub(crate) fn target_label(
         &self,
         target: &str,
@@ -713,23 +728,13 @@ impl SettingsState {
             .find_row(target)
             .map(|b| b.name.clone())
             .unwrap_or_else(|| exe_stem(target));
-        let Some(pr) = profile else {
-            return browser_name;
-        };
-        let disc = self.discovered.get(target);
-        let profile_name = disc
-            .and_then(|d| d.profile_by_id(&pr.profile))
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| pr.profile.clone());
-        let mut label = format!("{browser_name} · {profile_name}");
-        if let Some(cid) = &pr.container {
-            let container_name = disc
-                .and_then(|d| d.container_by_id(&pr.profile, cid))
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| cid.clone());
-            label.push_str(&format!(" · {container_name}"));
-        }
-        label
+        crate::data::destination_label(
+            self.lang,
+            &browser_name,
+            self.discovered.get(target),
+            profile,
+            self.config.profiles_for(target),
+        )
     }
 
     pub(crate) fn rule_editor_for(&self, i: usize) -> Option<RuleEditor> {
@@ -740,17 +745,21 @@ impl SettingsState {
             .position(|r| normalize_exe(&r.browser.exe) == rule.target)
             .map_or(0, |pos| pos + 1);
         let (mut profile_choice, mut container_choice) = (0usize, 0usize);
-        if let (Some(pr), Some(disc)) = (&rule.profile, self.discovered.get(&rule.target)) {
-            if let Some(pos) = disc.profiles.iter().position(|p| p.id == pr.profile) {
-                profile_choice = pos + 1;
-            }
-            if let Some(cid) = &pr.container
-                && let Some(cpos) = disc
-                    .containers_of(&pr.profile)
-                    .iter()
-                    .position(|c| &c.id == cid)
-            {
-                container_choice = cpos + 1;
+        if let Some(pr) = &rule.profile {
+            let disc = self.discovered.get(&rule.target);
+            // У Firefox единственный профиль тоже есть в списке редактора.
+            // Явный выбор остаётся явным, даже если сейчас он единственный.
+            profile_choice = disc
+                .and_then(|d| d.profiles.iter().position(|p| p.id == pr.profile))
+                .map_or(MISSING_CHOICE, |pos| pos + 1);
+            if let Some(cid) = &pr.container {
+                container_choice = disc
+                    .and_then(|d| {
+                        d.containers_of(&pr.profile)
+                            .iter()
+                            .position(|c| &c.id == cid)
+                    })
+                    .map_or(MISSING_CHOICE, |pos| pos + 1);
             }
         }
         let target_kind = target_kind_for_protocol(rule.protocol.as_deref());
@@ -784,7 +793,7 @@ impl SettingsState {
         })
     }
 
-    pub(crate) fn save_rule_editor(&mut self, editor: &RuleEditor) {
+    pub(crate) fn draft_rule(&self, editor: &RuleEditor) -> Option<Rule> {
         let browser_target =
             editor.target_kind == 0 || editor.action == crate::rules::RuleAction::DoNothing;
         let row = if browser_target && editor.choice > 0 {
@@ -793,15 +802,14 @@ impl SettingsState {
             None
         };
         if browser_target && row.is_none() {
-            return;
+            return None;
         }
-        let disc = row.and_then(|r| self.discovered.get(&normalize_exe(&r.browser.exe)).cloned());
-        let container_profile_id: Option<String> = if editor.profile_choice > 0 {
-            disc.as_ref()
-                .and_then(|d| d.profiles.get(editor.profile_choice - 1))
-                .map(|pr| pr.id.clone())
+        let disc = row.and_then(|r| self.discovered.get(&normalize_exe(&r.browser.exe)));
+        let container_profile_id = if editor.profile_choice > 0 {
+            disc.and_then(|d| d.profiles.get(editor.profile_choice - 1))
+                .map(|pr| pr.id.as_str())
         } else {
-            disc.as_ref().and_then(|d| d.single_profile.clone())
+            disc.and_then(|d| d.single_profile.as_deref())
         };
         let (protocol, rewrite) = editor_rule_stage(
             editor.action,
@@ -813,12 +821,24 @@ impl SettingsState {
         let (target, profile_ref, app_window) = match row {
             Some(row) => (
                 normalize_exe(&row.browser.exe),
-                rule_editor_profile_ref(
-                    disc.as_ref(),
-                    container_profile_id.as_deref(),
-                    editor.profile_choice,
-                    editor.container_choice,
-                ),
+                if editor.profile_choice == MISSING_CHOICE
+                    || editor.container_choice == MISSING_CHOICE
+                {
+                    // Правка шаблона не должна незаметно перенаправлять
+                    // правило из отсутствующего профиля в обычное окно.
+                    editor
+                        .editing
+                        .and_then(|i| self.config.rules.get(i))
+                        .filter(|r| r.target == normalize_exe(&row.browser.exe))
+                        .and_then(|r| r.profile.clone())
+                } else {
+                    rule_editor_profile_ref(
+                        disc,
+                        container_profile_id,
+                        editor.profile_choice,
+                        editor.container_choice,
+                    )
+                },
                 rule_editor_app_window(
                     editor.app_window,
                     editor.action,
@@ -827,7 +847,7 @@ impl SettingsState {
             ),
             None => (String::new(), None, false),
         };
-        let rule = Rule {
+        Some(Rule {
             pattern: normalize_pattern_text(&editor.pattern),
             target,
             enabled: match editor.editing {
@@ -840,6 +860,12 @@ impl SettingsState {
             app_window,
             rewrite,
             protocol,
+        })
+    }
+
+    pub(crate) fn save_rule_editor(&mut self, editor: &RuleEditor) {
+        let Some(rule) = self.draft_rule(editor) else {
+            return;
         };
         match editor.editing {
             Some(i) => {
@@ -850,15 +876,6 @@ impl SettingsState {
             None => self.config.rules.push(rule),
         }
         self.save();
-    }
-}
-
-/// Видимая строка цели правила без суффикса (для показа при нехватке ширины).
-pub(crate) fn shown_target_text(full: &str, plain: &str, full_w: f32, max_w: f32) -> String {
-    if full_w <= max_w {
-        full.to_string()
-    } else {
-        plain.to_string()
     }
 }
 
@@ -1050,58 +1067,7 @@ impl SettingsState {
                 });
             }
             RowAction::EditRule(i) => {
-                if let Some(rule) = self.config.rules.get(i) {
-                    let choice = self
-                        .rows
-                        .iter()
-                        .position(|r| normalize_exe(&r.browser.exe) == rule.target)
-                        .map_or(0, |pos| pos + 1);
-                    let (mut profile_choice, mut container_choice) = (0usize, 0usize);
-                    if let (Some(pr), Some(disc)) =
-                        (&rule.profile, self.discovered.get(&rule.target))
-                    {
-                        if let Some(pos) = disc.profiles.iter().position(|p| p.id == pr.profile) {
-                            profile_choice = pos + 1;
-                        }
-                        if let Some(cid) = &pr.container
-                            && let Some(cpos) = disc
-                                .containers_of(&pr.profile)
-                                .iter()
-                                .position(|c| &c.id == cid)
-                        {
-                            container_choice = cpos + 1;
-                        }
-                    }
-                    let target_kind = target_kind_for_protocol(rule.protocol.as_deref());
-                    self.rule_editor = Some(RuleEditor {
-                        pattern: rule.pattern.clone(),
-                        source_exe: rule.source_exe.clone().unwrap_or_default(),
-                        choice,
-                        profile_choice,
-                        container_choice,
-                        action: rule.action,
-                        app_window: rule.app_window,
-                        target_kind,
-                        protocol_custom: rule.protocol.clone().unwrap_or_default(),
-                        rewrite_find: rule
-                            .rewrite
-                            .as_ref()
-                            .map_or_else(String::new, |rw| rw.find.clone()),
-                        rewrite_replace: rule
-                            .rewrite
-                            .as_ref()
-                            .map_or_else(String::new, |rw| rw.replace.clone()),
-                        rewrite_test: crate::url_rewrite::PROTOCOL_PRESETS
-                            .get(target_kind.wrapping_sub(1))
-                            .filter(|_| target_kind > 0)
-                            .map_or("https://example.com/old".to_string(), |preset| {
-                                preset.example.to_string()
-                            }),
-                        last_target_kind: target_kind,
-                        last_browser: rule.target.clone(),
-                        editing: Some(i),
-                    });
-                }
+                self.rule_editor = self.rule_editor_for(i);
             }
             RowAction::DeleteRule(i) => {
                 if let Some(rule) = self.config.rules.get(i) {
@@ -1478,5 +1444,132 @@ impl SettingsState {
             &browser_available_for,
         );
         TestExplanation { summary, details }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> SettingsState {
+        SettingsState::demo(1, LangCfg::En, crate::config::ThemeCfg::Dark, None, false)
+    }
+
+    #[test]
+    fn preview_uses_the_saved_target_without_mutating_the_rule() {
+        let mut s = settings();
+        let mut editor = s.rule_editor_for(0).unwrap();
+        editor.profile_choice = 2;
+        let draft = s.draft_rule(&editor).unwrap();
+        assert_eq!(
+            s.rule_summary(&draft).1.as_deref(),
+            Some("Example Browser · Personal")
+        );
+        assert_eq!(
+            s.rule_target_label(&s.config.rules[0]),
+            "Example Browser · Work"
+        );
+        s.save_rule_editor(&editor);
+        assert_eq!(s.rule_summary(&draft), s.rule_summary(&s.config.rules[0]));
+    }
+
+    #[test]
+    fn default_target_tracks_the_configured_profile_and_container_without_pinning_them() {
+        let mut s = settings();
+        let mut editor = s.rule_editor_for(0).unwrap();
+        editor.profile_choice = 0;
+        let rule = s.draft_rule(&editor).unwrap();
+        assert!(rule.profile.is_none());
+        assert_eq!(s.rule_target_label(&rule), "Example Browser · Work");
+        s.config.profiles_for_mut(&rule.target).default = None;
+        assert_eq!(s.rule_target_label(&rule), "Example Browser");
+        let norm = normalize_exe(&s.rows[1].browser.exe);
+        let id = s.discovered[&norm].profiles[0].id.clone();
+        let prefs = s.config.profiles_for_mut(&norm);
+        prefs.default_containers.push((id.clone(), "1".into()));
+        assert_eq!(s.target_label(&norm, None), "Demo Browser · Finance");
+        s.config.profiles_for_mut(&norm).default = Some(id);
+        assert_eq!(s.target_label(&norm, None), "Demo Browser · Main · Finance");
+    }
+
+    #[test]
+    fn blocked_and_protocol_rules_do_not_advertise_a_browser_launch() {
+        let s = settings();
+        assert_eq!(s.rule_summary(&s.config.rules[1]), ("Do not open", None));
+        let mut editor = s.rule_editor_for(0).unwrap();
+        editor.target_kind = 1;
+        editor.protocol_custom = "example:".into();
+        let draft = s.draft_rule(&editor).unwrap();
+        assert_eq!(
+            s.rule_summary(&draft),
+            ("Open directly", Some("example:".into()))
+        );
+        assert!(draft.profile.is_none());
+    }
+
+    #[test]
+    fn move_actions_affect_the_requested_list_only() {
+        let mut s = settings();
+        let name = s.rows[0].browser.name.clone();
+        let pattern = s.config.rules[0].pattern.clone();
+        s.apply_action(RowAction::MoveDown(0));
+        assert_eq!(s.rows[1].browser.name, name);
+        assert_eq!(s.config.rules[0].pattern, pattern);
+        s.apply_action(RowAction::MoveRuleDown(0));
+        assert_eq!(s.config.rules[1].pattern, pattern);
+        assert_eq!(s.rows[1].browser.name, name);
+    }
+
+    #[test]
+    fn editing_a_rule_keeps_an_explicit_single_firefox_profile() {
+        let mut s = settings();
+        let target = normalize_exe(&s.rows[1].browser.exe);
+        let disc = s.discovered.get_mut(&target).unwrap();
+        disc.profiles.truncate(1);
+        let id = disc.profiles[0].id.clone();
+        disc.single_profile = Some(id.clone());
+        s.config.rules[0].target = target;
+        for container in [None, Some("1".to_string())] {
+            let original = crate::rules::ProfileRef {
+                profile: id.clone(),
+                container,
+            };
+            s.config.rules[0].profile = Some(original.clone());
+            let mut editor = s.rule_editor_for(0).unwrap();
+            assert_eq!(editor.profile_choice, 1);
+            editor.pattern = "new.example.com".into();
+            let draft = s.draft_rule(&editor).unwrap();
+            assert_eq!(draft.profile.as_ref(), Some(&original));
+            s.save_rule_editor(&editor);
+            assert_eq!(s.config.rules[0].profile, Some(original));
+        }
+    }
+
+    #[test]
+    fn editing_pattern_keeps_a_missing_destination_until_explicitly_reset() {
+        for (profile, container, message) in [
+            ("missing", None, "Profile not found"),
+            ("Default", Some("missing"), "Container not found"),
+        ] {
+            let mut s = settings();
+            let original = crate::rules::ProfileRef {
+                profile: profile.into(),
+                container: container.map(str::to_string),
+            };
+            s.config.rules[0].profile = Some(original.clone());
+            let mut e = s.rule_editor_for(0).unwrap();
+            e.pattern = "new.example.com".into();
+            assert!(
+                s.rule_summary(&s.draft_rule(&e).unwrap())
+                    .1
+                    .unwrap()
+                    .contains(message)
+            );
+            s.save_rule_editor(&e);
+            assert_eq!(s.config.rules[0].profile, Some(original));
+            e.profile_choice = 0;
+            e.container_choice = 0;
+            assert_eq!(s.draft_rule(&e).unwrap().profile, None);
+        }
     }
 }

@@ -13,6 +13,19 @@ pub(crate) const TIE_LINE_MAX_CHARS: usize = 56;
 
 pub(crate) const SHOT_SAVE_ERROR: &str = "The system cannot find the path specified. (os error 3)";
 
+const REMEMBER_SITE_HELP: &str =
+    "После открытия Switcheroo сохранит правило для этого сайта. Изменить его можно в настройках.";
+const REMEMBER_FOLDER_HELP: &str = "После открытия файла правило охватит эту папку и все подпапки. Управление: «Правила» → «Папки».";
+
+pub(crate) fn remember_help(lang: LangCfg, folder: bool) -> &'static str {
+    let key = if folder {
+        REMEMBER_FOLDER_HELP
+    } else {
+        REMEMBER_SITE_HELP
+    };
+    tr_key(lang, key)
+}
+
 pub(crate) fn text(lang: LangCfg, key: &str) -> &str {
     match lang {
         LangCfg::Ru => key,
@@ -45,6 +58,8 @@ const STRINGS: &[(&str, &str)] = &[
     ("Открыть настройки", "Open Settings"),
     ("Настройки", "Settings"),
     ("Путь не найден", "Path not found"),
+    ("Профиль не найден", "Profile not found"),
+    ("Контейнер не найден", "Container not found"),
     ("По умолчанию", "Default"),
     ("Не удалось открыть ссылку", "Could not open the link"),
     ("Повторить", "Retry"),
@@ -82,6 +97,18 @@ const STRINGS: &[(&str, &str)] = &[
     ("клавиша", "key"),
     ("Основной", "Default profile"),
     ("Поиск", "Search"),
+    ("Закрепить поверх всех", "Keep on top"),
+    ("Открепить окно", "Unpin window"),
+    ("Подробнее: запоминание", "Details: remember my choice"),
+    ("Скрыть пояснение", "Hide details"),
+    (
+        REMEMBER_SITE_HELP,
+        "After opening the link, Switcheroo saves a rule for this site. You can edit it in Settings.",
+    ),
+    (
+        REMEMBER_FOLDER_HELP,
+        "Once the file opens, the rule covers this folder and its subfolders. Manage it under Rules → Folders.",
+    ),
     ("Ничего не найдено", "Nothing found"),
     ("Попробуйте другой запрос.", "Try a different search."),
     ("Очистить", "Clear"),
@@ -370,6 +397,45 @@ pub(crate) fn count_label(lang: LangCfg, kind: CountKind, n: usize) -> String {
         },
     };
     format!("{n} {}", text(lang, form))
+}
+
+/// Явная цель правила или текущая цель запуска при выборе «По умолчанию».
+/// В предпросмотр запоминания передаём только сохраняемые поля, без настроек.
+pub(crate) fn destination_label(
+    lang: LangCfg,
+    browser: &str,
+    disc: Option<&crate::profiles::Discovered>,
+    profile: Option<&crate::rules::ProfileRef>,
+    prefs: Option<&crate::config::BrowserProfiles>,
+) -> String {
+    use crate::profiles::{effective_default_profile, resolve_rule};
+    let mut parts = vec![browser];
+    if let Some(pr) = profile {
+        if let Some(found) = disc.and_then(|d| d.profile_by_id(&pr.profile)) {
+            parts.push(&found.name);
+        } else if !disc.is_some_and(|d| d.single_profile.as_ref() == Some(&pr.profile)) {
+            // У одиночного профиля Firefox есть путь, но нет имени в списке.
+            parts.push(text(lang, "Профиль не найден"));
+        }
+        if let Some(cid) = &pr.container {
+            parts.push(
+                disc.and_then(|d| d.container_by_id(&pr.profile, cid))
+                    .map_or_else(|| text(lang, "Контейнер не найден"), |c| c.name.as_str()),
+            );
+        }
+    } else if let (Some(disc), Some(prefs)) = (disc, prefs) {
+        let (_, launch) = resolve_rule(&crate::synthetic_rule("", None), disc, Some(prefs));
+        if !launch.args.is_empty()
+            && let Some(found) = effective_default_profile(disc, Some(prefs))
+        {
+            parts.push(&found.name);
+        }
+        if let Some(container) = launch.container_name.as_deref() {
+            parts.push(container);
+        }
+        return parts.join(" · ");
+    }
+    parts.join(" · ")
 }
 
 /// Текст поиска одного выбора одной строкой в нижнем регистре: имя браузера,
@@ -725,10 +791,14 @@ pub(crate) fn demo_discovered() -> std::collections::HashMap<String, crate::prof
 }
 
 pub(crate) fn demo_picker_config() -> Settings {
-    crate::config::Settings {
+    let mut config = crate::config::Settings {
         language: LangCfg::Ru,
         ..crate::config::Settings::default()
-    }
+    };
+    config
+        .profiles_for_mut(&crate::browsers::normalize_exe(&demo_browsers()[0].exe))
+        .default = Some("Default".into());
+    config
 }
 
 pub(crate) fn normalize_path_for_demo(path: &str) -> String {

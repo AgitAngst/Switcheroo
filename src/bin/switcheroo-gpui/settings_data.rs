@@ -38,6 +38,7 @@ const STRINGS: &[(&str, &str)] = &[
     ("Браузеры", "Browsers"),
     ("Правила", "Rules"),
     ("Настройки", "Settings"),
+    ("К выбору браузера", "Back to picker"),
     ("Разделы настроек", "Settings sections"),
     ("Сайты", "Sites"),
     ("Папки", "Folders"),
@@ -168,8 +169,8 @@ const STRINGS: &[(&str, &str)] = &[
     ("Проверка замены", "Rewrite test"),
     ("Пример адреса", "Example address"),
     (
-        "Буквальная замена по всему адресу после выбора правила; регулярные выражения недоступны: нет разрешённой зависимости.",
-        "Literal replacement over the whole address after the rule is chosen; regular expressions are unavailable: no approved dependency.",
+        "Заменяются все вхождения текста в адресе. Регулярные выражения не поддерживаются.",
+        "Every occurrence of the text in the address is replaced. Regular expressions are not supported.",
     ),
     ("Результат: {}", "Result: {}"),
     ("Замена не сработала: {}", "Rewrite did not apply: {}"),
@@ -352,8 +353,8 @@ const STRINGS: &[(&str, &str)] = &[
     ),
     ("Удалить правило «{}»?", "Delete the rule \"{}\"?"),
     (
-        "Правило перестанет открывать сайт сразу в браузере.",
-        "The rule will stop opening the site directly in its browser.",
+        "При следующем открытии ссылки это правило не будет учитываться.",
+        "This rule will no longer apply when you open a link.",
     ),
     (
         "Выбор браузера для Windows: какой браузер откроет ссылку",
@@ -764,6 +765,10 @@ pub(crate) struct BrowserEditor {
     /// Нормализованный exe редактируемой записи; `None` — новая.
     pub(crate) editing: Option<String>,
 }
+
+/// Пункт списка для сохранённой цели, которой нет в текущем обнаружении.
+/// Нулевой пункт имеет другое значение: убрать явную привязку.
+pub(crate) const MISSING_CHOICE: usize = usize::MAX;
 
 #[derive(Debug, Clone)]
 pub(crate) struct RuleEditor {
@@ -1526,7 +1531,7 @@ pub(crate) fn demo_config() -> Settings {
         }],
         rules: vec![
             Rule {
-                pattern: "ru.youtube.com".to_string(),
+                pattern: "work.example.com".to_string(),
                 target: norm(0),
                 enabled: true,
                 profile: Some(crate::rules::ProfileRef {
@@ -1540,7 +1545,7 @@ pub(crate) fn demo_config() -> Settings {
                 protocol: None,
             },
             Rule {
-                pattern: "us.youtube.com".to_string(),
+                pattern: "ads.example.com".to_string(),
                 target: offline.clone(),
                 enabled: true,
                 profile: None,
@@ -1551,7 +1556,7 @@ pub(crate) fn demo_config() -> Settings {
                 protocol: None,
             },
             Rule {
-                pattern: "youtube.com".to_string(),
+                pattern: "example.com".to_string(),
                 target: norm(2),
                 enabled: true,
                 profile: None,

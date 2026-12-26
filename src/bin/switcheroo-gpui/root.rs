@@ -28,6 +28,7 @@ pub(crate) struct RootView {
     mode: Mode,
     picker: Option<Entity<PickerView>>,
     settings: Option<Entity<SettingsView>>,
+    demo_settings_at_entry: Option<Settings>,
     picker_slot: PickerRootSlot,
     settings_slot: PickerRootSlot,
     settings_self_slot: Rc<RefCell<Option<anvil_gpui::gpui::WeakEntity<SettingsView>>>>,
@@ -93,6 +94,7 @@ impl RootView {
             mode,
             picker,
             settings,
+            demo_settings_at_entry: None,
             picker_slot,
             settings_slot,
             settings_self_slot,
@@ -200,13 +202,33 @@ impl RootView {
             });
             *self.settings_self_slot.borrow_mut() = Some(entity.downgrade());
             self.settings = Some(entity);
+        } else if let Some(settings) = &self.settings {
+            // При повторном входе SettingsView::new уже не вызывается.
+            settings.update(cx, |view, cx| {
+                view.from_picker = true;
+                if let Some(tab) = view.tab_handles.get(view.state.tab) {
+                    tab.focus(window, cx);
+                }
+                cx.notify();
+            });
         }
         self.mode = Mode::Settings;
         let zoom = KitSettings::of(cx).zoom.factor();
+        // Сцены настроек и выбора имеют разные демонстрационные данные.
+        if self.demo {
+            self.demo_settings_at_entry = self
+                .settings
+                .as_ref()
+                .map(|s| s.read(cx).state.config.clone());
+        }
         let h = self
             .settings
             .as_ref()
-            .map(|s| s.read(cx).state.config.settings_window_height())
+            .map(|s| {
+                let view = s.read(cx);
+                view.fit_applied_h
+                    .unwrap_or_else(|| view.state.config.settings_window_height())
+            })
             .unwrap_or(420.0);
         // Сохранённая высота — по содержимому; окно = содержимое + шапка.
         let h = crate::model::window_h_with_titlebar(h);
@@ -214,25 +236,12 @@ impl RootView {
         cx.notify();
     }
 
-    pub(crate) fn back_to_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Пустой пикер после починки в настройках: перемаршрутизировать свежим списком.
-        let picker_empty = self
-            .picker
-            .as_ref()
-            .is_some_and(|p| p.read(cx).state.empty_reason.is_some());
-        if picker_empty
-            && !self.demo
-            && let Some((raw, source, force)) = self.rebuild.clone()
-        {
-            self.picker = Some(crate::make_picker_entity(
-                raw,
-                source,
-                force,
-                self.picker_slot.clone(),
-                window,
-                cx,
-            ));
-        }
+    pub(crate) fn back_to_picker(
+        &mut self,
+        settings: &SettingsState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.picker.is_none() {
             let Some((raw, source, force)) = self.rebuild.clone() else {
                 return;
@@ -250,7 +259,25 @@ impl RootView {
         // Фокус остался на снятых элементах настроек — вернуть начальному
         // фокусу пикера, иначе Esc/стрелки после возврата мертвы.
         if let Some(picker) = &self.picker {
-            picker.update(cx, |view, cx| view.restore_focus(window, cx));
+            let changed = self
+                .demo_settings_at_entry
+                .take()
+                .is_none_or(|before| before != settings.config);
+            picker.update(cx, |view, cx| {
+                if settings.save_error.is_none() && changed {
+                    view.state.refresh_destinations(settings);
+                }
+                let (width, height, _, _) = view.state.window_plan();
+                let zoom = view.state.zoom;
+                anvil_gpui::window::resize_window(
+                    window,
+                    size(
+                        px(width * zoom),
+                        px(crate::model::window_h_with_titlebar(height) * zoom),
+                    ),
+                );
+                view.restore_focus(window, cx);
+            });
         }
         cx.notify();
     }

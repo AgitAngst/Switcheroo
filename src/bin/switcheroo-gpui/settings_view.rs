@@ -16,7 +16,7 @@ use anvil_gpui::gpui::{
     App, Context, ElementId, Entity, FocusHandle, Hsla, KeyDownEvent, Pixels, ScrollHandle,
     Subscription, WeakEntity, Window, div, px,
 };
-use anvil_gpui::menu::MenuState;
+use anvil_gpui::menu::{MenuKey, MenuState, menu_key};
 use anvil_gpui::motion::{LEAVE, Motion, duration as motion_duration};
 use anvil_gpui::palette::Palette;
 use anvil_gpui::rows_ext::RasterIcon;
@@ -30,7 +30,7 @@ use crate::browsers::normalize_exe;
 use crate::config::{LangCfg, ThemeCfg};
 use crate::rules::RuleAction;
 use crate::settings_data::{
-    BrowserEditor, CaptureDecision, DataConfirm, DeleteKind, HELP_JOURNAL, RowAction, RuleEditor,
+    BrowserEditor, CaptureDecision, DataConfirm, DeleteKind, HELP_JOURNAL, RuleEditor,
     capture_decision_gpui, text,
 };
 use crate::settings_model::{HelpTopic, SettingsState};
@@ -59,19 +59,41 @@ pub(crate) struct SelectCtl {
     pub(crate) focus: FocusHandle,
     pub(crate) panel: FocusHandle,
     pub(crate) items: Vec<FocusHandle>,
+    enabled: Vec<usize>,
     pub(crate) menu_id: &'static str,
 }
 
 impl SelectCtl {
-    fn new(cx: &mut Context<SettingsView>, id: &'static str, max_items: usize) -> SelectCtl {
+    fn new(cx: &mut Context<SettingsView>, id: &'static str) -> SelectCtl {
+        let focus = tab_stop_handle(cx);
+        let mut state = MenuState::new();
+        state.bind_trigger_focus(focus.clone());
         SelectCtl {
-            state: MenuState::new(),
-            focus: tab_stop_handle(cx),
+            state,
+            focus,
             panel: cx.focus_handle(),
-            items: (0..max_items.max(1)).map(|_| cx.focus_handle()).collect(),
+            items: Vec::new(),
+            enabled: Vec::new(),
             menu_id: Box::leak(format!("{id}-list").into_boxed_str()),
         }
     }
+}
+
+fn menu_target(enabled: &[usize], current: Option<usize>, key: MenuKey) -> Option<usize> {
+    let pos = current.and_then(|i| enabled.iter().position(|&item| item == i));
+    match key {
+        MenuKey::First => enabled.first(),
+        MenuKey::Last => enabled.last(),
+        MenuKey::Next => pos
+            .and_then(|i| enabled.get(i + 1))
+            .or_else(|| enabled.first()),
+        MenuKey::Prev => pos
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| enabled.get(i))
+            .or_else(|| enabled.last()),
+        MenuKey::Close | MenuKey::CloseTab => None,
+    }
+    .copied()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +109,9 @@ pub(crate) struct BrowserInputs {
 }
 
 pub(crate) struct RuleInputs {
+    pub(crate) key_guard: Option<Subscription>,
+    pub(crate) scroll: ScrollHandle,
+    pub(crate) last_focus: Option<FocusHandle>,
     pub(crate) pattern: Entity<TextInput>,
     pub(crate) source: Entity<TextInput>,
     pub(crate) protocol: Entity<TextInput>,
@@ -140,7 +165,6 @@ pub(crate) struct SettingsView {
     pub(crate) show_help_dialog: bool,
     pub(crate) row_menu_state: MenuState,
     pub(crate) row_menu_target: Option<MenuTarget>,
-    pub(crate) row_menu_actions: Vec<RowAction>,
     pub(crate) row_menu_items: Vec<FocusHandle>,
     pub(crate) row_menu_container: FocusHandle,
     pub(crate) row_trigger_focus: Option<FocusHandle>,
@@ -250,7 +274,7 @@ impl SettingsView {
             "rule-container",
             "rule-action",
         ] {
-            selects.insert(id, SelectCtl::new(cx, id, 48));
+            selects.insert(id, SelectCtl::new(cx, id));
         }
         let browser_dialog_state = DialogState::new();
         let rule_dialog_state = DialogState::new();
@@ -260,7 +284,6 @@ impl SettingsView {
         let help_dialog_state = DialogState::new();
         let guards = vec![
             install_key_guard(browser_dialog_state.clone(), cx),
-            install_key_guard(rule_dialog_state.clone(), cx),
             install_key_guard(delete_dialog_state.clone(), cx),
             install_key_guard(data_dialog_state.clone(), cx),
             install_key_guard(about_dialog_state.clone(), cx),
@@ -300,8 +323,7 @@ impl SettingsView {
             show_help_dialog: false,
             row_menu_state: MenuState::new(),
             row_menu_target: None,
-            row_menu_actions: Vec::new(),
-            row_menu_items: (0..4).map(|_| cx.focus_handle()).collect(),
+            row_menu_items: (0..5).map(|_| cx.focus_handle()).collect(),
             row_menu_container: cx.focus_handle(),
             row_trigger_focus: None,
             icons: HashMap::new(),
@@ -462,6 +484,11 @@ impl SettingsView {
             self.row_menu_state.begin_close();
             if let Some(ctl) = self.selects.get_mut(ctl_id) {
                 ctl.state.set_open(true);
+                ctl.enabled = options
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, option)| option.is_enabled().then_some(i))
+                    .collect();
                 let items = ctl.items.clone();
                 let scroll = ctl.state.scroll_handle();
                 focus_open_item(&options, &selected, &items, Some(&scroll), window, cx);
@@ -516,7 +543,8 @@ impl SettingsView {
         let ctl = self
             .selects
             .entry(ctl_id)
-            .or_insert_with(|| SelectCtl::new(cx, ctl_id, 48));
+            .or_insert_with(|| SelectCtl::new(cx, ctl_id));
+        ctl.items.resize_with(options.len(), || cx.focus_handle());
         let focus = ctl.focus.clone();
         let items = ctl.items.clone();
         let panel = ctl.panel.clone();
@@ -682,7 +710,7 @@ impl SettingsView {
             cx,
             "rule-editor-pattern",
             text(lang, "Шаблон"),
-            "youtube.com",
+            "example.com",
             &editor.pattern,
             |e, v| e.pattern = v,
         );
@@ -727,6 +755,9 @@ impl SettingsView {
             |e, v| e.rewrite_test = v,
         );
         self.rule_inputs = Some(RuleInputs {
+            key_guard: None,
+            scroll: ScrollHandle::new(),
+            last_focus: None,
             pattern: pattern_input,
             source: source_input,
             protocol: protocol_input,
@@ -758,23 +789,10 @@ impl SettingsView {
                 self.open_browser_editor(ed, window, cx);
             }
             DialogKind::RuleEditor => {
-                let ed = RuleEditor {
-                    pattern: String::new(),
-                    source_exe: String::new(),
-                    choice: 0,
-                    profile_choice: 0,
-                    container_choice: 0,
-                    action: RuleAction::Open,
-                    app_window: false,
-                    target_kind: 0,
-                    protocol_custom: String::new(),
-                    rewrite_find: String::new(),
-                    rewrite_replace: String::new(),
-                    rewrite_test: "https://example.com/old".to_string(),
-                    last_target_kind: 0,
-                    last_browser: String::new(),
-                    editing: None,
-                };
+                let ed = self
+                    .state
+                    .rule_editor_for(0)
+                    .unwrap_or_else(new_rule_editor);
                 self.open_rule_editor(ed, window, cx);
             }
             DialogKind::DeleteBrowser => {
@@ -836,6 +854,14 @@ impl SettingsView {
     }
 
     pub(crate) fn close_rule_dialog(&mut self) {
+        for (_, ctl) in self
+            .selects
+            .iter_mut()
+            .filter(|(id, _)| id.starts_with("rule-"))
+        {
+            ctl.state.begin_close();
+            ctl.state.finish_close();
+        }
         self.show_rule_dialog = false;
         self.state.rule_editor = None;
         self.rule_inputs = None;
@@ -914,23 +940,81 @@ impl SettingsView {
         cx.notify();
     }
 
+    pub(crate) fn return_to_picker(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(slot) = self.root_slot.borrow().clone() {
+            let _ = slot.update(cx, |root, cx| root.back_to_picker(&self.state, window, cx));
+        }
+    }
+
+    /// В этой версии Anvil стрелку обрабатывают и пункт, и его панель:
+    /// второй обработчик снова выбирает край. Один переход до всплытия.
+    pub(crate) fn capture_menu_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = menu_key(&event.keystroke.key) else {
+            return;
+        };
+        let (items, scroll, enabled) =
+            if let Some((&id, ctl)) = self.selects.iter().find(|(_, ctl)| ctl.state.is_open()) {
+                if key == MenuKey::Close {
+                    self.close_select(id, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                (&ctl.items, ctl.state.scroll_handle(), ctl.enabled.clone())
+            } else if self.row_menu_state.is_open()
+                && let Some(target) = &self.row_menu_target
+            {
+                if key == MenuKey::Close {
+                    self.close_row_menu(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                let (entries, _) = self.row_menu_entries(target);
+                let enabled = entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, e)| e.is_enabled().then_some(i))
+                    .collect();
+                (
+                    &self.row_menu_items,
+                    self.row_menu_state.scroll_handle(),
+                    enabled,
+                )
+            } else {
+                return;
+            };
+        let current = items.iter().position(|h| h.is_focused(window));
+        if let Some(index) = menu_target(&enabled, current, key)
+            && let Some(handle) = items.get(index)
+        {
+            // В колонке Anvil перед каждым следующим пунктом есть зазор.
+            scroll.scroll_to_item(index * 2);
+            handle.focus(window, cx);
+        }
+        cx.stop_propagation();
+    }
+
     pub(crate) fn on_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.state.clipboard_capture {
+        if self.any_dialog_open()
+            || self.row_menu_state.is_visible()
+            || self.selects.values().any(|ctl| ctl.state.is_open())
+        {
             return;
         }
-        if self.show_browser_dialog
-            || self.show_rule_dialog
-            || self.state.delete_confirm.is_some()
-            || self.state.data_confirm.is_some()
-            || self.state.about_open
-            || self.show_help_dialog
-            || self.help_dialog_state.is_open()
-        {
+        if !self.state.clipboard_capture {
+            if self.from_picker && event.keystroke.key == "escape" {
+                self.return_to_picker(window, cx);
+                cx.stop_propagation();
+            }
             return;
         }
         let ks = &event.keystroke;
@@ -1018,5 +1102,20 @@ impl DialogKind {
             Some("help") => DialogKind::Help,
             _ => DialogKind::None,
         }
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    #[test]
+    fn menu_step_skips_disabled_and_separator_and_wraps() {
+        let enabled = [0, 2, 4];
+        assert_eq!(menu_target(&enabled, Some(0), MenuKey::Next), Some(2));
+        assert_eq!(menu_target(&enabled, Some(0), MenuKey::Prev), Some(4));
+        assert_eq!(menu_target(&enabled, Some(4), MenuKey::Next), Some(0));
+        assert_eq!(menu_target(&enabled, None, MenuKey::Last), Some(4));
+        assert_eq!(menu_target(&[], None, MenuKey::Next), None);
     }
 }

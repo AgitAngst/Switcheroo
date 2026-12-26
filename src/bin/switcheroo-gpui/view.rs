@@ -53,34 +53,25 @@ fn sub_indent(kind: ChoiceKind, icon_slot: f32) -> f32 {
     }
 }
 
-fn mono_budget(text_width: f32, statuses: f32, advance: f32) -> usize {
-    use anvil_gpui::rows_ext::{DETAIL_MONO_GAP, DETAIL_MONO_MAX_W};
-    let available = (text_width - statuses).min(DETAIL_MONO_MAX_W) - DETAIL_MONO_GAP;
-    (available / advance.max(1.0)).floor() as usize
-}
-
-fn measured_width(window: &Window, text: &str, role: TextRole) -> f32 {
-    let run = anvil_gpui::gpui::TextRun {
-        len: text.len(),
-        font: role.font(),
-        ..Default::default()
-    };
-    let line =
-        window
-            .text_system()
-            .shape_line(text.to_owned().into(), role.size_px(), &[run], None);
-    f32::from(line.width)
+fn selection_palette(mut palette: Palette, selected: bool) -> Palette {
+    if selected && palette.border_strong != palette.text {
+        palette.raised = palette.soft(palette.accent);
+    }
+    palette
 }
 
 /// Действие клика/активации — одно ядро для мыши, a11y и клавиатуры.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ClickAction {
     Pencil,
+    Pin,
+    Search,
     Gear,
     Cleaned,
     LinkMode,
     TieToggle,
     Remember,
+    RememberInfo,
     HelpOpen,
     EmptySettings,
     ErrorRetry,
@@ -120,7 +111,6 @@ struct RowModel {
     digit: Option<usize>,
     name: String,
     details: Vec<(String, Tone)>,
-    mono: Option<String>,
     has_expand: bool,
     expanded: bool,
     expand_label: String,
@@ -133,7 +123,6 @@ struct RowModel {
     icon_slot: bool,
     base_h: f32,
     name_size: f32,
-    digit_label: Option<String>,
     secondary_name: Option<String>,
 }
 
@@ -266,6 +255,8 @@ pub(crate) struct PickerView {
     root_slot: crate::settings_view::RootSlot,
     root_focus: FocusHandle,
     focus_pencil: FocusHandle,
+    focus_pin: FocusHandle,
+    focus_search_btn: FocusHandle,
     focus_gear: FocusHandle,
     focus_cleaned: FocusHandle,
     focus_link_mode: FocusHandle,
@@ -273,6 +264,7 @@ pub(crate) struct PickerView {
     focus_search: FocusHandle,
     focus_url: FocusHandle,
     focus_remember: FocusHandle,
+    focus_remember_info: FocusHandle,
     focus_help_btn: FocusHandle,
     focus_empty_settings: FocusHandle,
     focus_error_retry: FocusHandle,
@@ -296,19 +288,19 @@ pub(crate) struct PickerView {
     favicon_key: String,
     favicon_rgba: Option<Vec<u8>>,
     favicon_gen: u64,
+    /// Для сохранения позиции при закрытии крестиком, когда Window уже недоступно.
+    #[cfg(windows)]
+    hwnd: Option<isize>,
     updater: Option<crate::updater::Updater>,
     update_restart_error: Option<String>,
 }
 
+#[cfg(windows)]
 impl Drop for PickerView {
     fn drop(&mut self) {
         // Любое закрытие окна (X/Alt+F4/IPC-смена адреса) — как run_exit у egui:
         // позиция Last сохраняется и без явного close_window.
-        Self::record_last_position_hwnd(
-            self.state.hwnd,
-            self.state.demo,
-            self.state.config.picker_position,
-        );
+        self.record_last_position(self.hwnd);
     }
 }
 
@@ -320,14 +312,11 @@ impl PickerView {
         cx: &mut Context<Self>,
     ) -> Self {
         let palette = current_palette(cx, window);
-        let mut state = state;
-        #[cfg(windows)]
-        {
-            state.hwnd = anvil_gpui::taskbar::window_handle(window);
-        }
         let lang = state.lang;
         let root_focus = cx.focus_handle();
         let focus_pencil = tab_stop_handle(cx);
+        let focus_pin = tab_stop_handle(cx);
+        let focus_search_btn = tab_stop_handle(cx);
         let focus_gear = tab_stop_handle(cx);
         let focus_cleaned = tab_stop_handle(cx);
         let focus_link_mode = tab_stop_handle(cx);
@@ -335,6 +324,7 @@ impl PickerView {
         let focus_search = tab_stop_handle(cx);
         let focus_url = tab_stop_handle(cx);
         let focus_remember = tab_stop_handle(cx);
+        let focus_remember_info = tab_stop_handle(cx);
         let focus_help_btn = tab_stop_handle(cx);
         let focus_empty_settings = tab_stop_handle(cx);
         let focus_error_retry = tab_stop_handle(cx);
@@ -370,7 +360,7 @@ impl PickerView {
             })
             .on_submit(move |_value, window, cx| {
                 let _ = weak_search_submit.update(cx, |view, cx| {
-                    if view.state.search_visible() {
+                    if view.state.search_visible() && view.state.selection_visible() {
                         let sel = view.state.selected;
                         view.confirm(sel, false, true, window, cx);
                     }
@@ -398,9 +388,13 @@ impl PickerView {
 
         let mut view = PickerView {
             state,
+            #[cfg(windows)]
+            hwnd: anvil_gpui::taskbar::window_handle(window),
             root_slot,
             root_focus,
             focus_pencil,
+            focus_pin,
+            focus_search_btn,
             focus_gear,
             focus_cleaned,
             focus_link_mode,
@@ -408,6 +402,7 @@ impl PickerView {
             focus_search,
             focus_url,
             focus_remember,
+            focus_remember_info,
             focus_help_btn,
             focus_empty_settings,
             focus_error_retry,
@@ -474,7 +469,7 @@ impl PickerView {
             })
             .detach();
         }
-        view.ensure_row_focus(cx);
+        view.ensure_row_focus(window, cx);
         if view.state.favicon_seed {
             let rgba = synthetic_favicon_rgba();
             favicon::seed_favicon(&view.state.url, rgba.clone());
@@ -490,8 +485,18 @@ impl PickerView {
     /// Вернуть фокус начальному элементу пикера (вызов из RootView после
     /// возврата из настроек стрелкой: без этого Esc пикера недостижим,
     /// фокус остаётся на снятых элементах настроек).
-    pub(crate) fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_row_focus(window, cx);
+        if let Some(pos) = self
+            .state
+            .filtered()
+            .iter()
+            .position(|&i| i == self.state.selected)
+        {
+            self.list_scroll.scroll_to_item(pos);
+        }
         self.initial_focus(window, cx);
+        cx.notify();
     }
 
     fn initial_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -613,12 +618,25 @@ impl PickerView {
         );
     }
 
-    fn ensure_row_focus(&mut self, cx: &mut Context<Self>) {
+    fn ensure_row_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for choice in &self.state.choices {
             let key = PickerState::row_key(choice);
-            self.row_focus
-                .entry(key)
-                .or_insert_with(|| tab_stop_handle(cx));
+            self.row_focus.entry(key).or_insert_with(|| {
+                let focus = tab_stop_handle(cx);
+                // Tab меняет цель Enter так же, как стрелки. После раскрытия
+                // индексы сдвигаются, поэтому ищем строку в текущем списке.
+                cx.on_focus(&focus, window, |this, window, cx| {
+                    if let Some(idx) = this.focused_row_index(window)
+                        && let Some(pos) = this.state.filtered().iter().position(|&i| i == idx)
+                    {
+                        this.state.selected = idx;
+                        this.list_scroll.scroll_to_item(pos);
+                        cx.notify();
+                    }
+                })
+                .detach();
+                focus
+            });
         }
     }
 
@@ -786,52 +804,27 @@ impl PickerView {
     }
 
     fn close_window(&mut self, window: &mut Window) {
-        self.record_last_position(window);
+        #[cfg(windows)]
+        self.record_last_position(anvil_gpui::taskbar::window_handle(window));
         window.remove_window();
     }
 
-    fn record_last_position_hwnd(
-        hwnd: Option<isize>,
-        demo: bool,
-        position: crate::config::PickerPosition,
-    ) {
-        if demo || position != crate::config::PickerPosition::Last {
-            return;
-        }
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::Foundation::RECT;
-            use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
-            if let Some(hwnd) = hwnd {
-                let mut rect = RECT::default();
-                if unsafe { GetWindowRect(hwnd as _, &mut rect) } != 0
-                    && let Err(err) =
-                        crate::config::Settings::record_picker_last_position([rect.left, rect.top])
-                {
-                    eprintln!("switcheroo-gpui: could not save picker position: {err}");
-                }
-            }
-        }
-    }
-
-    fn record_last_position(&self, window: &mut Window) {
+    #[cfg(windows)]
+    fn record_last_position(&self, hwnd: Option<isize>) {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
         if self.state.demo
             || self.state.config.picker_position != crate::config::PickerPosition::Last
         {
             return;
         }
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::Foundation::RECT;
-            use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
-            if let Some(hwnd) = anvil_gpui::taskbar::window_handle(window) {
-                let mut rect = RECT::default();
-                if unsafe { GetWindowRect(hwnd as _, &mut rect) } != 0
-                    && let Err(err) =
-                        crate::config::Settings::record_picker_last_position([rect.left, rect.top])
-                {
-                    eprintln!("switcheroo-gpui: could not save picker position: {err}");
-                }
+        if let Some(hwnd) = hwnd {
+            let mut rect = RECT::default();
+            if unsafe { GetWindowRect(hwnd as _, &mut rect) } != 0
+                && let Err(err) =
+                    crate::config::Settings::record_picker_last_position([rect.left, rect.top])
+            {
+                eprintln!("switcheroo-gpui: could not save picker position: {err}");
             }
         }
     }
@@ -848,6 +841,21 @@ impl PickerView {
                 self.start_url_edit(window, cx);
             }
             ClickAction::Gear => self.open_settings_action(window, cx),
+            ClickAction::Search => {
+                if !self.state.browsers.is_empty() {
+                    self.state.search_active = true;
+                    self.focus_search.focus(window, cx);
+                    cx.notify();
+                }
+            }
+            ClickAction::Pin => {
+                let on = toggled_topmost(window_is_topmost(window), self.state.pinned);
+                match anvil_gpui::window::set_always_on_top(window, on) {
+                    Ok(()) => self.state.pinned = on,
+                    Err(err) => eprintln!("switcheroo-gpui: always on top not applied: {err}"),
+                }
+                cx.notify();
+            }
             ClickAction::Cleaned => {
                 if !self.state.editing_url && !self.state.open_wrapper {
                     self.state.staged_launch = None;
@@ -869,6 +877,10 @@ impl PickerView {
             }
             ClickAction::Remember => {
                 self.state.remember = !self.state.remember;
+                cx.notify();
+            }
+            ClickAction::RememberInfo => {
+                self.state.remember_info = !self.state.remember_info;
                 cx.notify();
             }
             ClickAction::HelpOpen => {
@@ -935,7 +947,7 @@ impl PickerView {
                     }
                 }
                 self.state.rebuild_choices();
-                self.ensure_row_focus(cx);
+                self.ensure_row_focus(window, cx);
                 cx.notify();
             }
             ClickAction::RowFolder(idx) => {
@@ -1274,9 +1286,7 @@ impl PickerView {
             eprintln!("switcheroo-gpui: could not save recent choice: {err}");
         }
         if self.state.remember && self.state.remember_visible_flag {
-            let disc = self.state.discovered.get(norm).cloned().unwrap_or_default();
-            let prefs = self.state.config.profiles_for(norm).cloned();
-            let stored = profiles::stored_profile_ref(choice, &disc, prefs.as_ref());
+            let stored = self.state.remembered_profile(choice, norm);
             let browser_exe = self
                 .state
                 .browsers
@@ -1328,11 +1338,14 @@ impl PickerView {
     fn any_button_focused(&self, window: &Window) -> bool {
         [
             &self.focus_pencil,
+            &self.focus_pin,
+            &self.focus_search_btn,
             &self.focus_gear,
             &self.focus_cleaned,
             &self.focus_link_mode,
             &self.focus_tie,
             &self.focus_remember,
+            &self.focus_remember_info,
             &self.focus_help_btn,
             &self.focus_empty_settings,
             &self.focus_error_retry,
@@ -1418,24 +1431,12 @@ impl PickerView {
             return;
         }
         if ctrl && !alt && matches!(key, "f" | "k") {
-            if !self.state.browsers.is_empty() {
-                self.state.search_active = true;
-                self.focus_search.focus(window, cx);
-                cx.notify();
-            }
+            self.handle_action(ClickAction::Search, window, cx);
             cx.stop_propagation();
             return;
         }
         if key == "f1" {
-            // Вести переключение от фактического WS_EX_TOPMOST окна, а не
-            // от флага вслепую: флаг обязан совпадать с созданным окном
-            // (pinned=true при always_on_top), но сверка со стилем чинит
-            // любое расхождение с первого же нажатия.
-            let on = toggled_topmost(window_is_topmost(window), self.state.pinned);
-            match anvil_gpui::window::set_always_on_top(window, on) {
-                Ok(()) => self.state.pinned = on,
-                Err(err) => eprintln!("switcheroo-gpui: always on top not applied: {err}"),
-            }
+            self.handle_action(ClickAction::Pin, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1478,7 +1479,7 @@ impl PickerView {
             let idx = self
                 .focused_row_index(window)
                 .unwrap_or(self.state.selected);
-            if self.state.error.is_some() {
+            if self.state.error.is_some() || !self.state.filtered().contains(&idx) {
                 return;
             }
             self.confirm(idx, false, true, window, cx);
@@ -1600,7 +1601,6 @@ impl PickerView {
         let mut has_expand = false;
         let mut expanded = false;
         let mut expand_label = tr_key(lang, "Профили").to_string();
-        let mut mono = None;
         let icon;
         let mut icon_slot = false;
         let mut base_h = density.browser_h;
@@ -1611,8 +1611,8 @@ impl PickerView {
         let is_browser = choice.kind == ChoiceKind::Browser;
         match choice.kind {
             ChoiceKind::Browser => {
-                name = browser.name.clone();
-                tooltip = browser.name.clone();
+                name = self.state.launch_label(choice);
+                tooltip = name.clone();
                 if self
                     .state
                     .running
@@ -1681,23 +1681,14 @@ impl PickerView {
             }
             ChoiceKind::Profile => {
                 let pid = choice.profile.as_deref().unwrap_or("").to_string();
-                let profile = disc.and_then(|d| d.profile_by_id(&pid)).cloned();
-                let (n, m) = match &profile {
-                    Some(prof) => (prof.name.clone(), prof.id.clone()),
-                    None => (pid.clone(), String::new()),
-                };
-                name = n.clone();
-                // Полная моно-идентичность — в подсказке; видимую режем с
-                // учётом рельса: бюджет моно зависит от второй строки.
-                tooltip = if m.is_empty() { n } else { format!("{n}\n{m}") };
-                mono = Some(m);
+                name = self.state.launch_label(choice);
+                // Путь нужен для различения тёзок, он доступен в подсказке.
+                tooltip = disc
+                    .and_then(|d| d.profile_by_id(&pid))
+                    .map_or_else(|| name.clone(), |profile| format!("{name}\n{}", profile.id));
                 base_h = density.subrow_h;
                 name_size = density.profile_name_size;
-                let eff_id = profiles::effective_default_profile(
-                    disc.unwrap_or(&profiles::Discovered::default()),
-                    prefs,
-                )
-                .map(|p| p.id.clone());
+                let eff_id = prefs.and_then(|p| p.default.as_deref());
                 let cont_count = disc.map_or(0, |d| {
                     d.containers_of(&pid)
                         .iter()
@@ -1710,7 +1701,7 @@ impl PickerView {
                         })
                         .count()
                 });
-                if eff_id.as_deref() == Some(pid.as_str()) {
+                if eff_id == Some(pid.as_str()) {
                     details.push((tr_key(lang, "Основной").to_string(), Tone::Accent));
                 }
                 if cont_count > 0 {
@@ -1732,12 +1723,7 @@ impl PickerView {
             ChoiceKind::Container => {
                 let pid = choice.profile.as_deref().unwrap_or("").to_string();
                 let cid = choice.container.as_deref().unwrap_or("").to_string();
-                let cont = disc.and_then(|d| d.container_by_id(&pid, &cid)).cloned();
-                let cname = cont
-                    .as_ref()
-                    .map(|c| c.name.clone())
-                    .unwrap_or_else(|| cid.clone());
-                name = cname.clone();
+                name = self.state.launch_label(choice);
                 tooltip = format!(
                     "{}\n{}",
                     name,
@@ -1770,17 +1756,18 @@ impl PickerView {
         let mask = MaskSpec::new(mask_kind, mask_base).tooltip(mask_tip);
         let states: Vec<&str> = details.iter().map(|(t, _)| t.as_str()).collect();
         let accessible = row_accessible_name(&name, digit, &states);
-        let digit_label = digit.map(|n| {
+        let tooltip = if let Some(n) = digit {
             tr_key(lang, "Клавиша {} — {}")
                 .replacen("{}", &n.to_string(), 1)
-                .replacen("{}", &name, 1)
-        });
+                .replacen("{}", &tooltip, 1)
+        } else {
+            tooltip
+        };
         RowModel {
             idx,
             digit,
             name,
             details,
-            mono,
             has_expand,
             expanded,
             expand_label,
@@ -1793,7 +1780,6 @@ impl PickerView {
             icon_slot,
             base_h,
             name_size,
-            digit_label,
             secondary_name,
         }
     }
@@ -1803,10 +1789,10 @@ impl PickerView {
         model: &RowModel,
         palette: Palette,
         zoom: f32,
-        window: &Window,
         cx: &mut Context<Self>,
-    ) -> ListRow {
+    ) -> Div {
         use anvil_gpui::rows_ext::RowDensity as KitDensity;
+        use anvil_gpui::rows_ext::{RAIL_DIGIT_W, rail_offsets};
         let density = self.state.density();
         let kit_density = KitDensity {
             browser_h: model.base_h * zoom,
@@ -1823,13 +1809,14 @@ impl PickerView {
             .get(&key)
             .cloned()
             .unwrap_or_else(|| cx.focus_handle());
+        let selected = self.state.selected == model.idx;
         let mut row = ListRow::at(
-            palette,
+            selection_palette(palette, selected),
             ElementId::from(format!("picker-row-{}", model.idx)),
             model.accessible.clone(),
         )
         .label(model.name.clone())
-        .selected(self.state.selected == model.idx)
+        .selected(selected)
         .focus(focus)
         .density(kit_density)
         .height(model.base_h * zoom)
@@ -1842,9 +1829,6 @@ impl PickerView {
         .on_mask_click(cx, move |this, window, cx| {
             this.handle_action(ClickAction::RowMask(idx), window, cx);
         });
-        if let (Some(digit), Some(label)) = (model.digit, &model.digit_label) {
-            row = row.digit(digit, label.clone());
-        }
         if let Some(icon) = &model.icon {
             row = row.icon(icon.clone());
         } else if model.icon_slot {
@@ -1852,40 +1836,6 @@ impl PickerView {
         }
         for (text, tone) in &model.details {
             row = row.detail(text.clone(), *tone);
-        }
-        if let Some(mono) = &model.mono {
-            use anvil_gpui::rows_ext::{ICON_PAD_X, ICON_TEXT_GAP, rail_text_right_inset};
-            use anvil_gpui::typography::MONO;
-            // В наборе колонки действий и вторая строка остаются в пикселях
-            // при зуме. Вычитаем также кромку группы и запас на округление.
-            let indent = sub_indent(self.state.choices[idx].kind, density.icon_slot);
-            let width = (self.state.width_base() - 28.0 - density.icon_slot - indent) * zoom
-                - ICON_PAD_X
-                - ICON_TEXT_GAP
-                - rail_text_right_inset()
-                - 6.0;
-            let statuses = model
-                .details
-                .iter()
-                .enumerate()
-                .map(|(i, (label, _))| {
-                    let dot_and_gap = if i == 0 { 11.0 } else { 21.0 };
-                    dot_and_gap + measured_width(window, label, TextRole::new(12.5))
-                })
-                .sum();
-            let budget = mono_budget(width, statuses, measured_width(window, "0", MONO));
-            let shown = if budget < 4 {
-                String::new()
-            } else if mono.chars().count() > budget {
-                let cut: String = mono.chars().take(budget.saturating_sub(1)).collect();
-                format!("{cut}…")
-            } else {
-                mono.clone()
-            };
-            if !shown.is_empty() && measured_width(window, &shown, MONO) <= width - statuses - 12.0
-            {
-                row = row.detail_mono(shown);
-            }
         }
         if model.has_expand {
             row = row
@@ -1909,7 +1859,37 @@ impl PickerView {
                 },
             );
         }
-        row
+        // Набор резервирует место цифры при наличии маски. Рисуем клавишу
+        // в этом слоте без отдельного фокуса и обработчика: клик ведёт строка.
+        let mut wrap = div().relative().w_full().flex_none().child(row);
+        if let Some(digit) = model.digit {
+            let (fill, ink, edge) = if selected {
+                (palette.accent, palette.on_accent, palette.accent)
+            } else {
+                (palette.raised, palette.text, palette.border_strong)
+            };
+            let side = (RAIL_DIGIT_W * zoom).min(26.0);
+            let right = -rail_offsets(0.0).digit_x - (RAIL_DIGIT_W + side) / 2.0;
+            wrap = wrap.child(
+                div()
+                    .absolute()
+                    .right(px(right))
+                    .top(px((model.base_h * zoom - side) / 2.0))
+                    .size(px(side))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(col(edge))
+                    .bg(col(fill))
+                    .text_color(col(ink))
+                    .font(TextRole::mono(13.0).font())
+                    .text_size(px(13.0 * side / RAIL_DIGIT_W))
+                    .child(digit.to_string()),
+            );
+        }
+        wrap
     }
 
     fn render_header_favicon(&self, zoom: f32, palette: Palette) -> impl IntoElement + use<> {
@@ -2360,6 +2340,29 @@ impl Render for PickerView {
                 .on_click(cx, |this, window, cx| {
                     this.handle_action(ClickAction::Pencil, window, cx)
                 });
+            let pinned = self.state.pinned;
+            let pin_name = tr_key(
+                lang,
+                if pinned {
+                    "Открепить окно"
+                } else {
+                    "Закрепить поверх всех"
+                },
+            );
+            let mut pin_palette = palette;
+            let mut pin = div().flex_none().rounded(zp(zoom, 6.0));
+            if pinned {
+                pin_palette.weak = palette.accent_text;
+                pin = pin.bg(col(palette.soft(palette.accent)));
+            }
+            let pin = pin.child(
+                IconButton::new(pin_palette, "picker-pin", Icon::Pin, pin_name)
+                    .tooltip(format!("{pin_name} · F1"))
+                    .focus(self.focus_pin.clone())
+                    .on_click(cx, |this, window, cx| {
+                        this.handle_action(ClickAction::Pin, window, cx)
+                    }),
+            );
             let gear = IconButton::new(palette, "picker-gear", Icon::Gear, gear_name)
                 .disabled(self.state.launched)
                 .focus(self.focus_gear.clone())
@@ -2377,6 +2380,8 @@ impl Render for PickerView {
                 .child(text_col)
                 .child(div().w(zp(zoom, 6.0)).flex_none())
                 .child(pencil)
+                .child(div().w(zp(zoom, 4.0)).flex_none())
+                .child(pin)
                 .child(div().w(zp(zoom, 4.0)).flex_none())
                 .child(gear);
             let slot = if search_visible {
@@ -2441,6 +2446,28 @@ impl Render for PickerView {
                     .child(caption_el);
                 if let Some(link) = mode_link {
                     row = row.child(link);
+                }
+                if !self.state.browsers.is_empty() {
+                    let label = tr_key(lang, "Поиск");
+                    let tip = format!("{label} · Ctrl+F");
+                    let search = action_link(
+                        ElementId::from("picker-search-btn"),
+                        label.into(),
+                        tip.clone(),
+                        Some(tip),
+                        &self.focus_search_btn,
+                        palette,
+                        zoom,
+                        12.0,
+                        true,
+                        palette.weak,
+                        ClickAction::Search,
+                        cx,
+                    )
+                    .gap(zp(zoom, 5.0))
+                    .ml(zp(zoom, 8.0))
+                    .child(Icon::Search.element(zp(zoom, 14.0), col(palette.weak)));
+                    row = row.child(search);
                 }
                 row.into_any_element()
             };
@@ -2653,12 +2680,15 @@ impl Render for PickerView {
                 );
             parts.push(empty.into_any_element());
         } else {
-            let list_h = self.state.list_zone_height(&filtered);
+            let list_h = (self.state.list_zone_height(&filtered)
+                - (desired - target_base).max(0.0))
+            .max(self.state.density().subrow_h);
             let segments = self.state.build_segments(&filtered);
             let mut list_children: Vec<anvil_gpui::gpui::AnyElement> = Vec::new();
-            let mut first = true;
+            // Один прямой ребёнок на строку. Тогда индекс scroll_to_item
+            // совпадает с позицией в результатах и при раскрытых группах.
             for seg in &segments {
-                let divider = |palette: &Palette| {
+                let divider = || {
                     div()
                         .w_full()
                         .h(zp(zoom, LIST_GAP_GROUP))
@@ -2667,68 +2697,67 @@ impl Render for PickerView {
                         .items_center()
                         .px(zp(zoom, 14.0))
                         .child(div().flex_1().h(zp(zoom, 1.0)).bg(col(palette.border)))
-                        .into_any_element()
                 };
-                let row_wrap = |row: ListRow| div().w_full().flex_none().child(row);
-                match seg {
-                    Segment::Single { idx, digit } => {
-                        let is_browser = self.state.choices[*idx].kind == ChoiceKind::Browser;
-                        if !first {
-                            if is_browser {
-                                list_children.push(divider(&palette));
-                            } else {
-                                list_children.push(
-                                    div()
-                                        .h(zp(zoom, LIST_GAP_INNER))
-                                        .flex_none()
-                                        .into_any_element(),
-                                );
-                            }
-                        }
-                        let model = self.row_model(*idx, *digit, lang);
-                        let row = self.build_list_row(&model, palette, zoom, window, cx);
-                        list_children.push(row_wrap(row).into_any_element());
-                        first = false;
+                let (idx, digit) = match seg {
+                    Segment::Single { idx, digit } | Segment::Panel { idx, digit, .. } => {
+                        (*idx, *digit)
                     }
-                    Segment::Panel { idx, digit, subs } => {
-                        if !first {
-                            list_children.push(divider(&palette));
-                        }
-                        let model = self.row_model(*idx, *digit, lang);
-                        let row = self.build_list_row(&model, palette, zoom, window, cx);
-                        list_children.push(row_wrap(row).into_any_element());
-                        list_children.push(divider(&palette));
-                        let mut panel = div()
-                            .w_full()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .pt(zp(zoom, PANEL_PAD))
-                            .pb(zp(zoom, PANEL_PAD));
-                        for (i, (sub_idx, sub_digit)) in subs.iter().enumerate() {
-                            if i > 0 {
-                                panel = panel.child(div().h(zp(zoom, LIST_GAP_INNER)).flex_none());
-                            }
-                            let sub_model = self.row_model(*sub_idx, *sub_digit, lang);
-                            let sub_row =
-                                self.build_list_row(&sub_model, palette, zoom, window, cx);
-                            // Сдвиг подстрок как в egui: профиль +8, контейнер
-                            // ещё на слот значка + 8. rows_ext отступа не имеет —
-                            // паддинг обёртки (рельс справа не сдвигается).
-                            let indent = sub_indent(
-                                self.state.choices[*sub_idx].kind,
+                };
+                let model = self.row_model(idx, digit, lang);
+                let mut wrap = div().w_full().flex_none().flex().flex_col();
+                if !list_children.is_empty() {
+                    if model.is_browser {
+                        wrap = wrap.child(divider());
+                    } else {
+                        wrap = wrap.pt(zp(zoom, LIST_GAP_INNER));
+                    }
+                }
+                list_children.push(
+                    wrap.child(self.build_list_row(&model, palette, zoom, cx))
+                        .into_any_element(),
+                );
+                if let Segment::Panel { subs, .. } = seg {
+                    for (i, &(sub_idx, sub_digit)) in subs.iter().enumerate() {
+                        let sub = self.row_model(sub_idx, sub_digit, lang);
+                        let indent = 10.0
+                            + sub_indent(
+                                self.state.choices[sub_idx].kind,
                                 self.state.density().icon_slot,
                             );
-                            panel = panel.child(
-                                div()
-                                    .w_full()
-                                    .flex_none()
-                                    .pl(zp(zoom, indent))
-                                    .child(sub_row),
-                            );
+                        let last = i + 1 == subs.len();
+                        let gap = if i == 0 { PANEL_PAD } else { LIST_GAP_INNER };
+                        let mut child = div().w_full().flex_none().flex().flex_col();
+                        if i == 0 {
+                            child = child.child(divider());
                         }
-                        list_children.push(panel.into_any_element());
-                        first = false;
+                        let midpoint = gap + sub.base_h / 2.0;
+                        let branch = div()
+                            .relative()
+                            .pt(zp(zoom, gap))
+                            .pl(zp(zoom, indent))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(zp(zoom, 12.0))
+                                    .top(px(0.0))
+                                    .w(px(1.0))
+                                    .h(zp(zoom, if last { midpoint } else { gap + sub.base_h }))
+                                    .bg(col(palette.border_strong)),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(zp(zoom, 12.0))
+                                    .top(zp(zoom, midpoint))
+                                    .w(zp(zoom, indent - 10.0))
+                                    .h(px(1.0))
+                                    .bg(col(palette.border_strong)),
+                            )
+                            .child(self.build_list_row(&sub, palette, zoom, cx));
+                        if last {
+                            child = child.pb(zp(zoom, PANEL_PAD));
+                        }
+                        list_children.push(child.child(branch).into_any_element());
                     }
                 }
             }
@@ -2775,18 +2804,19 @@ impl Render for PickerView {
                     "Ваш выбор будет запомнен для следующих визитов"
                 },
             );
-            let preview = if on {
-                self.state.remember_preview()
-            } else {
-                None
-            };
-            let warning = if on {
+            let preview = self.state.remember_preview();
+            let warning = if preview.is_some() {
                 self.state.remember_warning_text()
             } else {
                 None
             };
+            let info_open = self.state.remember_info;
             let card_h =
-                48.0 + if preview.is_some() {
+                48.0 + if info_open {
+                    model::REMEMBER_INFO_H
+                } else {
+                    0.0
+                } + if preview.is_some() {
                     PREVIEW_ZONE_H
                 } else {
                     0.0
@@ -2842,31 +2872,24 @@ impl Render for PickerView {
                     )
                     .child(title),
                 )
-                .child(div().w(zp(zoom, 10.0)).flex_none())
+                .child(div().w(zp(zoom, 48.0)).flex_none())
                 .child(switch_track);
             let mut card_col = div().w_full().flex().flex_col().child(title_row);
+            let mut hint = subtitle.to_string();
             if let Some((host, browser_name)) = &preview {
-                let prefix = tr_key(lang, "Создастся правило: {} → {}")
-                    .split("{}")
-                    .next()
-                    .unwrap_or("");
+                let full_subject = self
+                    .state
+                    .file_link
+                    .as_ref()
+                    .map_or(host.as_str(), |f| f.folder.as_str());
+                hint = self.state.preview_line(full_subject, browser_name);
                 let row = div()
                     .h(zp(zoom, PREVIEW_ZONE_H))
                     .w_full()
                     .flex()
                     .flex_row()
-                    .items_center()
+                    .items_start()
                     .px(zp(zoom, 12.0))
-                    .child(
-                        kv_font(
-                            div().flex_none().whitespace_nowrap(),
-                            TextRole::new(12.5),
-                            12.5,
-                            zoom,
-                            palette.weak,
-                        )
-                        .child(prefix.to_string()),
-                    )
                     .child(
                         kv_font(
                             div()
@@ -2877,7 +2900,7 @@ impl Render for PickerView {
                             TextRole::mono(12.5),
                             12.5,
                             zoom,
-                            palette.accent_text,
+                            palette.weak,
                         )
                         .child(host.clone()),
                     )
@@ -2895,7 +2918,7 @@ impl Render for PickerView {
                         kv_font(
                             div()
                                 .flex_none()
-                                .max_w(zp(zoom, 160.0))
+                                .max_w(zp(zoom, self.state.width_base() - 168.0))
                                 .truncate()
                                 .whitespace_nowrap(),
                             TextRole::semibold(12.5),
@@ -2907,7 +2930,26 @@ impl Render for PickerView {
                     );
                 card_col = card_col.child(row);
             }
+            if info_open {
+                let details = data::remember_help(lang, folder_mode);
+                card_col = card_col.child(
+                    kv_font(
+                        div()
+                            .w_full()
+                            .h(zp(zoom, model::REMEMBER_INFO_H))
+                            .px(zp(zoom, 12.0))
+                            .line_height(zp(zoom, 17.0)),
+                        TextRole::new(12.5),
+                        12.5,
+                        zoom,
+                        palette.weak,
+                    )
+                    .child(details),
+                );
+            }
             if let Some(warning_text) = &warning {
+                hint.push('\n');
+                hint.push_str(warning_text);
                 let row = div()
                     .h(zp(zoom, WARNING_ZONE_H))
                     .w_full()
@@ -2920,7 +2962,7 @@ impl Render for PickerView {
                     .child(div().w(zp(zoom, 5.0)).flex_none())
                     .child(
                         kv_font(
-                            div().flex_1().min_w(zp(zoom, 0.0)),
+                            div().flex_1().min_w(zp(zoom, 0.0)).truncate(),
                             TextRole::new(12.5),
                             12.5,
                             zoom,
@@ -2933,7 +2975,7 @@ impl Render for PickerView {
             let mut card = div()
                 .id(ElementId::from("picker-remember-card"))
                 .role(Role::Switch)
-                .aria_label(title.to_string())
+                .aria_label(format!("{title}. {hint}"))
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .w_full()
                 .h(zp(zoom, card_h))
@@ -2949,7 +2991,7 @@ impl Render for PickerView {
                 .track_focus(&self.focus_remember)
                 .child(card_col);
             card = focus_ring(card, &palette);
-            card = attach_tooltip(card, subtitle.to_string(), palette);
+            card = attach_tooltip(card, hint, palette);
             card = card.on_click(cx.listener(|this, _e: &ClickEvent, window, cx| {
                 this.handle_action(ClickAction::Remember, window, cx);
             }));
@@ -2959,14 +3001,38 @@ impl Render for PickerView {
                     this.handle_action(ClickAction::Remember, window, cx);
                 });
             });
+            // Сосед переключателя: щелчок и клавиши пояснения не всплывают
+            // в обработчик карточки, даже если кнопка лежит над ней.
+            let info_name = tr_key(
+                lang,
+                if info_open {
+                    "Скрыть пояснение"
+                } else {
+                    "Подробнее: запоминание"
+                },
+            );
+            let info = IconButton::new(palette, "picker-remember-info", Icon::Info, info_name)
+                .focus(self.focus_remember_info.clone())
+                .on_click(cx, |this, window, cx| {
+                    this.handle_action(ClickAction::RememberInfo, window, cx);
+                });
             parts.push(
                 div()
+                    .relative()
                     .h(zp(zoom, zone_h))
                     .w_full()
                     .pt(zp(zoom, 8.0))
                     .flex()
                     .flex_col()
                     .child(card)
+                    .child(
+                        div()
+                            .absolute()
+                            .block_mouse_except_scroll()
+                            .right(zp(zoom, 60.0))
+                            .top(zp(zoom, 32.0) - px(14.0))
+                            .child(info),
+                    )
                     .into_any_element(),
             );
         }
@@ -3043,7 +3109,7 @@ impl Render for PickerView {
                     &groups,
                 ))
                 .child(
-                    Button::secondary(palette, "picker-all-keys", all_keys)
+                    Button::ghost(palette, "picker-all-keys", all_keys)
                         .focus(self.focus_help_btn.clone())
                         .on_click(cx, |this, window, cx| {
                             this.handle_action(ClickAction::HelpOpen, window, cx)
@@ -3159,11 +3225,23 @@ fn error_block(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn profile_path_respects_status_width_and_limit() {
-        assert_eq!(super::mono_budget(220.0, 240.0, 8.0), 0);
-        assert_eq!(super::mono_budget(220.0, 208.0, 8.0), 0);
-        assert_eq!(super::mono_budget(220.0, 160.0, 8.0), 6);
-        assert_eq!(super::mono_budget(420.0, 0.0, 8.0), 17);
+    fn remember_help_matches_the_scope_in_both_languages() {
+        use super::{LangCfg, data::remember_help};
+        assert!(remember_help(LangCfg::En, true).contains("subfolders"));
+        assert!(remember_help(LangCfg::Ru, true).contains("подпапки"));
+        assert!(remember_help(LangCfg::En, false).contains("site"));
+        assert!(remember_help(LangCfg::Ru, false).contains("сайта"));
+    }
+
+    #[test]
+    fn group_indent_preserves_the_order_of_nested_levels() {
+        use super::{ChoiceKind, sub_indent};
+        for slot in [28.0, 44.0] {
+            assert_eq!(sub_indent(ChoiceKind::Browser, slot), 0.0);
+            assert!(
+                sub_indent(ChoiceKind::Profile, slot) < sub_indent(ChoiceKind::Container, slot)
+            );
+        }
     }
 
     use super::toggled_topmost;

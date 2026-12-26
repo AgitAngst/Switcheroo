@@ -274,22 +274,18 @@ impl SettingsView {
         tile
     }
 
-    pub(crate) fn row_menu_entries(&self) -> Vec<MenuEntry> {
-        let lang = self.state.lang;
-        let mut entries = Vec::new();
-        let custom = matches!(self.row_menu_target, Some(MenuTarget::Browser(i)) if self.state.rows.get(i).is_some_and(|r| r.custom));
-        if custom || matches!(self.row_menu_target, Some(MenuTarget::Rule(_))) {
-            entries.push(MenuEntry::item(
-                MenuItem::new(text(lang, "Изменить…").to_string()).icon(Icon::Pencil),
-            ));
-            entries.push(MenuEntry::separator());
-        }
-        entries.push(MenuEntry::item(
-            MenuItem::new(text(lang, "Удалить").to_string())
-                .icon(Icon::Trash)
-                .danger(true),
-        ));
-        entries
+    pub(crate) fn row_menu_entries(
+        &self,
+        target: &MenuTarget,
+    ) -> (Vec<MenuEntry>, Vec<Option<RowAction>>) {
+        let (len, custom) = match *target {
+            MenuTarget::Browser(i) => (
+                self.state.rows.len(),
+                self.state.rows.get(i).is_some_and(|r| r.custom),
+            ),
+            MenuTarget::Rule(_) => (self.state.config.rules.len(), false),
+        };
+        row_menu(self.state.lang, target, len, custom)
     }
 
     pub(crate) fn toggle_row_menu(
@@ -307,21 +303,10 @@ impl SettingsView {
             return;
         }
         self.row_menu_state.begin_close();
-        self.row_menu_target = Some(target.clone());
+        let (entries, _) = self.row_menu_entries(&target);
+        self.row_menu_target = Some(target);
         self.row_trigger_focus = Some(trigger);
         self.row_menu_state.set_open(true);
-        let entries = self.row_menu_entries();
-        self.row_menu_actions = match target {
-            MenuTarget::Browser(i) => {
-                let custom = self.state.rows.get(i).is_some_and(|r| r.custom);
-                if custom {
-                    vec![RowAction::EditCustom(i), RowAction::DeleteBrowser(i)]
-                } else {
-                    vec![RowAction::DeleteBrowser(i)]
-                }
-            }
-            MenuTarget::Rule(i) => vec![RowAction::EditRule(i), RowAction::DeleteRule(i)],
-        };
         focus_edge_item_scrolled(
             &entries,
             &self.row_menu_items,
@@ -410,6 +395,9 @@ impl SettingsView {
             }
             other => {
                 self.state.apply_action(other);
+                if self.state.delete_confirm.is_some() && !self.delete_dialog_state.is_open() {
+                    self.delete_dialog_state.open(_window, cx);
+                }
                 if let Some(err) = self.state.save_error.clone() {
                     self.toast(err, Tone::Danger, cx);
                 }
@@ -417,6 +405,55 @@ impl SettingsView {
         }
         cx.notify();
     }
+}
+
+/// Индекс Anvil включает разделители. Подпись и действие добавляем парой,
+/// чтобы удаление не смещалось при добавлении команд или разделителя.
+fn row_menu(
+    lang: LangCfg,
+    target: &MenuTarget,
+    len: usize,
+    custom: bool,
+) -> (Vec<MenuEntry>, Vec<Option<RowAction>>) {
+    let (idx, edit, up, down, delete) = match *target {
+        MenuTarget::Browser(i) => (
+            i,
+            custom.then_some(RowAction::EditCustom(i)),
+            RowAction::MoveUp(i),
+            RowAction::MoveDown(i),
+            RowAction::DeleteBrowser(i),
+        ),
+        MenuTarget::Rule(i) => (
+            i,
+            Some(RowAction::EditRule(i)),
+            RowAction::MoveRuleUp(i),
+            RowAction::MoveRuleDown(i),
+            RowAction::DeleteRule(i),
+        ),
+    };
+    let mut items = Vec::new();
+    let item = |label, icon| MenuItem::new(text(lang, label).to_string()).icon(icon);
+    if let Some(action) = edit {
+        items.push((
+            MenuEntry::item(item("Изменить…", Icon::Pencil)),
+            Some(action),
+        ));
+    }
+    for (label, icon, action, enabled) in [
+        ("Выше", Icon::ArrowUp, up, idx > 0 && idx < len),
+        ("Ниже", Icon::ArrowDown, down, idx + 1 < len),
+    ] {
+        items.push((
+            MenuEntry::item(item(label, icon).disabled(!enabled)),
+            enabled.then_some(action),
+        ));
+    }
+    items.push((MenuEntry::separator(), None));
+    items.push((
+        MenuEntry::item(item("Удалить", Icon::Trash).danger(true)),
+        Some(delete),
+    ));
+    items.into_iter().unzip()
 }
 
 fn static_str(s: &str) -> &'static str {
@@ -433,5 +470,52 @@ fn static_str(s: &str) -> &'static str {
         leaked
     } else {
         "—"
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    #[test]
+    fn menu_actions_match_entries_including_separators_and_disabled_items() {
+        let (entries, actions) = row_menu(LangCfg::Ru, &MenuTarget::Rule(0), 2, false);
+        assert!(matches!(
+            actions.as_slice(),
+            [
+                Some(RowAction::EditRule(0)),
+                None,
+                Some(RowAction::MoveRuleDown(0)),
+                None,
+                Some(RowAction::DeleteRule(0))
+            ]
+        ));
+        assert!(
+            entries
+                .iter()
+                .zip(&actions)
+                .all(|(e, a)| e.is_enabled() == a.is_some())
+        );
+        let (_, actions) = row_menu(LangCfg::En, &MenuTarget::Browser(1), 2, false);
+        assert!(matches!(
+            actions.as_slice(),
+            [
+                Some(RowAction::MoveUp(1)),
+                None,
+                None,
+                Some(RowAction::DeleteBrowser(1))
+            ]
+        ));
+        let (_, actions) = row_menu(LangCfg::Ru, &MenuTarget::Browser(0), 1, true);
+        assert!(matches!(
+            actions.as_slice(),
+            [
+                Some(RowAction::EditCustom(0)),
+                None,
+                None,
+                None,
+                Some(RowAction::DeleteBrowser(0))
+            ]
+        ));
     }
 }

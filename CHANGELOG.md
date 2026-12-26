@@ -3,6 +3,71 @@
 Every version of the program is described here in a detailed section in the commit
 that bumps the version (owner's rule, 15.12.2026).
 
+## 1.3.0 — 26.12.2026
+
+### Browser picker
+
+- Show the profile passed to the browser beside its name, even with the
+  group collapsed. Show a configured container alongside its parent. Leave
+  the profile name out when the browser chooses the profile itself.
+- Highlight the selected row and its number key. Connect nested rows with
+  guide lines and keep the number, private launch and expand controls aligned.
+  Move profile identifiers to tooltips. Arrow-key scrolling now counts each
+  visible choice once, including profiles and containers. Tabbing to a row
+  updates both the keyboard selection and the preview.
+- Add Search and a pin to the header. The pin reflects the window's
+  always-on-top state. Ctrl+F, Ctrl+K, F1 and the existing launch keys still work.
+- Preview the site or folder and the exact browser, profile and container
+  that will be saved. A separate info button explains the scope without
+  changing the switch. An empty search has no destination preview and Enter
+  cannot open a previously selected, filtered-out browser.
+
+### Settings and rules
+
+- Show the version in the settings header. Return to the original picker
+  with **Back to picker** or Esc when settings were opened from the picker.
+  Restore focus on repeated visits and use saved browser order, visibility
+  and profile changes without opening the link again. A refresh also picks
+  up renamed profiles when the settings file itself has not changed.
+- Move browser and site rule ordering to **More → Move up / Move down**.
+  Disable moves beyond the list ends and keep deletion behind confirmation.
+  Account for separators when mapping menu items to actions.
+- Click a site rule's text to edit it. Show its action, destination and
+  source condition separately. A blocked rule has no launch destination;
+  a protocol rule shows the app instead of a missing browser warning.
+  Pressing Tab to focus a rule keeps the list and window size stable.
+  Dismiss pending tooltips when opening a row menu or the rule editor.
+- Show the draft action and destination above the editor buttons, using
+  the same rule data as Save. Resolve profile and container names in
+  folder rules and flag missing destinations without exposing internal paths.
+  Align switches and actions with the site or folder heading at each text
+  size, leaving the full line below for the destination and folder scope.
+  Rules set to **Default** reflect the current browser settings and keep
+  following changes to the assigned profile or container.
+  Preserve a missing profile or container when editing other rule fields.
+  Keep an explicit Firefox profile selected even if it is the only one left.
+  Selecting the same profile again keeps its selected container.
+  Include destination selectors and the remaining fields in the editor's
+  keyboard navigation. Arrow keys move one item at a time in open menus
+  and skip unavailable actions. Esc dismisses the dropdown first.
+- Fix focus and cancellation in the removal confirmation. The message now
+  also covers rules that block a site or ask which browser to use.
+- Fit both editors within the dialog frame and apply the executable selected
+  with **Browse…** to the custom browser command field.
+
+The changes apply to the main Windows GPUI interface in English and Russian.
+The settings format, routing, launch arguments and optional egui build are unchanged.
+
+### Verification and documentation
+
+- Keep the window handle and position-saving code in the Windows view.
+  The picker now uses the same helper for explicit and system window closes.
+- Cover profile and container labels, missing destinations, menu navigation,
+  returning from settings and both languages of the remember-card help in tests.
+- Verify that the profile shown on the collapsed row and remember card
+  matches the saved rule and the Firefox profile that receives the link.
+- Update the demo screenshots and document the GPUI screenshot commands.
+
 ## 1.2.1 — 24.12.2026
 
 ### Firefox launch on Windows

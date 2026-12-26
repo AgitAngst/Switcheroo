@@ -41,7 +41,8 @@ pub(crate) const LIST_GAP_INNER: f32 = 2.0;
 pub(crate) const LIST_GAP_GROUP: f32 = 1.0;
 pub(crate) const PANEL_PAD: f32 = 6.0;
 pub(crate) const REMEMBER_ZONE_H: f32 = 56.0;
-pub(crate) const PREVIEW_ZONE_H: f32 = 20.0;
+pub(crate) const PREVIEW_ZONE_H: f32 = 24.0;
+pub(crate) const REMEMBER_INFO_H: f32 = 44.0;
 pub(crate) const WARNING_ZONE_H: f32 = 34.0;
 pub(crate) const URL_EDIT_ERROR_H: f32 = 18.0;
 pub(crate) const CLEANED_ZONE_H: f32 = 24.0;
@@ -348,6 +349,7 @@ pub(crate) struct PickerState {
     pub selected: usize,
     pub running: Vec<bool>,
     pub remember: bool,
+    pub remember_info: bool,
     pub remember_visible_flag: bool,
     pub expanded_browsers: HashSet<String>,
     pub expanded_profiles: HashSet<String>,
@@ -372,8 +374,6 @@ pub(crate) struct PickerState {
     pub app_privacy_declined: Option<Choice>,
     /// Источник входа этого показа (журнал выбора в пикере: cli/ipc/settings/clipboard).
     pub journal_origin: crate::journal::Source,
-    /// HWND окна (ставит PickerView::new) — позиция Last пишется и в Drop.
-    pub hwnd: Option<isize>,
     /// Зона баннера обновления вверху окна выбора (базовые точки): 0 — баннера
     /// нет; считает PickerView по состоянию `anvil-update`
     /// (`updates_gpui::picker_banner_zone_height`), desired_height прибавляет
@@ -526,6 +526,7 @@ impl PickerState {
             selected,
             running,
             remember: false,
+            remember_info: false,
             remember_visible_flag,
             expanded_browsers,
             expanded_profiles,
@@ -550,7 +551,6 @@ impl PickerState {
             app_preselect,
             app_privacy_declined: None,
             journal_origin,
-            hwnd: None,
             update_banner_zone_h: 0.0,
         }
     }
@@ -740,6 +740,7 @@ impl PickerState {
             selected,
             running: Vec::new(),
             remember,
+            remember_info: false,
             remember_visible_flag,
             expanded_browsers,
             expanded_profiles,
@@ -762,7 +763,6 @@ impl PickerState {
             app_preselect: None,
             app_privacy_declined: None,
             journal_origin: crate::journal::Source::Cli,
-            hwnd: None,
             update_banner_zone_h: 0.0,
         }
     }
@@ -852,6 +852,78 @@ impl PickerState {
         }
     }
 
+    /// Настройки уже применены. Обновляем список в исходном запросе без
+    /// повторного автоматического запуска. Прежние индексы могли сдвинуться.
+    pub(crate) fn refresh_destinations(&mut self, settings: &crate::settings_model::SettingsState) {
+        let browsers: Vec<_> = settings
+            .rows
+            .iter()
+            .filter(|r| !settings.config.is_hidden(&normalize_exe(&r.browser.exe)))
+            .map(|r| r.browser.clone())
+            .collect();
+        if self.config == settings.config
+            && self.browsers == browsers
+            && self.discovered == settings.discovered
+        {
+            return;
+        }
+        let remap = |idx: usize| {
+            let exe = normalize_exe(&self.browsers.get(idx)?.exe);
+            browsers.iter().position(|b| normalize_exe(&b.exe) == exe)
+        };
+        let previous = self
+            .choices
+            .get(self.selected)
+            .cloned()
+            .and_then(|mut choice| {
+                choice.browser = remap(choice.browser)?;
+                Some(choice)
+            });
+        self.app_preselect = self.app_preselect.take().and_then(|mut target| {
+            target.browser = remap(target.browser)?;
+            Some(target)
+        });
+        self.app_privacy_declined = None;
+        self.config = settings.config.clone();
+        self.lang = settings.lang;
+        self.zoom = settings.zoom();
+        self.browsers = browsers;
+        self.discovered = settings.discovered.clone();
+        self.running = running::running_flags(
+            &self
+                .browsers
+                .iter()
+                .map(|b| b.exe.clone())
+                .collect::<Vec<_>>(),
+            &settings.test_running_names,
+        );
+        self.empty_reason = self.browsers.is_empty().then_some(
+            if settings.rows.is_empty() && self.config.removed.is_empty() {
+                PickerEmptyReason::NoInstalled
+            } else {
+                PickerEmptyReason::AllHiddenOrRemoved
+            },
+        );
+        self.remember_visible_flag = remember_visible(&self.url, self.browsers.len());
+        self.rebuild_choices();
+        self.sync_tie_for_url(false);
+        let retained = previous.and_then(|old| {
+            self.choices.iter().position(|c| {
+                c.browser == old.browser
+                    && c.kind == old.kind
+                    && (old.kind == ChoiceKind::Browser
+                        || (c.profile == old.profile && c.container == old.container))
+            })
+        });
+        self.selected = retained.unwrap_or(0);
+        if retained.is_none() {
+            self.error = None;
+            self.error_retry_privacy = false;
+            self.remember = false;
+        }
+        self.clamp_selected_to_filter();
+    }
+
     pub(crate) fn rebuild_choices(&mut self) {
         self.choices = profiles::build_choices(
             &self.browsers,
@@ -880,6 +952,7 @@ impl PickerState {
         self.url_edit_text = self.effective_url().to_owned();
         self.url_edit_error = None;
         self.help_open = false;
+        self.remember_info = false;
     }
 
     pub(crate) fn cancel_url_edit(&mut self) {
@@ -1036,8 +1109,16 @@ impl PickerState {
         }
     }
 
+    pub(crate) fn selection_visible(&self) -> bool {
+        self.filtered().contains(&self.selected)
+    }
+
+    fn preview_visible(&self) -> bool {
+        self.remember && self.remember_visible_flag && self.selection_visible()
+    }
+
     pub(crate) fn remember_warning_text(&self) -> Option<String> {
-        if !(self.remember && self.remember_visible_flag) {
+        if !self.preview_visible() {
             return None;
         }
         if self.file_link.is_some() {
@@ -1046,9 +1127,7 @@ impl PickerState {
         let choice = self.choices.get(self.selected)?;
         let browser = self.browsers.get(choice.browser)?;
         let norm = normalize_exe(&browser.exe);
-        let disc = self.discovered.get(&norm).cloned().unwrap_or_default();
-        let prefs = self.config.profiles_for(&norm).cloned();
-        let stored = profiles::stored_profile_ref(choice, &disc, prefs.as_ref());
+        let stored = self.remembered_profile(choice, &norm);
         let winner = crate::config::remember_competitor_for_url_source(
             &self.config,
             &self.url,
@@ -1056,12 +1135,27 @@ impl PickerState {
             stored,
             self.source_exe.as_deref(),
         )?;
-        let target_name = self
-            .browsers
-            .iter()
-            .find(|b| normalize_exe(&b.exe) == winner.target)
-            .map(|b| b.name.clone())
-            .unwrap_or_else(|| winner.target.clone());
+        let target_name = if winner.action == rules::RuleAction::DoNothing {
+            crate::settings_data::text(self.lang, "Не открывать").to_string()
+        } else if let Some(protocol) = &winner.protocol {
+            protocol.clone()
+        } else {
+            let name = self
+                .browsers
+                .iter()
+                .find(|b| normalize_exe(&b.exe) == winner.target)
+                .map_or_else(
+                    || crate::browsers::exe_stem(&winner.target),
+                    |b| b.name.clone(),
+                );
+            data::destination_label(
+                self.lang,
+                &name,
+                self.discovered.get(&winner.target),
+                winner.profile.as_ref(),
+                self.config.profiles_for(&winner.target),
+            )
+        };
         Some(
             text(self.lang, "Не применится — правило {} → {}")
                 .replacen("{}", &winner.pattern, 1)
@@ -1258,7 +1352,10 @@ impl PickerState {
         }
         if self.remember_visible_flag && !self.browsers.is_empty() {
             h += REMEMBER_ZONE_H;
-            if self.remember {
+            if self.remember_info {
+                h += REMEMBER_INFO_H;
+            }
+            if self.preview_visible() {
                 h += PREVIEW_ZONE_H;
                 if self.remember_warning_text().is_some() {
                     h += WARNING_ZONE_H;
@@ -1300,8 +1397,46 @@ impl PickerState {
         )
     }
 
+    pub(crate) fn remembered_profile(
+        &self,
+        choice: &Choice,
+        norm: &str,
+    ) -> Option<rules::ProfileRef> {
+        profiles::stored_profile_ref(
+            choice,
+            self.discovered.get(norm).unwrap_or(&Discovered::default()),
+            self.config.profiles_for(norm),
+        )
+    }
+
+    /// Нативный профиль может участвовать в поиске и выборе контейнера даже
+    /// без аргумента запуска. Указываем его только при фактической передаче.
+    pub(crate) fn launch_label(&self, choice: &Choice) -> String {
+        let mut name = self.choice_label(choice);
+        if choice.kind == ChoiceKind::Container {
+            return name;
+        }
+        let norm = normalize_exe(&self.browsers[choice.browser].exe);
+        if let Some(disc) = self.discovered.get(&norm) {
+            let launch = profiles::resolve_choice(choice, disc);
+            if choice.kind == ChoiceKind::Browser
+                && !launch.args.is_empty()
+                && let Some(profile) = choice
+                    .profile
+                    .as_ref()
+                    .and_then(|id| disc.profile_by_id(id))
+            {
+                name.push_str(&format!(" · {}", profile.name));
+            }
+            if let Some(container) = launch.container_name {
+                name.push_str(&format!(" · {container}"));
+            }
+        }
+        name
+    }
+
     pub(crate) fn remember_preview(&self) -> Option<(String, String)> {
-        if !self.remember || !self.remember_visible_flag {
+        if !self.preview_visible() {
             return None;
         }
         let choice = self.choices.get(self.selected)?;
@@ -1310,7 +1445,16 @@ impl PickerState {
             Some(file) => data::elide_preview_folder(&file.folder),
             None => rules::host_of(&self.url),
         };
-        Some((subject, browser.name.clone()))
+        let norm = normalize_exe(&browser.exe);
+        let profile = self.remembered_profile(choice, &norm);
+        let target = data::destination_label(
+            self.lang,
+            &browser.name,
+            self.discovered.get(&norm),
+            profile.as_ref(),
+            None,
+        );
+        Some((subject, target))
     }
 
     /// Пересчёт позиции/потолка окна: `(ширина, высота содержимого,
@@ -1376,7 +1520,7 @@ impl PickerState {
                     .get(&norm)
                     .and_then(|d| d.profile_by_id(pid))
                     .map(|p| p.name.clone())
-                    .unwrap_or_else(|| pid.to_string())
+                    .unwrap_or_else(|| text(self.lang, "Профиль не найден").into())
             }
             ChoiceKind::Container => {
                 let norm = normalize_exe(&self.browsers[choice.browser].exe);
@@ -1386,7 +1530,7 @@ impl PickerState {
                     .get(&norm)
                     .and_then(|d| d.container_by_id(pid, cid))
                     .map(|c| c.name.clone())
-                    .unwrap_or_else(|| cid.to_string())
+                    .unwrap_or_else(|| text(self.lang, "Контейнер не найден").into())
             }
         }
     }
@@ -1408,6 +1552,152 @@ impl PickerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn preview_state() -> PickerState {
+        PickerState::demo(
+            Scene::List,
+            ShotTheme::Dark,
+            LangCfg::En,
+            PickerDensity::Compact,
+            1.0,
+            true,
+            false,
+        )
+    }
+
+    #[test]
+    fn explicit_destination_follows_the_selected_row() {
+        let mut s = preview_state();
+        s.selected = 0;
+        assert_eq!(s.launch_label(&s.choices[0]), "Example Browser · Work");
+        assert_eq!(
+            s.remember_preview().unwrap().1,
+            s.launch_label(&s.choices[0])
+        );
+        s.selected = 2;
+        assert_eq!(
+            s.remember_preview().unwrap().1,
+            "Example Browser · Personal"
+        );
+        s.selected = s
+            .choices
+            .iter()
+            .position(|c| c.kind == ChoiceKind::Container)
+            .unwrap();
+        assert_eq!(
+            s.remember_preview().unwrap().1,
+            "Demo Browser · Main · Finance"
+        );
+        s.remember = false;
+        assert!(s.remember_preview().is_none());
+    }
+
+    #[test]
+    fn native_profile_does_not_promise_an_explicit_launch() {
+        let mut s = preview_state();
+        s.selected = s
+            .choices
+            .iter()
+            .position(|c| c.browser == 1 && c.kind == ChoiceKind::Browser)
+            .unwrap();
+        assert!(s.choices[s.selected].profile.is_some());
+        assert_eq!(s.launch_label(&s.choices[s.selected]), "Demo Browser");
+        assert_eq!(s.remember_preview().unwrap().1, "Demo Browser");
+    }
+
+    #[test]
+    fn missing_profile_never_displays_an_internal_path_as_a_name() {
+        let mut s = preview_state();
+        s.selected = 1;
+        s.discovered.clear();
+        assert_eq!(s.launch_label(&s.choices[0]), "Example Browser");
+        assert_eq!(s.launch_label(&s.choices[1]), "Profile not found");
+        assert_eq!(
+            s.remember_preview().unwrap().1,
+            "Example Browser · Profile not found"
+        );
+    }
+
+    #[test]
+    fn empty_search_has_no_launch_target_preview_or_warning_space() {
+        let mut s = PickerState::demo(
+            Scene::RememberWarning,
+            ShotTheme::Dark,
+            LangCfg::En,
+            PickerDensity::Compact,
+            1.0,
+            true,
+            false,
+        );
+        s.config.rules[0].profile = Some(rules::ProfileRef {
+            profile: s
+                .choices
+                .iter()
+                .find(|c| c.kind == ChoiceKind::Container)
+                .unwrap()
+                .profile
+                .clone()
+                .unwrap(),
+            container: None,
+        });
+        assert!(
+            s.remember_warning_text()
+                .unwrap()
+                .contains("Demo Browser · Main")
+        );
+        s.search_query = "no-such-browser".into();
+        assert!(!s.selection_visible());
+        assert!(s.remember_warning_text().is_none());
+        assert!(s.remember_preview().is_none());
+        let height = s.desired_height();
+        s.remember = false;
+        assert_eq!(s.desired_height(), height);
+    }
+
+    #[test]
+    fn return_from_settings_keeps_request_and_uses_updated_profiles_and_order() {
+        let mut s = preview_state();
+        let url = s.url.clone();
+        let mut settings = crate::settings_model::SettingsState::demo(
+            0,
+            LangCfg::En,
+            crate::config::ThemeCfg::Dark,
+            None,
+            false,
+        );
+        let norm = normalize_exe(&s.browsers[0].exe);
+        settings.config.profiles_for_mut(&norm).default = Some("Profile 2".into());
+        settings.apply_action(crate::settings_data::RowAction::MoveDown(0));
+        s.refresh_destinations(&settings);
+        assert_eq!(s.url, url);
+        assert_eq!(s.choices[s.selected].browser, 1);
+        assert_eq!(
+            s.remember_preview().unwrap().1,
+            "Example Browser · Personal"
+        );
+        assert_eq!(s.config, settings.config);
+    }
+
+    #[test]
+    fn refresh_picks_up_new_profile_names_even_when_settings_are_unchanged() {
+        let mut s = preview_state();
+        let mut settings = crate::settings_model::SettingsState::demo(
+            0,
+            LangCfg::En,
+            crate::config::ThemeCfg::Dark,
+            None,
+            false,
+        );
+        let norm = normalize_exe(&s.browsers[0].exe);
+        s.refresh_destinations(&settings);
+        settings.discovered.get_mut(&norm).unwrap().profiles[0].name = "Studio".into();
+        s.refresh_destinations(&settings);
+        assert_eq!(s.launch_label(&s.choices[0]), "Example Browser · Studio");
+        settings.config.set_hidden(&norm, true);
+        s.refresh_destinations(&settings);
+        assert!(s.browsers.iter().all(|b| normalize_exe(&b.exe) != norm));
+        assert!(!s.remember);
+    }
 
     /// Окно пикера создаётся поверх всех — флаг закрепления стартует
     /// синхронизированным, иначе первое F1 было фактическим no-op.

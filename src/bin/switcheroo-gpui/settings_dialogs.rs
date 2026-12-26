@@ -16,14 +16,14 @@ use anvil_gpui::select::SelectOption;
 use anvil_gpui::text::Note;
 use anvil_gpui::toast::ToastLayer;
 use anvil_gpui::typography::Role as TextRole;
-use anvil_gpui::{Button, ConfirmDialog, Dialog, IconButton};
+use anvil_gpui::{Button, ConfirmDialog, Dialog};
 
 use crate::browsers::normalize_exe;
 use crate::config::LangCfg;
 use crate::rules::{self, RuleAction, classify};
 use crate::settings_data::{
-    BrowserEditorError, DataConfirm, DeleteKind, StagePreview, editor_stage_preview, fill1,
-    rule_editor_profile_ref, stage_error_label, text,
+    BrowserEditorError, DataConfirm, DeleteKind, MISSING_CHOICE, StagePreview,
+    editor_stage_preview, fill1, stage_error_label, text,
 };
 use crate::settings_view::SettingsView;
 
@@ -118,7 +118,7 @@ impl SettingsView {
             false,
             self.state.demo,
             cx,
-            |this, _w, cx| {
+            |this, window, cx| {
                 let cur = this
                     .state
                     .browser_editor
@@ -127,8 +127,12 @@ impl SettingsView {
                     .unwrap_or_default();
                 if let Some(picked) =
                     crate::browsers::pick_executable(text(this.state.lang, "Обзор…"), &cur)
+                    && let Some(inputs) = &this.browser_inputs
                 {
-                    let _ = picked;
+                    let command = inputs.command.clone();
+                    window.defer(cx, move |window, cx| {
+                        command.update(cx, |input, cx| input.set_value(&picked, window, cx));
+                    });
                 }
                 cx.notify();
             },
@@ -227,7 +231,7 @@ impl SettingsView {
         // Диалог живёт в содержимом под клиентской шапкой: высота окна
         // для прокрутки — без неё, иначе диалог выше контента на шапку.
         let vh = f32::from(window.viewport_size().height) - crate::model::TITLEBAR_H * zoom;
-        let scroll_h = (vh - 250.0 * zoom).max(140.0 * zoom);
+        let scroll_h = (vh - 157.0 * zoom).clamp(140.0 * zoom, 264.0 * zoom);
         let body = div()
             .w(zp(zoom, 350.0))
             .flex()
@@ -252,25 +256,27 @@ impl SettingsView {
                     .child(cancel_btn)
                     .child(save_btn),
             );
+        let mut cycle = vec![name_focus.clone()];
+        if !self.state.demo {
+            cycle.push(self.focus_for("browser-editor-browse", cx));
+        }
+        cycle.extend([command_focus, args_focus, cancel_focus]);
+        if error.is_none() {
+            cycle.push(save_focus);
+        }
         Some(
             Dialog::at(
                 palette,
                 lang_kit(lang),
                 ElementId::from("settings-browser-editor"),
                 title.clone(),
-                380.0 * zoom,
+                crate::settings_model::DIALOG_CONTENT_W * zoom + 42.0,
             )
             .state(self.browser_dialog_state.clone())
             .title(title)
             .focus(panel_focus)
             .focus_close(close_focus)
-            .focus_cycle([
-                name_focus.clone(),
-                command_focus,
-                args_focus,
-                cancel_focus,
-                save_focus,
-            ])
+            .focus_cycle(cycle)
             .initial_focus(name_focus)
             .child(body)
             .on_close(cx, |this, _w, cx| {
@@ -359,23 +365,14 @@ impl SettingsView {
         } else {
             disc.as_ref().and_then(|d| d.single_profile.clone())
         };
-        let candidate_profile = if protocol_mode && editor.action != RuleAction::DoNothing {
-            None
-        } else {
-            rule_editor_profile_ref(
-                disc.as_ref(),
-                container_profile_id.as_deref(),
-                editor.profile_choice,
-                editor.container_choice,
-            )
-        };
+        let draft = self.state.draft_rule(&editor);
         let candidate_source = crate::source_app::clean_source_exe(&editor.source_exe);
         let duplicate = parsed.as_ref().ok().is_some_and(|pattern| {
             crate::rules::find_duplicate_rule(
                 &self.state.config.rules,
                 editor.editing,
                 pattern,
-                candidate_profile.as_ref(),
+                draft.as_ref().and_then(|rule| rule.profile.as_ref()),
                 candidate_source.as_deref(),
             )
             .is_some()
@@ -401,7 +398,16 @@ impl SettingsView {
         )
         .to_string();
 
-        let mut body = div().w(zp(zoom, 350.0)).flex().flex_col();
+        let pattern_focus = pattern_input.read(cx).focus_handle();
+        let mut main_focus = vec![pattern_focus.clone()];
+        let section = || {
+            div()
+                .w(zp(zoom, crate::settings_model::DIALOG_CONTENT_W))
+                .flex_none()
+                .flex()
+                .flex_col()
+        };
+        let mut body = section();
         body = body.child(self.field_label(palette, text(lang, "Шаблон")));
         body = body.child(
             div()
@@ -487,7 +493,7 @@ impl SettingsView {
                 cx.notify();
             },
         );
-        body = body.child(
+        let source_fields = section().pt(zp(zoom, 8.0)).child(
             div()
                 .w_full()
                 .flex()
@@ -497,7 +503,7 @@ impl SettingsView {
                 .child(self.field_label(palette, text(lang, "Приложение-источник")))
                 .child(browse_source),
         );
-        body = body.child(
+        let source_fields = source_fields.child(
             div()
                 .mt(zp(zoom, 4.0))
                 .h(zp(zoom, 30.0))
@@ -510,13 +516,12 @@ impl SettingsView {
                 fill1(text(lang, "Только из приложения {}"), file)
             }
         };
-        body = body.child(
+        let source_fields = source_fields.child(
             div()
                 .mt(zp(zoom, 4.0))
                 .child(self.note(palette, source_note)),
         );
 
-        body = body.child(div().h(zp(zoom, 8.0)).flex_none());
         // Цель.
         let target_options: Vec<SelectOption<usize>> = {
             let mut v = vec![SelectOption::new(0usize, text(lang, "Браузер").to_string())];
@@ -582,7 +587,9 @@ impl SettingsView {
             },
         );
         body = body.child(self.setting_row(palette, text(lang, "Цель").to_string(), target_sel));
+        main_focus.push(self.selects["rule-target"].focus.clone());
         if protocol_mode {
+            main_focus.push(protocol_input.read(cx).focus_handle());
             body = body.child(
                 div()
                     .mt(zp(zoom, 4.0))
@@ -643,6 +650,7 @@ impl SettingsView {
                 },
             );
             body = body.child(self.setting_row(palette, text(lang, "Браузер").to_string(), bsel));
+            main_focus.push(self.selects["rule-browser"].focus.clone());
             let mut popts = vec![SelectOption::new(
                 0usize,
                 text(lang, "По умолчанию").to_string(),
@@ -651,6 +659,12 @@ impl SettingsView {
                 for (i, p) in d.profiles.iter().enumerate() {
                     popts.push(SelectOption::new(i + 1, p.name.clone()));
                 }
+            }
+            if editor.profile_choice == MISSING_CHOICE {
+                popts.push(SelectOption::new(
+                    MISSING_CHOICE,
+                    crate::data::text(lang, "Профиль не найден"),
+                ));
             }
             if popts.len() > 1 {
                 let psel = self.render_select(
@@ -662,7 +676,9 @@ impl SettingsView {
                     210.0,
                     cx,
                     |this, v, _w, cx| {
-                        if let Some(e) = &mut this.state.rule_editor {
+                        if let Some(e) = &mut this.state.rule_editor
+                            && e.profile_choice != v
+                        {
                             e.profile_choice = v;
                             e.container_choice = 0;
                         }
@@ -671,6 +687,7 @@ impl SettingsView {
                 );
                 body =
                     body.child(self.setting_row(palette, text(lang, "Профиль").to_string(), psel));
+                main_focus.push(self.selects["rule-profile"].focus.clone());
             }
             let mut copts = vec![SelectOption::new(
                 0usize,
@@ -680,6 +697,13 @@ impl SettingsView {
                 for (i, c) in d.containers_of(pid).iter().enumerate() {
                     copts.push(SelectOption::new(i + 1, c.name.clone()));
                 }
+            }
+            if editor.container_choice == MISSING_CHOICE && editor.profile_choice != MISSING_CHOICE
+            {
+                copts.push(SelectOption::new(
+                    MISSING_CHOICE,
+                    crate::data::text(lang, "Контейнер не найден"),
+                ));
             }
             if copts.len() > 1 {
                 let csel = self.render_select(
@@ -702,10 +726,9 @@ impl SettingsView {
                     text(lang, "Контейнер").to_string(),
                     csel,
                 ));
+                main_focus.push(self.selects["rule-container"].focus.clone());
             }
         }
-        body = body.child(div().h(zp(zoom, 8.0)).flex_none());
-        body = body.child(self.field_label(palette, text(lang, "Действие")));
         let asel = self.render_select(
             "rule-action",
             palette,
@@ -716,7 +739,7 @@ impl SettingsView {
                 SelectOption::new(RuleAction::DoNothing, text(lang, "Не открывать")),
             ],
             editor.action,
-            350.0,
+            210.0,
             cx,
             |this, v, _w, cx| {
                 if let Some(e) = &mut this.state.rule_editor {
@@ -728,7 +751,10 @@ impl SettingsView {
                 cx.notify();
             },
         );
-        body = body.child(div().mt(zp(zoom, 4.0)).child(asel));
+        main_focus.push(self.selects["rule-action"].focus.clone());
+        let targets =
+            body.child(self.setting_row(palette, text(lang, "Действие").to_string(), asel));
+        let mut body = section();
         let app_ok = app_supported && !protocol_mode && editor.action != RuleAction::DoNothing;
         let app_sw = self.switch_only(
             palette,
@@ -765,9 +791,11 @@ impl SettingsView {
                     .w(zp(zoom, 300.0))
                     .min_w(zp(zoom, 0.0)),
                 )
-                .child(app_sw),
+                .child(div().w(zp(zoom, 46.0)).flex_none().child(app_sw)),
         );
         body = body.child(div().mt(zp(zoom, 4.0)).child(self.note(palette, text(lang, "Без панелей браузера (--app=ссылка); профиль сохраняется. Только для Chrome, Chromium, Brave, Vivaldi и Edge.").to_string())));
+        let app_fields = body;
+        let mut body = section();
         // Этап.
         let stage_ok = editor.action != RuleAction::DoNothing;
         body = body.child(div().h(zp(zoom, 8.0)).flex_none());
@@ -808,8 +836,9 @@ impl SettingsView {
                 .h(zp(zoom, 30.0))
                 .child(rewrite_replace_input.clone()),
         );
-        body = body.child(div().mt(zp(zoom, 4.0)).child(self.note(palette, text(lang, "Буквальная замена по всему адресу после выбора правила; регулярные выражения недоступны: нет разрешённой зависимости.").to_string())));
-        body = body.child(div().mt(zp(zoom, 8.0)).child(self.txt(
+        body = body.child(div().mt(zp(zoom, 4.0)).child(self.note(palette, text(lang, "Заменяются все вхождения текста в адресе. Регулярные выражения не поддерживаются.").to_string())));
+        let rewrite_fields = body;
+        let mut body = section().child(div().mt(zp(zoom, 8.0)).child(self.txt(
             palette,
             TextRole::new(14.0),
             14.0,
@@ -855,7 +884,7 @@ impl SettingsView {
                 ));
             }
         }
-        let enabled = parsed.is_ok() && save_problem.is_none() && !duplicate;
+        let enabled = parsed.is_ok() && save_problem.is_none() && !duplicate && draft.is_some();
         let cancel_focus = self.focus_for("rule-editor-cancel", cx);
         let save_focus = self.focus_for("rule-editor-save", cx);
         let panel_focus = self.focus_for("rule-editor-panel", cx);
@@ -889,11 +918,32 @@ impl SettingsView {
             cx.notify();
         });
         let vh = f32::from(window.viewport_size().height) - crate::model::TITLEBAR_H * zoom;
-        let scroll_h = (vh - 250.0 * zoom).max(140.0 * zoom);
+        let scroll_h = (vh - 214.0 * zoom).max(150.0 * zoom);
         let mut footer = div().w_full().flex().flex_col();
         footer = footer.child(div().h(zp(zoom, 4.0)).flex_none());
         if let Some(problem) = save_problem {
             footer = footer.child(ErrorLine::new(palette, "err-10", text(lang, problem)));
+        } else if let Some(rule) = &draft {
+            let (action, target) = self.state.rule_summary(rule);
+            let caption = match target {
+                Some(label) => format!("{action} → {label}"),
+                None => action.to_string(),
+            };
+            let summary = self
+                .txt(
+                    palette,
+                    TextRole::semibold(13.0),
+                    13.0,
+                    palette.accent_text,
+                    caption.clone(),
+                )
+                .id(ElementId::from("rule-draft"))
+                .role(anvil_gpui::gpui::Role::Label)
+                .aria_label(caption.clone())
+                .w_full()
+                .line_height(zp(zoom, 18.0))
+                .truncate();
+            footer = footer.child(crate::view::attach_tooltip(summary, caption, palette));
         } else {
             footer = footer.child(div().h(zp(zoom, 18.0)).flex_none());
         }
@@ -908,34 +958,79 @@ impl SettingsView {
                 .child(cancel_btn)
                 .child(save_btn),
         );
-        let body = div()
-            .w(zp(zoom, 350.0))
+        // Ловушка Tab диалога пропускает клавиши только к перечисленным
+        // контролам. Секции формы и остановки фокуса идут в одном порядке.
+        let mut source_focus = Vec::new();
+        if !self.state.demo {
+            source_focus.push(self.focus_for("rule-editor-browse-source", cx));
+        }
+        source_focus.push(source_input.read(cx).focus_handle());
+        let app_focus = app_ok
+            .then(|| self.focus_for("rule-editor-app-window", cx))
+            .into_iter()
+            .collect();
+        let sections = [
+            (targets, main_focus),
+            (source_fields, source_focus),
+            (app_fields, app_focus),
+            (
+                rewrite_fields,
+                vec![
+                    rewrite_find_input.read(cx).focus_handle(),
+                    rewrite_replace_input.read(cx).focus_handle(),
+                ],
+            ),
+            (body, vec![rewrite_test_input.read(cx).focus_handle()]),
+        ];
+        let inputs = self.rule_inputs.as_mut()?;
+        let focused = window.focused(cx);
+        let mut cycle = Vec::new();
+        let mut fields = div()
+            .id("rule-editor-scroll")
+            .w_full()
+            .h(px(scroll_h))
+            .flex_none()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .id(ElementId::from("rule-editor-scroll"))
-                    .w_full()
-                    .h(px(scroll_h))
-                    .flex_none()
-                    .overflow_y_scroll()
-                    .child(body),
-            )
-            .child(footer);
-        let pattern_focus = pattern_input.read(cx).focus_handle();
+            .overflow_y_scroll()
+            .track_scroll(&inputs.scroll);
+        for (idx, (fields_group, handles)) in sections.into_iter().enumerate() {
+            if inputs.last_focus != focused && focused.as_ref().is_some_and(|f| handles.contains(f))
+            {
+                inputs.scroll.scroll_to_item(idx);
+            }
+            cycle.extend(handles);
+            fields = fields.child(fields_group);
+        }
+        inputs.last_focus = focused;
+        // Открытый список сам удерживает фокус. Пока он открыт, Esc и Tab
+        // должны закрывать только список, сохраняя черновик редактора.
+        if self.selects.values().any(|ctl| ctl.state.is_open()) {
+            inputs.key_guard = None;
+        } else if inputs.key_guard.is_none() {
+            inputs.key_guard = Some(anvil_gpui::install_key_guard(
+                self.rule_dialog_state.clone(),
+                cx,
+            ));
+        }
+        cycle.push(cancel_focus);
+        if enabled {
+            cycle.push(save_focus);
+        }
+        let body = section().child(fields).child(footer);
         Some(
             Dialog::at(
                 palette,
                 lang_kit(lang),
                 ElementId::from("settings-rule-editor"),
                 title.clone(),
-                380.0 * zoom,
+                crate::settings_model::DIALOG_CONTENT_W * zoom + 42.0,
             )
             .state(self.rule_dialog_state.clone())
             .title(title)
             .focus(panel_focus)
             .focus_close(close_focus)
-            .focus_cycle([pattern_focus.clone(), cancel_focus, save_focus])
+            .focus_cycle(cycle)
             .initial_focus(pattern_focus)
             .child(body)
             .on_close(cx, |this, _w, cx| {
@@ -974,7 +1069,13 @@ impl SettingsView {
             }
             DeleteKind::Rule { pattern, .. } => (
                 fill1(text(lang, "Удалить правило «{}»?"), pattern),
-                vec![text(lang, "Правило перестанет открывать сайт сразу в браузере.").to_string()],
+                vec![
+                    text(
+                        lang,
+                        "При следующем открытии ссылки это правило не будет учитываться.",
+                    )
+                    .to_string(),
+                ],
             ),
             DeleteKind::FileRule { folder, .. } => (
                 fill1(text(lang, "Удалить правило «{}»?"), folder),
@@ -1324,7 +1425,7 @@ impl SettingsView {
     /// Открыт ли хоть один модальный диалог настроек (редакторы, подтверждения,
     /// «О программе», пояснение по ⓘ): при нём нижняя граница высоты окна 420,
     /// иначе короткие разделы обрезали бы диалог.
-    fn any_dialog_open(&self) -> bool {
+    pub(crate) fn any_dialog_open(&self) -> bool {
         self.show_browser_dialog
             || self.browser_dialog_state.is_open()
             || self.show_rule_dialog
@@ -1401,33 +1502,29 @@ impl anvil_gpui::gpui::Render for SettingsView {
                 .flex_row()
                 .items_center()
                 .gap(zp(zoom, 8.0));
+            row = row
+                .child(self.txt(
+                    palette,
+                    TextRole::semibold(18.0),
+                    18.0,
+                    palette.text,
+                    "Switcheroo",
+                ))
+                .child(self.txt(
+                    palette,
+                    TextRole::mono(12.5),
+                    12.5,
+                    palette.weak,
+                    concat!("v", env!("CARGO_PKG_VERSION")),
+                ));
             if self.from_picker {
-                let back_name = match lang {
-                    LangCfg::Ru => "Выбрать браузер",
-                    LangCfg::En => "Choose a browser",
-                };
-                row = row.child(
-                    IconButton::at(
-                        palette,
-                        ElementId::from("settings-back"),
-                        Icon::ArrowLeft,
-                        back_name.to_string(),
-                    )
-                    .focus(self.focus_back.clone())
-                    .on_click(cx, |this, window, cx| {
-                        if let Some(slot) = this.root_slot.borrow().clone() {
-                            let _ = slot.update(cx, |root, cx| root.back_to_picker(window, cx));
-                        }
-                    }),
+                row = row.child(div().flex_1()).child(
+                    Button::ghost(palette, "settings-back", text(lang, "К выбору браузера"))
+                        .focus(self.focus_back.clone())
+                        .on_click(cx, |this, window, cx| this.return_to_picker(window, cx)),
                 );
             }
-            row.child(self.txt(
-                palette,
-                TextRole::semibold(18.0),
-                18.0,
-                palette.text,
-                "Switcheroo",
-            ))
+            row
         };
         let tabs = EvenTabs::new(
             palette,
@@ -1557,6 +1654,7 @@ impl anvil_gpui::gpui::Render for SettingsView {
             .flex()
             .flex_col()
             .bg(color_of(palette.bg))
+            .capture_key_down(cx.listener(Self::capture_menu_key))
             .on_key_down(cx.listener(Self::on_key_down))
             .child(inner);
         // Scrim открытого Select (первый открытый). Панель списка в
@@ -1567,26 +1665,19 @@ impl anvil_gpui::gpui::Render for SettingsView {
             .iter()
             .find(|(_, c)| c.state.is_open())
             .map(|(id, _)| *id);
-        if let Some(ctl_id) = open_select {
-            root = root.child(MenuScrim::new("settings-select-scrim").on_dismiss(
-                cx,
-                move |this, window, cx| {
-                    this.dismiss_select(ctl_id, window, cx);
-                },
-            ));
-        }
         // Меню строки.
         if self.row_menu_state.is_open() {
-            root = root.child(MenuScrim::new("settings-row-menu-scrim").on_dismiss(
-                cx,
-                |this, window, cx| {
+            root = root.child(div().absolute().inset_0().occlude().child(
+                MenuScrim::new("settings-row-menu-scrim").on_dismiss(cx, |this, window, cx| {
                     this.close_row_menu(window, cx);
-                },
+                }),
             ));
         }
-        if self.row_menu_state.is_visible() && self.row_menu_target.is_some() {
+        if self.row_menu_state.is_visible()
+            && let Some(target) = &self.row_menu_target
+        {
             let lang2 = lang;
-            let entries = self.row_menu_entries();
+            let (entries, actions) = self.row_menu_entries(target);
             let trigger = self.row_trigger_focus.clone();
             let mut menu = Menu::new(
                 palette,
@@ -1607,8 +1698,8 @@ impl anvil_gpui::gpui::Render for SettingsView {
                 menu = menu.trigger_focus(trigger);
             }
             menu = menu
-                .on_activate(cx, |this, index, window, cx| {
-                    let action = this.row_menu_actions.get(index).cloned();
+                .on_activate(cx, move |this, index, window, cx| {
+                    let action = actions.get(index).cloned().flatten();
                     this.close_row_menu(window, cx);
                     if let Some(action) = action {
                         this.apply_row_action(action, window, cx);
@@ -1636,6 +1727,13 @@ impl anvil_gpui::gpui::Render for SettingsView {
         }
         if let Some(d) = self.render_help_dialog(palette, cx) {
             root = root.child(d);
+        }
+        if let Some(ctl_id) = open_select {
+            root = root.child(div().absolute().inset_0().occlude().child(
+                MenuScrim::new("settings-select-scrim").on_dismiss(cx, move |this, window, cx| {
+                    this.dismiss_select(ctl_id, window, cx);
+                }),
+            ));
         }
         root = root.child(ToastLayer::new(palette, lang_kit_v, &self.toasts));
         root

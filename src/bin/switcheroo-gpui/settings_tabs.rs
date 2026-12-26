@@ -28,9 +28,7 @@ use crate::settings_data::{
     HELP_PRERELEASE, HELP_REDIRECT, HELP_SHORTCUT, HELP_TIE, HELP_TRACKING, HELP_UPDATES,
     HELP_WRAPPER, RowAction, TestDetailLine, fill1, fill2, normalize_test_url, text,
 };
-use crate::settings_model::{
-    RAIL_BROWSER_W, RAIL_GAP, RAIL_PROFILE_W, ROW_H, SettingsState, shown_target_text,
-};
+use crate::settings_model::{RAIL_BROWSER_W, RAIL_GAP, RAIL_PROFILE_W, ROW_H, SettingsState};
 use crate::settings_view::{MenuTarget, SettingsView};
 
 fn color_of(color: anvil_gpui::gpui::Rgba) -> Hsla {
@@ -39,6 +37,30 @@ fn color_of(color: anvil_gpui::gpui::Rgba) -> Hsla {
 
 fn zp(zoom: f32, value: f32) -> anvil_gpui::gpui::Pixels {
     px(value * zoom)
+}
+
+const RULE_TITLE_H: f32 = 30.0;
+const RULE_CONTROLS_W: f32 = 46.0 + 30.0 + RAIL_GAP * 2.0;
+
+/// У сайтов и папок действия занимают только правый край заголовка.
+/// Остальные строки используют всю ширину, в том числе под кнопками.
+fn rule_layout(zoom: f32, label: Stateful<Div>, sw: Switch, action: impl IntoElement) -> Div {
+    let controls = div()
+        .absolute()
+        .block_mouse_except_scroll()
+        .right(px(0.0))
+        .top(px(0.0))
+        .h(zp(zoom, RULE_TITLE_H))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(zp(zoom, RAIL_GAP))
+        .child(div().w(zp(zoom, 46.0)).flex_none().child(sw))
+        .child(action);
+    div()
+        .w_full()
+        .py(zp(zoom, 6.0))
+        .child(div().w_full().relative().child(label).child(controls))
 }
 
 /// Какая вкладка владеет левым вертикальным списком разделов.
@@ -431,6 +453,41 @@ impl SettingsView {
         col.into_any_element()
     }
 
+    fn row_menu_button(
+        &mut self,
+        palette: Palette,
+        target: MenuTarget,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let key = match target {
+            MenuTarget::Browser(i) => format!("browser-{i}-more"),
+            MenuTarget::Rule(i) => format!("rule-{i}-more"),
+        };
+        let focus = self.focus_for(&key, cx);
+        let active =
+            self.row_menu_state.is_visible() && self.row_menu_target.as_ref() == Some(&target);
+        // Только открытое меню получает привязку. Отдельный id обёртки
+        // сбрасывает отложенную подсказку кнопки, сохраняя её ручку фокуса.
+        let anchor = div()
+            .relative()
+            .when(active, |el| {
+                el.on_children_prepainted(self.row_menu_state.capture())
+            })
+            .id(ElementId::from(format!("{key}-anchor-{active}")));
+        anchor.child(
+            anvil_gpui::IconButton::at(
+                palette,
+                ElementId::from(key),
+                Icon::More,
+                text(self.state.lang, "Ещё"),
+            )
+            .focus(focus.clone())
+            .on_click(cx, move |this, window, cx| {
+                this.toggle_row_menu(target.clone(), focus.clone(), window, cx);
+            }),
+        )
+    }
+
     fn browser_row(&mut self, palette: Palette, idx: usize, cx: &mut Context<Self>) -> Div {
         let zoom = self.zoom;
         let lang = self.state.lang;
@@ -456,6 +513,7 @@ impl SettingsView {
             }
         };
         let filename = browser.exe.rsplit(['\\', '/']).next().unwrap_or_default();
+        let browser_label = self.state.target_label(&norm, None);
         let text_col = {
             let mut c = div().flex_1().min_w(zp(zoom, 0.0)).flex().flex_col();
             c = c.child(
@@ -468,7 +526,7 @@ impl SettingsView {
                     },
                     14.0,
                     if hidden { palette.faint } else { palette.text },
-                    browser.name.clone(),
+                    browser_label.clone(),
                 )
                 .truncate(),
             );
@@ -488,34 +546,10 @@ impl SettingsView {
             }
             crate::view::attach_tooltip(
                 c.id(ElementId::from(format!("browser-text-{idx}"))),
-                format!("{}\n{}", browser.name, browser.exe),
+                format!("{browser_label}\n{}", browser.exe),
                 palette,
             )
         };
-        let up_btn = self.icon_btn(
-            palette,
-            &format!("browser-{idx}-up"),
-            "browser-up",
-            Icon::ChevronUp,
-            text(lang, "Выше").to_string(),
-            idx == 0,
-            cx,
-            move |this, window, cx| {
-                this.apply_row_action(RowAction::MoveUp(idx), window, cx);
-            },
-        );
-        let down_btn = self.icon_btn(
-            palette,
-            &format!("browser-{idx}-down"),
-            "browser-down",
-            Icon::ArrowDown,
-            text(lang, "Ниже").to_string(),
-            idx + 1 >= self.state.rows.len(),
-            cx,
-            move |this, window, cx| {
-                this.apply_row_action(RowAction::MoveDown(idx), window, cx);
-            },
-        );
         let sw = self.switch_only(
             palette,
             &format!("browser-{idx}-show"),
@@ -527,28 +561,7 @@ impl SettingsView {
                 this.apply_row_action(RowAction::ToggleHidden(idx), window, cx);
             },
         );
-        let more_focus = self.focus_for(&format!("browser-{idx}-more"), cx);
-        let more = anvil_gpui::IconButton::at(
-            palette,
-            ElementId::from(format!("browser-{idx}-more")),
-            Icon::More,
-            text(lang, "Ещё").to_string(),
-        )
-        .focus(more_focus.clone())
-        .on_click(cx, move |this, window, cx| {
-            this.toggle_row_menu(MenuTarget::Browser(idx), more_focus.clone(), window, cx);
-        });
-        // Границы этой кнопки — привязка меню: без них панель меню не
-        // рисуется вовсе (anchor_bounds у Menu пуст). Захват — только у той
-        // строки, чьё меню открыто, чтобы соседние не перебивали привязку.
-        let more = if matches!(self.row_menu_target, Some(MenuTarget::Browser(i)) if i == idx) {
-            div()
-                .relative()
-                .on_children_prepainted(self.row_menu_state.capture())
-                .child(more)
-        } else {
-            div().relative().child(more)
-        };
+        let more = self.row_menu_button(palette, MenuTarget::Browser(idx), cx);
         // Шеврон раскрытия профилей (как в окне выбора): виден у любого
         // браузера со строками профилей (включая однопрофильный), слот
         // зарезервирован всегда — колонки соседних строк не сдвигаются.
@@ -619,9 +632,7 @@ impl SettingsView {
                     .justify_end()
                     .gap(zp(zoom, RAIL_GAP))
                     .child(profile_chevron)
-                    .child(up_btn)
-                    .child(down_btn)
-                    .child(sw)
+                    .child(div().w(zp(zoom, 46.0)).flex_none().child(sw))
                     .child(more),
             )
     }
@@ -639,8 +650,7 @@ impl SettingsView {
         let browser = self.state.rows[browser_idx].browser.clone();
         let prefs = self.state.config.profiles_for(norm).cloned();
         let mut col = div().w_full().flex().flex_col();
-        let eff_default =
-            crate::profiles::effective_default_profile(disc, prefs.as_ref()).map(|p| p.id.clone());
+        let eff_default = prefs.as_ref().and_then(|p| p.default.as_deref());
         let prefs_c = prefs.clone();
         let browser_c = browser.clone();
         let norm_c = norm.to_string();
@@ -806,7 +816,7 @@ impl SettingsView {
             col.child(div().h(zp(zoom, 2.0)).flex_none()).child(row)
         };
         for prof in disc.profiles.clone() {
-            let is_default = eff_default.as_deref() == Some(prof.id.as_str());
+            let is_default = eff_default == Some(prof.id.as_str());
             col = add_profile_row(
                 self,
                 cx,
@@ -1051,7 +1061,7 @@ impl SettingsView {
                         if idx > 0 {
                             fcard = fcard.child(self.divider(palette));
                         }
-                        fcard = fcard.child(self.file_rule_row(palette, idx, cx).py(zp(zoom, 6.0)));
+                        fcard = fcard.child(self.file_rule_row(palette, idx, cx));
                     }
                 }
                 col = col.child(fcard);
@@ -1084,7 +1094,7 @@ impl SettingsView {
                         if idx > 0 {
                             card = card.child(self.divider(palette));
                         }
-                        card = card.child(self.rule_row(palette, idx, cx).py(zp(zoom, 6.0)));
+                        card = card.child(self.rule_row(palette, idx, cx));
                     }
                 }
                 col = col.child(card);
@@ -1109,104 +1119,91 @@ impl SettingsView {
         let zoom = self.zoom;
         let lang = self.state.lang;
         let rule = self.state.config.rules[idx].clone();
-        let target_row = self.state.find_row(&rule.target).cloned();
-        let (badge_label, badge_tone): (&'static str, Tone) = match &target_row {
-            Some(browser) => SettingsState::status(browser, lang),
-            None => (text(lang, "Путь не найден"), Tone::Warning),
-        };
-        let browser_name = self.state.rule_target_label(&rule);
-        let browser_plain = browser_name.clone();
-        let (hover, shown_full) = match crate::rules::rule_source(&rule) {
-            Some(source) => {
-                let file = source.rsplit('\\').next().unwrap_or(source.as_str());
-                (
-                    format!("{browser_name}\n{source}"),
-                    format!(
-                        "{} · {}",
-                        browser_name,
-                        fill1(text(lang, "из приложения {}"), file)
-                    ),
-                )
-            }
-            None => (browser_name.clone(), browser_name.clone()),
-        };
-        let mut hover = hover;
-        let mut shown_full = shown_full;
-        if rule.app_window {
-            let suffix = format!(" · {}", text(lang, "окно приложения"));
-            hover.push_str(&suffix);
-            shown_full.push_str(&suffix);
+        let (action, destination) = self.state.rule_summary(&rule);
+        let missing = destination.is_some()
+            && rule.protocol.is_none()
+            && self.state.find_row(&rule.target).is_none_or(|b| !b.exists);
+        let source = crate::rules::rule_source(&rule);
+        let mut hint = format!("{}\n{action}", rule.pattern);
+        let mut detail = action.to_string();
+        if let Some(source) = &source {
+            let file = source.rsplit(['\\', '/']).next().unwrap_or(source);
+            detail.push_str(&format!(
+                " · {}",
+                fill1(text(lang, "из приложения {}"), file)
+            ));
+            hint.push_str(&format!("\n{source}"));
         }
-        let shown = shown_target_text(
-            &shown_full,
-            &browser_plain,
-            shown_full.chars().count() as f32 * 7.0,
-            170.0,
-        );
-        let dim = !rule.enabled;
-        // Узкая правая колонка (как у разделов «Настроек»): шаблон и кнопки
-        // порядка/меню в первой строке, статус с целью и переключатель — во
-        // второй, чтобы текст не сжимался рельсом из четырёх кнопок.
-        let pattern_text = self
-            .txt(
-                palette,
-                TextRole::semibold(14.0),
-                14.0,
-                if dim { palette.faint } else { palette.text },
-                rule.pattern.clone(),
-            )
-            .flex_1()
-            .min_w(zp(zoom, 0.0))
-            .truncate();
-        let mut line2 = div()
-            .w_full()
+        let ink = if rule.enabled {
+            palette.text
+        } else {
+            palette.weak
+        };
+        let key = format!("rule-edit-{idx}");
+        let focus = self.focus_for(&key, cx);
+        let mut label = div()
+            .id(ElementId::from(key))
+            .role(Role::Button)
+            .focusable()
+            .track_focus(&focus)
+            // Рамка Anvil занимает 2 px с каждой стороны. Выносим её за
+            // границы текста, чтобы Tab не менял размеры строки и окна.
+            .focus_visible(|_| anvil_gpui::focus_ring_style(&palette).m(px(-2.0)))
+            .min_w(px(0.0))
             .flex()
-            .flex_row()
-            .items_center()
-            .gap(zp(zoom, RAIL_GAP));
-        if badge_label != text(lang, "Доступен") {
-            line2 =
-                line2.child(self.status_dot_text(palette, Some((badge_label, badge_tone)), zoom));
+            .flex_col()
+            .rounded(zp(zoom, 5.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(color_of(palette.hover)))
+            .child(
+                self.txt(
+                    palette,
+                    TextRole::semibold(14.0),
+                    14.0,
+                    ink,
+                    rule.pattern.clone(),
+                )
+                .w_full()
+                .pr(zp(zoom, RULE_CONTROLS_W))
+                .line_height(zp(zoom, RULE_TITLE_H))
+                .truncate(),
+            );
+        if let Some(target) = destination {
+            hint.push_str(&format!("\n{target}"));
+            label = label.child(
+                self.txt(palette, TextRole::new(13.0), 13.0, ink, target)
+                    .w_full()
+                    .line_height(zp(zoom, 18.0))
+                    .truncate(),
+            );
         }
-        line2 = line2.child(crate::view::attach_tooltip(
-            self.txt(
-                palette,
-                TextRole::new(13.0),
-                13.0,
-                if dim { palette.faint } else { palette.weak },
-                shown,
+        label = label.child(
+            self.txt(palette, TextRole::new(12.5), 12.5, palette.weak, detail)
+                .w_full()
+                .line_height(zp(zoom, 18.0))
+                .truncate(),
+        );
+        if missing {
+            let warning = text(lang, "Путь не найден");
+            hint.push_str(&format!("\n{warning}"));
+            label =
+                label.child(self.status_dot_text(palette, Some((warning, Tone::Warning)), zoom));
+        }
+        let label = label.aria_label(format!("{}: {hint}", text(lang, "Изменить правило")));
+        let weak = cx.entity().downgrade();
+        let label = label
+            .when(
+                !self.any_dialog_open() && !self.row_menu_state.is_visible(),
+                |el| crate::view::attach_tooltip(el, hint, palette),
             )
-            .flex_1()
-            .min_w(zp(zoom, 0.0))
-            .truncate()
-            .id(ElementId::from(format!("rule-target-{idx}"))),
-            hover,
-            palette,
-        ));
-        let up_btn = self.icon_btn(
-            palette,
-            &format!("rule-{idx}-up"),
-            "rule-up",
-            Icon::ChevronUp,
-            text(lang, "Выше").to_string(),
-            idx == 0,
-            cx,
-            move |this, window, cx| {
-                this.apply_row_action(RowAction::MoveRuleUp(idx), window, cx);
-            },
-        );
-        let down_btn = self.icon_btn(
-            palette,
-            &format!("rule-{idx}-down"),
-            "rule-down",
-            Icon::ArrowDown,
-            text(lang, "Ниже").to_string(),
-            idx + 1 >= self.state.config.rules.len(),
-            cx,
-            move |this, window, cx| {
-                this.apply_row_action(RowAction::MoveRuleDown(idx), window, cx);
-            },
-        );
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.apply_row_action(RowAction::EditRule(idx), window, cx);
+            }))
+            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.apply_row_action(RowAction::EditRule(idx), window, cx)
+                });
+            });
         let sw = self.switch_only(
             palette,
             &format!("rule-{idx}-toggle"),
@@ -1218,87 +1215,35 @@ impl SettingsView {
                 this.apply_row_action(RowAction::ToggleRule(idx), window, cx);
             },
         );
-        // Дорожка кита занимает слот 46 px (см. `help_switch_row`): без слота
-        // `Switch` с `w_full` съедает всю строку и текст цели пропадает.
-        let line2 = line2.child(div().w(zp(zoom, 46.0)).flex_none().child(sw));
-        let more_focus = self.focus_for(&format!("rule-{idx}-more"), cx);
-        let more = anvil_gpui::IconButton::at(
-            palette,
-            ElementId::from(format!("rule-{idx}-more")),
-            Icon::More,
-            text(lang, "Ещё").to_string(),
-        )
-        .focus(more_focus.clone())
-        .on_click(cx, move |this, window, cx| {
-            this.toggle_row_menu(MenuTarget::Rule(idx), more_focus.clone(), window, cx);
-        });
-        // Та же привязка меню, что у строки браузера (см. выше).
-        let more = if matches!(self.row_menu_target, Some(MenuTarget::Rule(i)) if i == idx) {
-            div()
-                .relative()
-                .on_children_prepainted(self.row_menu_state.capture())
-                .child(more)
-        } else {
-            div().relative().child(more)
-        };
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(zp(zoom, 4.0))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(zp(zoom, RAIL_GAP))
-                    .child(pattern_text)
-                    .child(up_btn)
-                    .child(down_btn)
-                    .child(more),
-            )
-            .child(line2)
+        let more = self.row_menu_button(palette, MenuTarget::Rule(idx), cx);
+        rule_layout(zoom, label, sw, more)
     }
 
     fn file_rule_row(&mut self, palette: Palette, idx: usize, cx: &mut Context<Self>) -> Div {
         let zoom = self.zoom;
         let lang = self.state.lang;
         let rule = self.state.config.file_rules[idx].clone();
-        let target_name = self
-            .state
-            .find_row(&rule.target)
-            .map(|b| b.name.clone())
-            .unwrap_or_else(|| crate::browsers::exe_stem(&rule.target));
-        let mut second = format!("{} · {}", text(lang, "и подпапки"), target_name);
-        if let Some(pr) = &rule.profile {
-            second.push_str(&format!(" · {}", pr.profile));
-            if let Some(container) = &pr.container {
-                second.push_str(&format!(" / {container}"));
-            }
-        }
-        let dim = !rule.enabled;
+        let target_name = self.state.target_label(&rule.target, rule.profile.as_ref());
+        let second = format!("{target_name} · {}", text(lang, "и подпапки"));
+        let ink = if rule.enabled {
+            palette.text
+        } else {
+            palette.weak
+        };
         let hint = format!("{}\n{second}", rule.folder);
-        let mut text_c = div().flex_1().min_w(zp(zoom, 0.0)).flex().flex_col();
+        let mut text_c = div().w_full().min_w(px(0.0)).flex().flex_col();
         text_c = text_c.child(
-            self.txt(
-                palette,
-                TextRole::semibold(14.0),
-                14.0,
-                if dim { palette.faint } else { palette.text },
-                rule.folder.clone(),
-            )
-            .truncate(),
+            self.txt(palette, TextRole::mono(12.5), 12.5, ink, rule.folder)
+                .w_full()
+                .pr(zp(zoom, RULE_CONTROLS_W))
+                .line_height(zp(zoom, RULE_TITLE_H))
+                .truncate(),
         );
         text_c = text_c.child(
-            self.txt(
-                palette,
-                TextRole::new(13.0),
-                13.0,
-                if dim { palette.faint } else { palette.weak },
-                second,
-            )
-            .truncate(),
+            self.txt(palette, TextRole::new(13.0), 13.0, ink, second)
+                .w_full()
+                .line_height(zp(zoom, 18.0))
+                .truncate(),
         );
         let sw = self.switch_only(
             palette,
@@ -1323,27 +1268,12 @@ impl SettingsView {
                 this.apply_row_action(RowAction::DeleteFileRule(idx), window, cx);
             },
         );
-        div()
-            .w_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(zp(zoom, 8.0))
-            .child(crate::view::attach_tooltip(
-                text_c.id(ElementId::from(format!("folder-target-{idx}"))),
-                hint,
-                palette,
-            ))
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(zp(zoom, RAIL_GAP))
-                    .child(sw)
-                    .child(trash),
-            )
+        let label = crate::view::attach_tooltip(
+            text_c.id(ElementId::from(format!("folder-target-{idx}"))),
+            hint,
+            palette,
+        );
+        rule_layout(zoom, label, sw, trash)
     }
 
     fn test_section(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
