@@ -1,6 +1,6 @@
 # Switcheroo — documentation
 
-Program version: 1.3.0
+Program version: 1.3.1
 
 [Русская версия](README.ru.md)
 
@@ -47,7 +47,8 @@ Currently (change `browser-intercept`):
   determined from the Windows foreground window at entry, before Switcheroo takes focus; it
   is an estimate — see “Rules”). In a browser row: the name on top, statuses and profile count
   below (“Path not found” / “Default” / “Running”), the order digit on the right, the private
-  launch button and the profiles chevron (the exe path lives only in settings). In the header,
+  launch button and the profiles chevron (the exe path lives only in settings).
+  The private launch mask keeps both eye cutouts visible on the selected row. In the header,
   the pencil edits the address, the pin toggles “Keep on top” / “Unpin window”
   (`F1`) and the gear opens “Settings”. The settings header shows the version.
   If you entered from the picker, use “Back to picker” or Esc outside a dialog,

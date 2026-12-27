@@ -3,6 +3,15 @@
 Every version of the program is described here in a detailed section in the commit
 that bumps the version (owner's rule, 15.12.2026).
 
+## 1.3.1 — 27.12.2026
+
+### Browser picker
+
+- Fixed the private browsing mask losing its eye cutouts on the selected
+  browser or profile, including the first browser when the picker opens.
+  The cutouts now use the opaque color of the highlighted row in both
+  light and dark themes. Private launch behavior and shortcuts are unchanged.
+
 ## 1.3.0 — 26.12.2026
 
 ### Browser picker

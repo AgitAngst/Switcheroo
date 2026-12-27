@@ -55,7 +55,8 @@ fn sub_indent(kind: ChoiceKind, icon_slot: f32) -> f32 {
 
 fn selection_palette(mut palette: Palette, selected: bool) -> Palette {
     if selected && palette.border_strong != palette.text {
-        palette.raised = palette.soft(palette.accent);
+        // Anvil закрашивает вырезы глаз поверх маски фоном строки. Он должен быть непрозрачным.
+        palette.raised = palette.badge_fill(palette.accent);
     }
     palette
 }
@@ -3224,6 +3225,18 @@ fn error_block(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn selected_mask_cutouts_use_an_opaque_row_background() {
+        for dark in [false, true] {
+            let palette = super::Palette::new(dark, Default::default());
+            let selected = super::selection_palette(palette, true);
+            assert_eq!(selected.raised.a, 1.0);
+            assert_eq!(selected.raised, palette.badge_fill(palette.accent));
+            let normal = super::selection_palette(palette, false);
+            assert_eq!(normal.raised, palette.raised);
+        }
+    }
+
     #[test]
     fn remember_help_matches_the_scope_in_both_languages() {
         use super::{LangCfg, data::remember_help};
