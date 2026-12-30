@@ -62,6 +62,14 @@ const STRINGS: &[(&str, &str)] = &[
     ("Контейнер не найден", "Container not found"),
     ("По умолчанию", "Default"),
     ("Не удалось открыть ссылку", "Could not open the link"),
+    (
+        "Не удалось запустить браузер",
+        "Could not start the browser",
+    ),
+    (
+        "Завершился с кодом ошибки {}.",
+        "Exited with error code {}.",
+    ),
     ("Повторить", "Retry"),
     ("Выбрать другой", "Choose another"),
     ("выбор", "choose"),

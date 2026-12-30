@@ -323,6 +323,27 @@ impl AppPreselectData {
     }
 }
 
+/// Код выхода и ключ пояснения храним без перевода: язык может поменяться
+/// в настройках, пока в окне остаётся прежняя ошибка.
+#[derive(Debug, Clone)]
+pub(crate) enum LaunchError {
+    Message(&'static str),
+    System(String),
+    EarlyExit(i32),
+}
+
+impl LaunchError {
+    pub(crate) fn message(&self, lang: LangCfg) -> String {
+        match self {
+            Self::Message(key) => data::tr_key(lang, key).to_string(),
+            Self::System(message) => message.clone(),
+            Self::EarlyExit(code) => {
+                data::tr_key(lang, "Завершился с кодом ошибки {}.").replace("{}", &code.to_string())
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct PickerState {
     pub demo: bool,
@@ -353,7 +374,7 @@ pub(crate) struct PickerState {
     pub remember_visible_flag: bool,
     pub expanded_browsers: HashSet<String>,
     pub expanded_profiles: HashSet<String>,
-    pub error: Option<(String, String)>,
+    pub error: Option<(String, LaunchError)>,
     pub error_retry_privacy: bool,
     pub save_error: Option<String>,
     pub launched: bool,
@@ -659,7 +680,9 @@ impl PickerState {
         let error = if scene == Scene::Error {
             Some((
                 "Example Browser".to_string(),
-                "The system cannot find the file specified. (os error 2)".to_string(),
+                LaunchError::System(
+                    "The system cannot find the file specified. (os error 2)".into(),
+                ),
             ))
         } else {
             None
@@ -1164,10 +1187,7 @@ impl PickerState {
     }
 
     pub(crate) fn choice_is_custom(&self, norm: &str) -> bool {
-        self.config
-            .custom
-            .iter()
-            .any(|c| crate::config::custom_norm(&c.command) == norm)
+        self.config.is_custom(norm)
     }
 
     /// Вид маски по гейту приватного запуска: `(MaskKind, причина)`.
@@ -1305,8 +1325,8 @@ impl PickerState {
     }
 
     pub(crate) fn error_block_height_now(&self) -> f32 {
-        if let Some((name, message)) = &self.error {
-            data::error_block_height(name, message)
+        if let Some((name, error)) = &self.error {
+            data::error_block_height(name, &error.message(self.lang))
         } else if let Some(message) = &self.save_error {
             data::save_error_block_height(message)
         } else {
@@ -1563,6 +1583,20 @@ mod tests {
             true,
             false,
         )
+    }
+
+    #[test]
+    fn firefox_exit_message_uses_current_language_and_only_the_code() {
+        let mut s = preview_state();
+        let error = LaunchError::EarlyExit(127);
+        assert_eq!(error.message(LangCfg::Ru), "Завершился с кодом ошибки 127.");
+        assert_eq!(error.message(LangCfg::En), "Exited with error code 127.");
+        let normal_height = s.desired_height();
+        s.error = Some(("Firefox".into(), error));
+        for lang in [LangCfg::Ru, LangCfg::En] {
+            s.lang = lang;
+            assert!(s.desired_height() > normal_height);
+        }
     }
 
     #[test]

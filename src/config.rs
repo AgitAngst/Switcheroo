@@ -606,6 +606,12 @@ impl Settings {
         }
     }
 
+    pub fn is_custom(&self, normalized_exe: &str) -> bool {
+        self.custom
+            .iter()
+            .any(|entry| custom_norm(&entry.command) == normalized_exe)
+    }
+
     pub fn is_hidden(&self, normalized_exe: &str) -> bool {
         self.hidden.iter().any(|h| h == normalized_exe)
     }

@@ -1,6 +1,6 @@
 # Switcheroo — documentation
 
-Program version: 1.3.1
+Program version: 1.3.2
 
 [Русская версия](README.ru.md)
 
@@ -217,8 +217,14 @@ Currently (change `browser-intercept`):
   parameter (`url` for Outlook, `u` for Facebook) are recognised, the target address http/https
   only, nesting up to three layers; lookalike domains, double encoding and other schemes are
   not unwrapped. Ordinary links' parameters are not cleaned thereby.
-- If a browser did not launch, the error is visible in the window: the heading “Could not open
-  the link”, the error text, and the “Retry” and “Choose another” buttons.
+- If a browser fails to start, the picker shows “Could not open the link” or, with no
+  address, “Could not start the browser”. You can **Retry** or **Choose another**.
+  When you pick the standard Firefox entry without a profile for a web link or a
+  blank start, Switcheroo checks for an early exit for up to 300 ms. A nonzero exit
+  code appears in the picker. The link stays available, and the failed choice is
+  left out of recent choices and saved rules. Switcheroo never retries automatically.
+  A zero exit code can mean that an existing Firefox window received the link.
+  The check cannot confirm that a tab opened or catch a later failure.
 - The picker's empty states differ by cause. No installed browsers — “No browsers found” and
   advice to install a browser. Browsers installed but all hidden or removed in settings —
   “All browsers are hidden or removed” and advice to show a browser in settings or refresh the
@@ -231,7 +237,8 @@ Currently (change `browser-intercept`):
 - With no arguments (owner decision 15.12.2026) the picker window opens, not settings: a picker
   with no address — the header reads “No link selected”, the browser list opens, a click launches
   the browser with no link argument (its start page); the clipboard is not read thereby (a link
-  from it is `--clipboard` mode only); rules, MRU and “Remember” do not act for an empty address.
+  from it is `--clipboard` mode only). With no address, the GPUI picker skips rules
+  and “Remember” and leaves recent choices and the decision journal unchanged.
   The settings window (width 440, height by the open tab/section content within 300…720) opens by
   the `--settings` flag and by the gear in the picker header: tabs “Browsers”, “Rules”,
   “Settings”; there you configure browser order and visibility, custom entries, “site → browser”
@@ -802,9 +809,13 @@ rejected), and when it is unavailable the previous
 Without an assigned profile, the browser decides which one to use. Choose a sub-row
 to launch a specific profile. Chromium gets
 `--profile-directory=<folder name>`, Firefox — `--profile <profile path>`.
-With Firefox's standard Windows command, Switcheroo keeps `-osint -url` for ordinary links.
-For a specified profile or private window it omits `-osint` and passes the link once,
-after `-url` or `-private-window`. In settings each profile
+For the standard Windows Firefox entry (`-osint -url %1` or `-osint -url %s`),
+Switcheroo passes a validated HTTP(S) link once as `firefox.exe -url <address>`.
+Without an assigned profile, Firefox chooses its own profile. With no address and
+no profile selected, Firefox starts without arguments. A specific profile still uses
+`--profile <profile path>`; a private window takes the address after `-private-window`.
+Custom commands, other templates, file links and container destinations keep their
+existing handling. In settings each profile
 can be hidden from the picker and appointed the main one; all profile groups in settings start
 collapsed (including single-profile ones) and expand by the chevron in the first slot of the browser
 row's rail or by clicking its icon; in the picker groups also always start collapsed; under the

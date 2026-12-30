@@ -668,11 +668,7 @@ fn synthetic_rule(target: &str, profile: Option<rules::ProfileRef>) -> rules::Ru
 
 fn discovered_for(config: &Settings, browser: &Browser) -> profiles::Discovered {
     let norm = normalize_exe(&browser.exe);
-    if config
-        .custom
-        .iter()
-        .any(|c| config::custom_norm(&c.command) == norm)
-    {
+    if config.is_custom(&norm) {
         profiles::Discovered::default()
     } else {
         profiles::discover(browser)
@@ -721,13 +717,15 @@ fn direct_launch(
         .container_name
         .as_ref()
         .map(|name| profiles::container_url(launch_url, name));
-    browsers::launch_choice(
+    browsers::prepare_choice(
         browser,
         launch_url,
         &resolved.args,
         transformed.as_deref(),
+        config.is_custom(target),
         &browsers::current_env(),
     )
+    .spawn()
     .map(|_| ())
     .map_err(|e| e.to_string())
 }
@@ -756,10 +754,7 @@ fn direct_launch_app(
     if status != profiles::RuleResolve::Launch {
         return Err(("profile not found".into(), false));
     }
-    let is_custom = config
-        .custom
-        .iter()
-        .any(|c| config::custom_norm(&c.command) == target);
+    let is_custom = config.is_custom(target);
     match profiles::app_gate_resolved(&resolved, &disc, &browser.exe, is_custom, true) {
         profiles::AppGate::Allowed => {}
         profiles::AppGate::BlockedByContainer => {

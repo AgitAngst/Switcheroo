@@ -134,6 +134,24 @@ impl RootView {
         .detach();
     }
 
+    /// Пока запускался Firefox, сообщение могло попасть в очередь между
+    /// тиками IPC. Обработать его до закрытия окна с прежним запросом.
+    pub(crate) fn can_finish_launch(
+        &mut self,
+        owner: &anvil_gpui::gpui::WeakEntity<PickerView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.mode != Mode::Picker || self.picker.as_ref().is_none_or(|p| p != owner) {
+            return false;
+        }
+        if let Some(message) = crate::ipc::drain_incoming().pop() {
+            self.handle_ipc_message(message, window, cx);
+            return false;
+        }
+        true
+    }
+
     pub(crate) fn handle_ipc_message(
         &mut self,
         message: crate::ipc::Incoming,

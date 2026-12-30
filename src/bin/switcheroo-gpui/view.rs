@@ -3,7 +3,9 @@
 //! карточка «Запоминать», ошибки, футер и панель «Все клавиши».
 
 use std::collections::HashMap;
+use std::process::Child;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anvil_gpui::a11y::tab_stop_handle;
 use anvil_gpui::bootstrap::current_palette;
@@ -30,8 +32,8 @@ use crate::data::{self, TIE_LINE_MAX_CHARS};
 use crate::favicon::{self, FaviconLookup};
 use crate::model::{
     self, CLEANED_ZONE_H, EMPTY_BLOCK_H, EMPTY_SEARCH_BLOCK_H, HEADER_EDIT_H, HEADER_INNER_H,
-    HEADER_INNER_SEARCH_H, HINT_ZONE_H, LIST_GAP_GROUP, LIST_GAP_INNER, PANEL_PAD, PREVIEW_ZONE_H,
-    PickerState, Segment, URL_EDIT_ERROR_H, WARNING_ZONE_H,
+    HEADER_INNER_SEARCH_H, HINT_ZONE_H, LIST_GAP_GROUP, LIST_GAP_INNER, LaunchError, PANEL_PAD,
+    PREVIEW_ZONE_H, PickerState, Segment, URL_EDIT_ERROR_H, WARNING_ZONE_H,
 };
 use crate::profiles::{self, Choice, ChoiceKind};
 use crate::settings_data::{fill1, text};
@@ -89,6 +91,28 @@ enum ClickAction {
     UpdateRestart,
     UpdateHide,
     UpdateRetry,
+}
+
+/// Успешная передача в открытое окно может завершиться кодом 0.
+/// Если процесс продолжает работать, ждём только до общего срока проверки.
+#[derive(Debug, PartialEq, Eq)]
+enum FirefoxStartup {
+    Wait(Duration),
+    Accepted,
+    Failed(i32),
+}
+
+impl FirefoxStartup {
+    const TIMEOUT: Duration = Duration::from_millis(300);
+
+    fn observe(code: Option<i32>, remaining: Duration) -> Self {
+        match code {
+            Some(0) => Self::Accepted,
+            Some(code) => Self::Failed(code),
+            None if remaining.is_zero() => Self::Accepted,
+            None => Self::Wait(remaining.min(Duration::from_millis(15))),
+        }
+    }
 }
 
 /// Состояние баннера обновления в окне выбора (строка — дословно как в
@@ -253,6 +277,7 @@ fn container_dot_rgba(rgb: (u8, u8, u8)) -> Vec<u8> {
 
 pub(crate) struct PickerView {
     pub(crate) state: PickerState,
+    checking_launch: bool,
     root_slot: crate::settings_view::RootSlot,
     root_focus: FocusHandle,
     focus_pencil: FocusHandle,
@@ -389,6 +414,7 @@ impl PickerView {
 
         let mut view = PickerView {
             state,
+            checking_launch: false,
             #[cfg(windows)]
             hwnd: anvil_gpui::taskbar::window_handle(window),
             root_slot,
@@ -627,7 +653,8 @@ impl PickerView {
                 // Tab меняет цель Enter так же, как стрелки. После раскрытия
                 // индексы сдвигаются, поэтому ищем строку в текущем списке.
                 cx.on_focus(&focus, window, |this, window, cx| {
-                    if let Some(idx) = this.focused_row_index(window)
+                    if !this.checking_launch
+                        && let Some(idx) = this.focused_row_index(window)
                         && let Some(pos) = this.state.filtered().iter().position(|&i| i == idx)
                     {
                         this.state.selected = idx;
@@ -837,6 +864,9 @@ impl PickerView {
     }
 
     fn handle_action(&mut self, action: ClickAction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.checking_launch {
+            return;
+        }
         match action {
             ClickAction::Pencil => {
                 self.start_url_edit(window, cx);
@@ -1063,7 +1093,7 @@ impl PickerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.state.launched {
+        if self.state.launched || self.checking_launch {
             return;
         }
         let mut idx = idx;
@@ -1113,11 +1143,9 @@ impl PickerView {
             profiles::PrivacyGate::BlockedByContainer => {
                 self.state.error = Some((
                     browser.name.clone(),
-                    tr_key(
-                        self.state.lang,
+                    LaunchError::Message(
                         "Приватный контейнер недоступен: приватное окно не поддерживает контейнеры; ссылка не открыта.",
-                    )
-                    .to_string(),
+                    ),
                 ));
                 self.state.error_retry_privacy = true;
                 cx.notify();
@@ -1126,11 +1154,9 @@ impl PickerView {
             profiles::PrivacyGate::BlockedUnknownFlag => {
                 self.state.error = Some((
                     browser.name.clone(),
-                    tr_key(
-                        self.state.lang,
+                    LaunchError::Message(
                         "Приватный запуск недоступен: нет известного флага приватного запуска для этого браузера; ссылка не открыта. Откройте ссылку обычным выбором строки.",
-                    )
-                    .to_string(),
+                    ),
                 ));
                 self.state.error_retry_privacy = true;
                 cx.notify();
@@ -1152,11 +1178,9 @@ impl PickerView {
             self.state.app_privacy_declined = Some(choice.clone());
             self.state.error = Some((
                 browser.name.clone(),
-                tr_key(
-                    self.state.lang,
+                LaunchError::Message(
                     "Приватно в отдельном окне приложения не открывается: совместный запуск окна приложения с приватным флагом не подтверждён; ссылка не открыта. Чтобы открыть приватно без окна приложения, повторите это действие (Alt+цифра или маску) — браузер откроется приватно обычным окном.",
-                )
-                .to_string(),
+                ),
             ));
             self.state.error_retry_privacy = true;
             cx.notify();
@@ -1168,11 +1192,9 @@ impl PickerView {
                 profiles::AppGate::BlockedByContainer => {
                     self.state.error = Some((
                         browser.name.clone(),
-                        tr_key(
-                            self.state.lang,
+                        LaunchError::Message(
                             "Окно приложения в контейнере недоступно: окно приложения не поддерживает контейнеры; ссылка не открыта.",
-                        )
-                        .to_string(),
+                        ),
                     ));
                     self.state.error_retry_privacy = false;
                     cx.notify();
@@ -1181,11 +1203,9 @@ impl PickerView {
                 profiles::AppGate::BlockedUnknownBrowser => {
                     self.state.error = Some((
                         browser.name.clone(),
-                        tr_key(
-                            self.state.lang,
+                        LaunchError::Message(
                             "Окно приложения недоступно: этот браузер не поддерживает запуск отдельным окном приложения; ссылка не открыта. Откройте ссылку обычным выбором строки.",
-                        )
-                        .to_string(),
+                        ),
                     ));
                     self.state.error_retry_privacy = false;
                     cx.notify();
@@ -1205,9 +1225,7 @@ impl PickerView {
                     self.launch_succeeded(&norm, &choice, false, true, window, cx);
                 }
                 Err(err) => {
-                    self.state.error = Some((browser.name.clone(), err.to_string()));
-                    self.state.error_retry_privacy = false;
-                    cx.notify();
+                    self.launch_failed(&browser, LaunchError::System(err.to_string()), false, cx);
                 }
             }
             return;
@@ -1218,29 +1236,96 @@ impl PickerView {
             .container_name
             .as_ref()
             .map(|name| profiles::container_url(&launch_url, name));
-        match browsers::launch_choice(
+        let launch = browsers::prepare_choice(
             &browser,
             &launch_url,
             &resolved.args,
             transformed.as_deref(),
+            is_custom,
             &browsers::current_env(),
-        ) {
-            Ok(_child) => {
+        );
+        match launch.spawn_for_picker() {
+            Ok((child, true)) => {
+                self.check_firefox_launch(child, choice, window, cx);
+            }
+            Ok((_, false)) => {
                 self.launch_succeeded(&norm, &choice, !privacy, false, window, cx);
             }
             Err(err) => {
-                self.state.error = Some((browser.name.clone(), err.to_string()));
-                self.state.error_retry_privacy = false;
-                if self.state.config.journal_enabled && !privacy {
-                    self.journal_user_record(&browser.exe, crate::journal::RESULT_FAILED);
-                }
-                cx.notify();
+                self.launch_failed(&browser, LaunchError::System(err.to_string()), !privacy, cx);
             }
         }
     }
 
+    fn launch_failed(
+        &mut self,
+        browser: &browsers::Browser,
+        error: LaunchError,
+        journal_it: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.error = Some((browser.name.clone(), error));
+        self.state.error_retry_privacy = false;
+        if journal_it {
+            self.journal_user_record(&browser.exe, crate::journal::RESULT_FAILED);
+        }
+        cx.notify();
+    }
+
+    /// Проверяем только свой процесс. При недоступном статусе не повторяем запуск.
+    fn check_firefox_launch(
+        &mut self,
+        mut child: Child,
+        choice: Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let deadline = Instant::now() + FirefoxStartup::TIMEOUT;
+        let root = self.root_slot.borrow().clone();
+        self.checking_launch = true;
+        self.root_focus.focus(window, cx);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let failure = loop {
+                let code = match child.try_wait() {
+                    Ok(status) => status.and_then(|s| s.code()),
+                    Err(err) => {
+                        eprintln!("switcheroo-gpui: could not check Firefox startup: {err}");
+                        break None;
+                    }
+                };
+                let left = deadline.saturating_duration_since(Instant::now());
+                match FirefoxStartup::observe(code, left) {
+                    FirefoxStartup::Wait(delay) => cx.background_executor().timer(delay).await,
+                    FirefoxStartup::Accepted => break None,
+                    FirefoxStartup::Failed(code) => break Some(code),
+                }
+            };
+            let _ = cx.update(|window, cx| {
+                if let Some(root) = root
+                    && !root
+                        .update(cx, |root, cx| root.can_finish_launch(&this, window, cx))
+                        .unwrap_or(false)
+                {
+                    return;
+                }
+                let _ = this.update(cx, |view, cx| {
+                    let browser = view.state.browsers[choice.browser].clone();
+                    if let Some(code) = failure {
+                        view.launch_failed(&browser, LaunchError::EarlyExit(code), true, cx);
+                    } else {
+                        let norm = normalize_exe(&browser.exe);
+                        view.launch_succeeded(&norm, &choice, true, false, window, cx);
+                    }
+                    view.checking_launch = false;
+                });
+            });
+        })
+        .detach();
+    }
+
     fn journal_user_record(&self, target_exe: &str, result: &str) {
-        if !self.state.config.journal_enabled {
+        if !self.state.config.journal_enabled || self.state.url.is_empty() {
             return;
         }
         let before = self
@@ -1273,6 +1358,7 @@ impl PickerView {
         cx: &mut Context<Self>,
     ) {
         self.state.launched = true;
+        self.state.error = None;
         let browser_exe_now = self
             .state
             .browsers
@@ -1282,9 +1368,11 @@ impl PickerView {
         if journal_it {
             self.journal_user_record(&browser_exe_now, crate::journal::RESULT_LAUNCHED);
         }
-        self.state.mru.mark(&self.state.url.clone(), norm, choice);
-        if let Err(err) = self.state.mru.save() {
-            eprintln!("switcheroo-gpui: could not save recent choice: {err}");
+        if !self.state.url.is_empty() {
+            self.state.mru.mark(&self.state.url, norm, choice);
+            if let Err(err) = self.state.mru.save() {
+                eprintln!("switcheroo-gpui: could not save recent choice: {err}");
+            }
         }
         if self.state.remember && self.state.remember_visible_flag {
             let stored = self.state.remembered_profile(choice, norm);
@@ -1310,14 +1398,28 @@ impl PickerView {
                     remembered.app_window = true;
                 }
             }
-            match self.state.config.save() {
-                Ok(()) => self.close_window(window),
-                Err(err) => {
-                    eprintln!("switcheroo-gpui: could not save remembered rule: {err}");
-                    self.state.save_error = Some(err);
-                    cx.notify();
-                }
+            if let Err(err) = self.state.config.save() {
+                eprintln!("switcheroo-gpui: could not save remembered rule: {err}");
+                self.state.save_error = Some(err);
+                cx.notify();
+                return;
             }
+        }
+        if self.checking_launch
+            && let Some(root) = self.root_slot.borrow().clone()
+        {
+            // Пока писались журнал, MRU, правило и позиция, канал мог принять
+            // ещё одну ссылку. Сменить пикер можно после выхода из его update.
+            #[cfg(windows)]
+            self.record_last_position(anvil_gpui::taskbar::window_handle(window));
+            let owner = cx.entity().downgrade();
+            window.defer(cx, move |window, cx| {
+                let _ = root.update(cx, |root, cx| {
+                    if root.can_finish_launch(&owner, window, cx) {
+                        window.remove_window();
+                    }
+                });
+            });
         } else {
             self.close_window(window);
         }
@@ -1396,6 +1498,13 @@ impl PickerView {
         let ctrl = ks.modifiers.control || ks.modifiers.platform;
         let alt = ks.modifiers.alt;
 
+        if self.checking_launch {
+            if key == "escape" {
+                self.close_window(window);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.state.help_open {
             return;
         }
@@ -3039,9 +3148,14 @@ impl Render for PickerView {
         }
 
         // ── Ошибки или футер ───────────────────────────────────────────────
-        if let Some((name, message)) = self.state.error.clone() {
-            let lines = error_lines(&name, &message);
-            let title = tr_key(lang, "Не удалось открыть ссылку");
+        if let Some((name, error)) = &self.state.error {
+            let message = error.message(lang);
+            let lines = error_lines(name, &message);
+            let title = if self.state.launch_url().is_empty() {
+                tr_key(lang, "Не удалось запустить браузер")
+            } else {
+                tr_key(lang, "Не удалось открыть ссылку")
+            };
             let retry = tr_key(lang, "Повторить");
             let other = tr_key(lang, "Выбрать другой");
             let block = error_block(
@@ -3225,6 +3339,24 @@ fn error_block(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn firefox_startup_distinguishes_exit_from_a_running_process() {
+        use super::{Duration, FirefoxStartup as Start};
+
+        let remaining = Start::TIMEOUT;
+        assert_eq!(remaining, Duration::from_millis(300));
+        assert_eq!(Start::observe(Some(127), remaining), Start::Failed(127));
+        assert_eq!(Start::observe(Some(0), remaining), Start::Accepted);
+        assert_eq!(
+            Start::observe(None, remaining),
+            Start::Wait(Duration::from_millis(15))
+        );
+        let last = Duration::from_millis(2);
+        assert_eq!(Start::observe(None, last), Start::Wait(last));
+        assert_eq!(Start::observe(Some(1), Duration::ZERO), Start::Failed(1));
+        assert_eq!(Start::observe(None, Duration::ZERO), Start::Accepted);
+    }
+
     #[test]
     fn selected_mask_cutouts_use_an_opaque_row_background() {
         for dark in [false, true] {

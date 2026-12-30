@@ -935,24 +935,26 @@ impl SettingsState {
                 if self.demo {
                     return;
                 }
-                let Some(browser) = self
+                let Some(row) = self
                     .rows
                     .iter()
                     .find(|r| normalize_exe(&r.browser.exe) == norm)
-                    .map(|r| r.browser.clone())
                 else {
                     return;
                 };
-                let Some(url) = crate::profiles::profile_manager_url(&browser.exe) else {
+                let Some(url) = crate::profiles::profile_manager_url(&row.browser.exe) else {
                     return;
                 };
-                if let Err(err) = crate::browsers::launch_choice(
-                    &browser,
+                if let Err(err) = crate::browsers::prepare_choice(
+                    &row.browser,
                     url,
                     &[],
                     None,
+                    row.custom,
                     &crate::browsers::current_env(),
-                ) {
+                )
+                .spawn()
+                {
                     eprintln!("switcheroo-gpui: open profiles page failed: {err}");
                 }
             }

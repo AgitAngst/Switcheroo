@@ -2901,10 +2901,7 @@ impl PickerApp {
     /// Своя ли запись браузера (по нормализованному exe из настроек):
     /// приватного флага у своих записей нет ни при известном stem.
     fn choice_is_custom(&self, norm: &str) -> bool {
-        self.config
-            .custom
-            .iter()
-            .any(|c| crate::config::custom_norm(&c.command) == norm)
+        self.config.is_custom(norm)
     }
 
     /// Вид маски строки по гейту приватного запуска этого выбора: рабочая,
@@ -3201,13 +3198,15 @@ impl PickerApp {
                 &current_env(),
             )
         } else {
-            crate::browsers::launch_choice(
+            crate::browsers::prepare_choice(
                 &browser,
                 &launch_url,
                 &resolved.args,
                 transformed.as_deref(),
+                is_custom,
                 &current_env(),
             )
+            .spawn()
         };
         match launch_result {
             Ok(_child) => {
@@ -4427,12 +4426,7 @@ impl PickerApp {
         if let Some(disc) = self.discovered.get(&norm) {
             return disc.clone();
         }
-        if self
-            .config
-            .custom
-            .iter()
-            .any(|c| crate::config::custom_norm(&c.command) == norm)
-        {
+        if self.config.is_custom(&norm) {
             crate::profiles::Discovered::default()
         } else {
             crate::profiles::discover(browser)
@@ -4744,13 +4738,15 @@ impl PickerApp {
                                         &current_env(),
                                     )
                                 } else {
-                                    crate::browsers::launch_choice(
+                                    crate::browsers::prepare_choice(
                                         &browser,
                                         &launch_url,
                                         &resolved.args,
                                         transformed.as_deref(),
+                                        is_custom,
                                         &current_env(),
                                     )
+                                    .spawn()
                                 };
                                 match launch_result {
                                     Ok(_child) => {
@@ -5006,13 +5002,16 @@ impl PickerApp {
                         .container_name
                         .as_ref()
                         .map(|name| crate::profiles::container_url(&launch_url, name));
-                    match crate::browsers::launch_choice(
+                    match crate::browsers::prepare_choice(
                         &browser,
                         &launch_url,
                         &resolved.args,
                         transformed.as_deref(),
+                        self.choice_is_custom(&rule.target),
                         &current_env(),
-                    ) {
+                    )
+                    .spawn()
+                    {
                         Ok(_child) => {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             return true;

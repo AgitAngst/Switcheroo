@@ -541,9 +541,28 @@ pub(crate) fn extra_args_insert_index(template: &[String], args_len: usize) -> u
     }
 }
 
-/// Запуск выбора: дополнительные аргументы профиля вставляются перед итоговым
-/// URL-аргументом; `transformed_url` — уже трансформированный адрес
-/// (контейнер), иначе подставляется исходный.
+/// Проверять быстрый отказ нужно только у обычного запуска системной записи
+/// Firefox. Решение принимается там же, где собирается команда.
+pub struct ChoiceCommand {
+    command: Command,
+    check_firefox_exit: bool,
+}
+
+impl ChoiceCommand {
+    pub fn spawn(self) -> std::io::Result<Child> {
+        self.spawn_for_picker().map(|(child, _)| child)
+    }
+
+    /// Окну выбора GPUI вместе с процессом нужен признак проверки раннего выхода.
+    pub fn spawn_for_picker(mut self) -> std::io::Result<(Child, bool)> {
+        let child = self.command.spawn()?;
+        Ok((child, self.check_firefox_exit))
+    }
+}
+
+/// Запуск обнаруженного браузера. Для собственных команд используйте
+/// [`prepare_choice`] с признаком `is_custom`, чтобы сохранить их шаблон.
+#[allow(dead_code)]
 pub fn launch_choice(
     browser: &Browser,
     url: &str,
@@ -551,6 +570,19 @@ pub fn launch_choice(
     transformed_url: Option<&str>,
     env: &BTreeMap<String, String>,
 ) -> std::io::Result<Child> {
+    prepare_choice(browser, url, extra_args, transformed_url, false, env).spawn()
+}
+
+/// Дополнительные аргументы профиля идут перед итоговым адресом.
+/// `transformed_url` — адрес для контейнера, иначе подставляется исходный.
+pub fn prepare_choice(
+    browser: &Browser,
+    url: &str,
+    extra_args: &[String],
+    transformed_url: Option<&str>,
+    is_custom: bool,
+    env: &BTreeMap<String, String>,
+) -> ChoiceCommand {
     let exe = expand_env(&browser.exe, env);
     let template: Vec<String> = browser
         .arg_template
@@ -558,37 +590,54 @@ pub fn launch_choice(
         .map(|a| expand_env(a, env))
         .collect();
     let effective = transformed_url.unwrap_or(url);
-    let args = choice_args(&exe, &template, extra_args, effective);
-    Command::new(exe).args(args).spawn()
-}
-
-fn choice_args(exe: &str, template: &[String], extra_args: &[String], url: &str) -> Vec<String> {
-    // Firefox отвергает дополнительные ключи в системной команде -osint
-    // ещё до открытия профиля. В приватном режиме адрес принимает сам
-    // -private-window. Для обычной ссылки сохраняем системную проверку.
-    if !extra_args.is_empty()
-        && exe_stem(exe) == "firefox"
-        && let [osint, switch, placeholder] = template
-        && osint.eq_ignore_ascii_case("-osint")
-        && switch.eq_ignore_ascii_case("-url")
-        && matches!(placeholder.as_str(), "%1" | "%s")
-    {
-        let mut args = extra_args.to_vec();
-        if !url.is_empty() {
-            if !args.last().is_some_and(|arg| arg == "-private-window") {
-                args.push("-url".into());
+    let firefox_template = matches!(template.as_slice(), [osint, switch, placeholder]
+        if osint.eq_ignore_ascii_case("-osint")
+            && switch.eq_ignore_ascii_case("-url")
+            && matches!(placeholder.as_str(), "%1" | "%s"));
+    // -osint включает проверку системной команды. Без профиля переходим на
+    // прямой вызов только для проверенных веб-ссылок и старта без адреса.
+    let check_firefox_exit = firefox_template
+        && !is_custom
+        && extra_args.is_empty()
+        && transformed_url.is_none()
+        && exe
+            .rsplit(['\\', '/'])
+            .next()
+            .is_some_and(|file| file.eq_ignore_ascii_case("firefox.exe"))
+        && (url.is_empty()
+            || (crate::rules::valid_http_url(url)
+                && !url.contains(['"', '\\'])
+                // После отделения userinfo хост тоже должен остаться непустым.
+                && !crate::rules::target_of(url).host.is_empty()));
+    // Для профиля и приватного режима сохраняем прежнюю проверку имени без расширения.
+    let firefox_with_args =
+        firefox_template && !extra_args.is_empty() && exe_stem(&exe) == "firefox";
+    let mut command = Command::new(exe);
+    if check_firefox_exit || firefox_with_args {
+        // Firefox отвергает -osint с --profile и -private-window, а также
+        // -url без значения. В приватном режиме адрес принимает сам флаг.
+        command.args(extra_args);
+        if !effective.is_empty() {
+            if !extra_args
+                .last()
+                .is_some_and(|arg| arg == "-private-window")
+            {
+                command.arg("-url");
             }
-            args.push(url.into());
+            command.arg(effective);
         }
-        return args;
+    } else {
+        let mut args = launch_args(&template, effective);
+        if !extra_args.is_empty() {
+            let at = extra_args_insert_index(&template, args.len());
+            args.splice(at..at, extra_args.iter().cloned());
+        }
+        command.args(args);
     }
-
-    let mut args = launch_args(template, url);
-    if !extra_args.is_empty() {
-        let at = extra_args_insert_index(template, args.len());
-        args.splice(at..at, extra_args.iter().cloned());
+    ChoiceCommand {
+        command,
+        check_firefox_exit,
     }
-    args
 }
 
 /// Аргументы запуска отдельным окном приложения Chromium (`--app=URL`):
@@ -616,7 +665,7 @@ pub fn app_launch_args(template: &[String], extra_args: &[String], url: &str) ->
     out
 }
 
-/// Запуск отдельным окном приложения: как [`launch_choice`], но адрес уходит
+/// Запуск отдельным окном приложения: как [`prepare_choice`], но адрес уходит
 /// единственным аргументом `--app=URL` (см. [`app_launch_args`]); трансформы
 /// URL (контейнеры) здесь не поддерживаются — вызывающий пропускает запуск
 /// через гейт окна приложения до вызова.
@@ -735,35 +784,184 @@ mod tests {
         assert_eq!(args, ["--url=https://example.com/"]);
     }
 
+    fn firefox() -> Browser {
+        Browser {
+            name: "Firefox".into(),
+            exe: r"C:\Example Apps\Firefox.EXE".into(),
+            arg_template: vec!["-osint".into(), "-url".into(), "%1".into()],
+            is_default: false,
+            exists: true,
+        }
+    }
+
+    fn argv(launch: &ChoiceCommand) -> Vec<&str> {
+        launch
+            .command
+            .get_args()
+            .map(|a| a.to_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn firefox_default_uses_one_web_address_or_no_arguments() {
+        let mut browser = firefox();
+        for placeholder in ["%1", "%s"] {
+            browser.arg_template = vec!["-OSINT".into(), "-Url".into(), placeholder.into()];
+            for url in [
+                "https://example.org/a%20b?x=1&y=2#part",
+                "HTTP://localhost:8080/%10/%s?x=1#test",
+                "https://example.org/путь",
+                "",
+            ] {
+                let launch = prepare_choice(&browser, url, &[], None, false, &env(&[]));
+                assert!(launch.check_firefox_exit);
+                assert_eq!(launch.command.get_program(), browser.exe.as_str());
+                if url.is_empty() {
+                    assert!(argv(&launch).is_empty());
+                } else {
+                    assert_eq!(argv(&launch), ["-url", url]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn firefox_default_does_not_bypass_handler_checks_for_other_inputs() {
+        let browser = firefox();
+        for input in [
+            "about:profiles",
+            "file:///C:/Example/page.html",
+            "example.org",
+            "-private-window",
+            "https:///missing-host",
+            "https://user@/missing-host",
+            "http://user@:80/",
+            "https://example.org/a b",
+            "https://example.org/a\nb",
+            "https://example.org/\"-flag",
+            r"https://example.org/a\b",
+        ] {
+            let launch = prepare_choice(&browser, input, &[], None, false, &env(&[]));
+            assert!(!launch.check_firefox_exit);
+            assert_eq!(argv(&launch), ["-osint", "-url", input]);
+        }
+        let url = "https://example.org/";
+        let custom_blank = prepare_choice(&browser, "", &[], None, true, &env(&[]));
+        assert!(!custom_blank.check_firefox_exit);
+        assert_eq!(argv(&custom_blank), ["-osint", "-url"]);
+        let container = crate::profiles::container_url(url, "Work");
+        for (custom, transformed) in [(true, None), (false, Some(container.as_str()))] {
+            let launch = prepare_choice(&browser, url, &[], transformed, custom, &env(&[]));
+            assert!(!launch.check_firefox_exit);
+            assert_eq!(
+                argv(&launch),
+                ["-osint", "-url", transformed.unwrap_or(url)]
+            );
+        }
+    }
+
+    #[test]
+    fn firefox_default_requires_the_exact_executable_and_template() {
+        let url = "https://example.org/";
+        let mut browser = firefox();
+        for exe in [
+            "firefox",
+            "firefox.cmd",
+            "myfirefox.exe",
+            "waterfox.exe",
+            "other.exe",
+        ] {
+            browser.exe = exe.into();
+            let launch = prepare_choice(&browser, url, &[], None, false, &env(&[]));
+            assert!(!launch.check_firefox_exit);
+            assert_eq!(argv(&launch), ["-osint", "-url", url]);
+        }
+        let mut browser = firefox();
+        for template in [
+            vec!["-osint", "-url", "%1", "-other"],
+            vec!["-osint", "-url", "prefix=%s"],
+            vec!["-osint", "-new-tab", "%1"],
+            vec!["-url", "%1"],
+            vec![],
+        ] {
+            browser.arg_template = template.into_iter().map(String::from).collect();
+            let launch = prepare_choice(&browser, url, &[], None, false, &env(&[]));
+            assert!(!launch.check_firefox_exit);
+            assert_eq!(argv(&launch), launch_args(&browser.arg_template, url));
+        }
+    }
+
     #[test]
     fn firefox_profile_launch_uses_direct_command() {
-        let exe = r"C:\Example\Firefox.EXE";
-        let template = ["-osint".into(), "-url".into(), "%1".into()];
+        let mut browser = firefox();
         let path = r"C:\Example\Test Profile";
         let url = "https://example.org/?x=1&y=2";
         let mut extra = vec!["--profile".into(), path.into()];
-        assert_eq!(
-            choice_args(exe, &template, &extra, url),
-            ["--profile", path, "-url", url]
-        );
-        assert_eq!(choice_args(exe, &template, &extra, ""), extra);
-        assert_eq!(
-            choice_args(exe, &template, &[], url),
-            ["-osint", "-url", url]
-        );
-        assert_eq!(
-            choice_args("other.exe", &template, &extra, url),
-            ["-osint", "--profile", path, "-url", url]
-        );
+        let launch = prepare_choice(&browser, url, &extra, None, false, &env(&[]));
+        assert!(!launch.check_firefox_exit);
+        assert_eq!(argv(&launch), ["--profile", path, "-url", url]);
+        let empty = prepare_choice(&browser, "", &extra, None, false, &env(&[]));
+        assert_eq!(argv(&empty), extra);
+        let container = crate::profiles::container_url(url, "Work");
+        let launch = prepare_choice(&browser, url, &extra, Some(&container), false, &env(&[]));
+        assert_eq!(argv(&launch), ["--profile", path, "-url", &container]);
         extra.push("-private-window".into());
-        assert_eq!(
-            choice_args(exe, &template, &extra, url),
-            ["--profile", path, "-private-window", url]
-        );
-        assert_eq!(
-            choice_args(exe, &template, &extra[2..], url),
-            ["-private-window", url]
-        );
+        let private = prepare_choice(&browser, url, &extra, None, false, &env(&[]));
+        assert!(!private.check_firefox_exit);
+        assert_eq!(argv(&private), ["--profile", path, "-private-window", url]);
+        let private = prepare_choice(&browser, url, &extra[2..], None, false, &env(&[]));
+        assert!(!private.check_firefox_exit);
+        assert_eq!(argv(&private), ["-private-window", url]);
+        browser.exe = "firefox".into();
+        let by_name = prepare_choice(&browser, url, &extra[..2], None, false, &env(&[]));
+        assert_eq!(argv(&by_name), ["--profile", path, "-url", url]);
+        browser.exe = "other.exe".into();
+        let other = prepare_choice(&browser, url, &extra[..2], None, false, &env(&[]));
+        assert_eq!(argv(&other), ["-osint", "--profile", path, "-url", url]);
+    }
+
+    #[test]
+    fn firefox_discovery_alone_does_not_select_a_profile() {
+        use crate::profiles::{self, Discovered, DiscoveredProfile, Family};
+        let browser = firefox();
+        let norm = normalize_exe(&browser.exe);
+        let settings = crate::config::Settings::default();
+        for count in 0..=2 {
+            let disc = Discovered {
+                family: Some(Family::Firefox),
+                profiles: (0..count)
+                    .filter(|_| count > 1)
+                    .map(|i| DiscoveredProfile {
+                        id: format!("profile{i}"),
+                        name: format!("Profile {i}"),
+                        path: format!(r"C:\Example\Profile {i}"),
+                        native_default: i == 0,
+                    })
+                    .collect(),
+                single_profile: (count == 1).then(|| "profile0".into()),
+                ..Default::default()
+            };
+            let map = HashMap::from([(norm.clone(), disc)]);
+            let choices = profiles::build_choices(
+                std::slice::from_ref(&browser),
+                &map,
+                &settings,
+                &HashSet::new(),
+                &HashSet::new(),
+            );
+            assert_eq!(choices[0].profile.is_some(), count != 0);
+            let resolved = profiles::resolve_choice_privacy(
+                &choices[0],
+                &map[&norm],
+                &browser.exe,
+                false,
+                false,
+            );
+            let url = "https://example.org/";
+            let launch = prepare_choice(&browser, url, &resolved.args, None, false, &env(&[]));
+            assert!(launch.check_firefox_exit);
+            assert_eq!(argv(&launch), ["-url", url]);
+        }
     }
 
     #[test]

@@ -219,11 +219,7 @@ fn route_discovered(
     browser: &browsers::Browser,
 ) -> profiles::Discovered {
     let norm = browsers::normalize_exe(&browser.exe);
-    if config
-        .custom
-        .iter()
-        .any(|c| config::custom_norm(&c.command) == norm)
-    {
+    if config.is_custom(&norm) {
         profiles::Discovered::default()
     } else {
         profiles::discover(browser)
@@ -261,11 +257,8 @@ fn try_direct_launch(
     if status != profiles::RuleResolve::Launch {
         return Err(("profile not found".to_string(), false));
     }
+    let is_custom = config.is_custom(target_norm);
     if app_window {
-        let is_custom = config
-            .custom
-            .iter()
-            .any(|c| config::custom_norm(&c.command) == target_norm);
         return match profiles::app_gate_resolved(&resolved, &disc, &browser.exe, is_custom, true) {
             profiles::AppGate::Allowed => browsers::launch_app_choice(
                 browser,
@@ -289,13 +282,15 @@ fn try_direct_launch(
         .container_name
         .as_ref()
         .map(|name| profiles::container_url(launch_url, name));
-    browsers::launch_choice(
+    browsers::prepare_choice(
         browser,
         launch_url,
         &resolved.args,
         transformed.as_deref(),
+        is_custom,
         &browsers::current_env(),
     )
+    .spawn()
     .map(|_child| ())
     .map_err(|err| (err.to_string(), false))
 }

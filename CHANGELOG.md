@@ -3,6 +3,31 @@
 Every version of the program is described here in a detailed section in the commit
 that bumps the version (owner's rule, 15.12.2026).
 
+## 1.3.2 — 31.12.2026
+
+### Opening links in Firefox on Windows
+
+- When you choose Firefox without assigning a profile, Switcheroo now sends
+  a validated HTTP or HTTPS address directly to `firefox.exe -url` as one
+  argument. Firefox chooses the profile. The address keeps its path, query
+  and fragment, and Switcheroo never sends it a second time automatically.
+- Launch Firefox with no arguments when the picker has no address. Previously
+  the Windows handler received `-osint -url` without a value and could exit
+  immediately with code 127.
+- Keep the picker open if the newly started Firefox process reports an error
+  within 300 ms. Show the exit code with **Retry** and **Choose another**.
+  A failed attempt does not update recent choices or save a site rule.
+  A successful handoff to an existing Firefox window can still exit with 0.
+- Ignore repeated confirmation during the check. A new link sent to the
+  picker takes precedence over the pending result. Switcheroo also handles
+  links received while it saves the previous successful choice.
+- Limit the new command to the standard Firefox Windows handler. Keep existing
+  arguments for explicit profiles, private windows, containers, local files,
+  custom commands and other browsers.
+- In the GPUI picker, show “Could not start the browser” if a launch fails
+  with no address. Starting without an address leaves the decision journal
+  and recent choices untouched.
+
 ## 1.3.1 — 27.12.2026
 
 ### Browser picker
